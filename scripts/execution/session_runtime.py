@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from dataclasses import asdict
 from pathlib import Path
 
 from grande_alpha.broker import RobinhoodMCPBroker
 from grande_alpha.broker.base import order_is_terminal
 from grande_alpha.configuration.config import data_dir
+from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings_feed import AlphaVantageEarningsClient, EarningsObservationStore, load_api_key
 from grande_alpha.data.live_data import LiveDataService
 from grande_alpha.domain.clock import utc_now
@@ -31,6 +33,13 @@ from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.worker_research import WorkerResearch
 
 CONNECT_CLOSE_SECONDS = 12.0
+
+
+def _read_candidate(path: str):
+    try:
+        return load_candidate(Path(path))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("Candidate file could not be read; check its path and that it is valid JSON") from error
 
 
 class BrokerSessionRuntime:
@@ -135,7 +144,7 @@ class BrokerSessionRuntime:
                 for account in accounts]
 
     async def review(self, payload: dict) -> dict:
-        scope, policy, thresholds = load_candidate(Path(payload["candidate_path"]))
+        scope, policy, thresholds = _read_candidate(payload["candidate_path"])
         if not self.connected:
             await self.connect(True)
         accounts = [account for account in await read_with_backoff(self.broker.get_accounts)
@@ -158,15 +167,28 @@ class BrokerSessionRuntime:
             "orders_submitted": False,
         }
 
-    def permit(self, state: WorkerState) -> bool:
-        scope, policy, thresholds = load_candidate(Path(state.candidate_path))
+    def _check_reviewed_candidate(self, state: WorkerState) -> None:
+        scope, policy, thresholds = _read_candidate(state.candidate_path)
         if scope.account_number != state.account or mixed_candidate_digest(scope, policy, thresholds) != state.scope_digest:
             raise RuntimeError("Reviewed candidate or account changed")
-        return UserAuthorizationGate(Path(state.authorization_path), state.account)(state.scope_digest)
+
+    def permit(self, state: WorkerState) -> bool:
+        self._check_reviewed_candidate(state)
+        try:
+            return UserAuthorizationGate(Path(state.authorization_path), state.account)(state.scope_digest)
+        except FileNotFoundError:
+            raise RuntimeError("No saved approval was found; review and authorize this session first") from None
 
     def authorize(self, state: WorkerState) -> dict:
+        """Record an approval whose exact phrase the caller has already verified."""
+        self._check_reviewed_candidate(state)
         try:
-            if self.permit(state) is True:
+            saved = load_json(Path(state.authorization_path), max_bytes=32_768)
+            # A revoked permit is spent whatever it covered: create_authorization retains it as a
+            # backup. Every other mismatch, such as an active permit for another scope, stays fatal.
+            revoked = (isinstance(saved, dict) and saved.get("schema_version") == 2
+                       and saved.get("revoked_at") is not None)
+            if not revoked and self.permit(state) is True:
                 return {"authorized": True, "scope_digest": state.scope_digest,
                         "already_approved": True}
         except FileNotFoundError:

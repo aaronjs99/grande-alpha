@@ -12,13 +12,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from mcp import ClientSession
-from mcp.client.auth import OAuthClientProvider
+import httpx
+from mcp import ClientSession, McpError
 from mcp.client.streamable_http import streamablehttp_client
 from mcp.shared.auth import OAuthClientMetadata
 
 from grande_alpha.broker.base import BrokerError
-from grande_alpha.broker.oauth import OAuthCallbackServer
+from grande_alpha.broker.oauth import OAuthCallbackServer, StoredOAuthProvider
 from grande_alpha.broker.robinhood_contract import _exception_details, _tool_contract
 
 TOOL_PRIORITIES = {
@@ -112,10 +112,10 @@ class RobinhoodTransport:
                     pass
                 if isinstance(exc, asyncio.CancelledError):
                     raise
-                details = _exception_details(exc)
-                if details and details != str(exc):
-                    raise BrokerError(details) from exc
-                raise
+                if isinstance(exc, (BrokerError, KeyboardInterrupt, SystemExit)):
+                    raise
+                # Provider text stays inside BrokerError, which local control never repeats.
+                raise BrokerError(_exception_details(exc) or type(exc).__name__) from exc
 
     async def _session_owner(self, ready: asyncio.Future[None]) -> None:
         """Own the MCP contexts and every session call in one asyncio task.
@@ -151,7 +151,7 @@ class RobinhoodTransport:
                 "token_endpoint_auth_method": "none",
             }
         )
-        auth = OAuthClientProvider(
+        auth = StoredOAuthProvider(
             server_url=self.server_url,
             client_metadata=metadata,
             storage=self.storage,
@@ -247,13 +247,24 @@ class RobinhoodTransport:
                     request.arguments,
                     read_timeout_seconds=timedelta(seconds=request.timeout_seconds),
                 )
-            except TimeoutError:
-                if not request.future.done():
+            except (TimeoutError, McpError) as exc:
+                # The SDK reports its own read timeout as McpError 408, not TimeoutError.
+                if isinstance(exc, McpError) and exc.error.code != httpx.codes.REQUEST_TIMEOUT:
+                    if not request.future.done():
+                        request.future.set_exception(exc)
+                elif not request.future.done():
                     request.future.set_exception(
                         BrokerError(
                             f"Robinhood {request.name} timed out after "
                             f"{request.timeout_seconds:.0f}s; the remote outcome is unknown"
                         )
+                    )
+            except RuntimeError:
+                # The SDK quotes the provider's payload when it fails schema validation.
+                if not request.future.done():
+                    request.future.set_exception(
+                        BrokerError(f"Robinhood {request.name} returned an invalid response; "
+                                    "the remote outcome is unknown")
                     )
             except Exception as exc:
                 if not request.future.done():

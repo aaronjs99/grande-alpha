@@ -21,12 +21,14 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from grande_alpha.cli import build_parser
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.execution.candidate_profile import (
     candidate_template,
     save_candidate_document,
     validate_candidate,
 )
+from grande_alpha.execution.process_lock import ProcessLock
 from grande_alpha.execution.session_runtime import BrokerSessionRuntime
 from grande_alpha.execution.session_worker import SessionWorker
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission
@@ -248,6 +250,305 @@ async def check_broker(directory: Path) -> None:
     finally:
         await runtime.close()
         control.close()
+
+
+async def check_transport(directory: Path) -> None:
+    """Expired sign-ins refresh, slow reads retry and slow placements stay unknown."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlparse
+
+    from grande_alpha.broker import oauth, robinhood_transport
+    from grande_alpha.broker.base import BrokerError
+    from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
+    from grande_alpha.execution.read_retry import read_with_backoff
+    from grande_alpha.execution.standing import REQUIRED_TOOL_ARGUMENTS
+
+    vault: dict[tuple[str, str], str] = {}
+
+    def save(service, username, value):
+        require(len(value.encode("utf-16-le")) <= 2560, "Credential exceeds the Windows vault limit")
+        vault[service, username] = value
+
+    grants, calls = [], []
+    accepted, lifetime, slow = "", 1, threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def reply(self, value=None, status=200, headers=None):
+            body = b"" if value is None else json.dumps(value).encode()
+            self.send_response(status)
+            for name, text in {"Content-Type": "application/json", "Content-Length": str(len(body)),
+                               **(headers or {})}.items():
+                self.send_header(name, text)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            origin = f"http://127.0.0.1:{self.server.server_port}"
+            if self.path.startswith("/.well-known/oauth-protected-resource"):
+                return self.reply({"resource": f"{origin}/mcp", "authorization_servers": [f"{origin}/"]})
+            if self.path.startswith("/.well-known/oauth-authorization-server"):
+                return self.reply({"issuer": f"{origin}/", "authorization_endpoint": f"{origin}/authorize",
+                                   "token_endpoint": f"{origin}/oauth2/token/",
+                                   "registration_endpoint": f"{origin}/register",
+                                   "scopes_supported": [f"scope-{index}" for index in range(200)]})
+            return self.reply(status=405)
+
+        def do_POST(self):
+            nonlocal accepted
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/register":
+                return self.reply({**json.loads(body), "client_id": "fixture"}, 201)
+            if self.path == "/oauth2/token/":
+                form = parse_qs(body.decode())
+                grant = form["grant_type"][0]
+                grants.append(grant)
+                if grant == "refresh_token" and form["refresh_token"] != ["REFRESH"]:
+                    return self.reply({"error": "invalid_grant"}, 400)
+                accepted = f"ACCESS-{len(grants)}"
+                # Only the first response names a refresh token; it must be retained.
+                return self.reply({"access_token": accepted, "token_type": "Bearer", "expires_in": lifetime,
+                                   **({"refresh_token": "REFRESH"} if grant != "refresh_token" else {})})
+            if self.path != "/mcp":
+                return self.reply(status=404)
+            if self.headers.get("Authorization") != f"Bearer {accepted}":
+                return self.reply({}, 401)
+            message = json.loads(body)
+            if "id" not in message:
+                return self.reply(status=202)
+            if message["method"] == "initialize":
+                result = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                          "serverInfo": {"name": "fixture", "version": "1"}}
+            elif message["method"] == "tools/list":
+                result = {"tools": [{"name": name, "inputSchema": {"type": "object"}}
+                                    for name in REQUIRED_TOOL_ARGUMENTS]}
+            else:
+                calls.append(message["params"]["name"])
+                if slow.is_set():
+                    slow.clear()
+                    time.sleep(.6)
+                result = {"content": [], "structuredContent": {"accounts": []}}
+            return self.reply({"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+        def log_message(self, *_args):
+            return
+
+    browser = []
+    callback = SimpleNamespace(start=lambda: None, stop=lambda: None, wait=lambda _timeout: (
+        "CODE", parse_qs(urlparse(browser[-1]).query)["state"][0]))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.handle_error = lambda *_args: None  # The timed-out request below drops its connection.
+    threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
+    brokers = []
+
+    async def connected(interactive=False):
+        for broker in brokers:
+            await broker.disconnect()
+        brokers.append(RobinhoodMCPBroker(f"http://127.0.0.1:{server.server_port}/mcp",
+                                          allow_interactive_auth=interactive))
+        await brokers[-1].connect()
+        return brokers[-1]
+
+    try:
+        with (patch.object(oauth.keyring, "get_password", lambda service, name: vault.get((service, name))),
+              patch.object(oauth.keyring, "set_password", save),
+              patch.object(oauth.keyring, "delete_password", lambda service, name: vault.pop((service, name), None)),
+              patch.object(robinhood_transport, "OAuthCallbackServer", lambda: callback),
+              patch.object(robinhood_transport.webbrowser, "open", lambda url, _new: browser.append(url)),
+              patch.object(robinhood_transport, "DEFAULT_TOOL_TIMEOUT_SECONDS", .3),
+              patch.dict(robinhood_transport.TOOL_TIMEOUT_SECONDS, {"place_equity_order": .3})):
+            await connected(interactive=True)
+            accepted = ""
+            await asyncio.sleep(.6)
+            broker = await connected()
+            require(grants == ["authorization_code", "refresh_token"], "Restart did not refresh an expired sign-in")
+            accepted, lifetime = "", 3600
+            await asyncio.sleep(.6)
+            await broker.get_accounts()
+            require(grants.count("refresh_token") == 2, "A sign-in expiring mid-session was not refreshed")
+            await broker.get_accounts()
+            await connected()
+            require(len(grants) == 3 and len(browser) == 1, "A valid sign-in was refreshed or prompted again")
+
+            calls.clear()
+            slow.set()
+            require(await read_with_backoff(brokers[-1].get_accounts) == [] and len(calls) == 2,
+                    "A slow broker read was not retried")
+            slow.set()
+            try:
+                await brokers[-1]._call("place_equity_order", {})
+            except BrokerError as error:
+                require("outcome is unknown" in str(error) and calls.count("place_equity_order") == 1,
+                        "A slow placement was retried or lost its unknown outcome")
+            else:
+                raise AssertionError("A slow placement did not time out")
+
+            # Records saved by earlier versions hold only the token fields.
+            brokers[-1].storage._set("tokens", json.dumps({"access_token": accepted, "expires_in": 1,
+                                                           "refresh_token": "REFRESH"}))
+            await connected()
+            require(len(grants) == 3 and len(browser) == 1, "An earlier saved sign-in stopped working")
+            await brokers[-1].disconnect()
+            brokers[-1].clear_credentials()
+            require(not vault, "Forgetting the sign-in left stored credentials")
+    finally:
+        for broker in brokers:
+            await broker.disconnect()
+        server.shutdown()
+        server.server_close()
+
+    # Cancelling a browser sign-in must release its waiting thread at once.
+    waiting = oauth.OAuthCallbackServer(0)
+    waiting.start()
+    waiter = asyncio.create_task(asyncio.to_thread(waiting.wait, 5))
+    await asyncio.sleep(.05)
+    waiting.stop()
+    try:
+        await asyncio.wait_for(waiter, .5)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("A cancelled sign-in returned an authorization code")
+
+
+async def check_control(directory: Path) -> None:
+    """Failures explain themselves without private text; only resume recovers live intent."""
+    import logging
+    import signal
+
+    from grande_alpha.broker.base import BrokerError
+    from grande_alpha.execution.session_runtime import mixed_candidate_digest
+    from grande_alpha.interfaces.cli import broker_cli, worker_cli
+
+    draft = candidate_template()
+    draft["scope"].update(
+        account_number="FIXTURE-ACCOUNT", allowed_symbols=["QQQ"], starts_at="2026-01-05T09:30:00-05:00",
+        max_order_usd=10, max_exposure_usd=100, max_daily_notional_usd=100, max_daily_loss_usd=5,
+        max_orders=5, max_orders_per_minute=1, max_quote_age_seconds=5, max_spread_bps=10,
+    )
+    draft["earnings_thresholds"] = dict.fromkeys(draft["earnings_thresholds"], 1)
+    candidate = save_candidate_document(directory / "candidate.json", draft)
+    scope, policy, thresholds = validate_candidate(draft)
+    database = directory / "grande_alpha.db"
+    control = WorkerControlStore(database)
+    runtime = BrokerSessionRuntime(directory, control=control)
+    worker = SessionWorker(control, runtime)
+    server = LocalControlServer(directory, worker.handle)
+    server._token = "fixture"
+    log = directory / "worker.log"
+    handler = logging.FileHandler(log, encoding="utf-8")
+    logging.getLogger().addHandler(handler)
+
+    async def request(operation, payload=None):
+        reply = await server._dispatch({"version": 1, "id": "1", "token": "fixture", "deadline": time.time() + 5,
+                                        "operation": operation, "payload": payload or {}})
+        return reply["result"] if reply["ok"] else reply["error"]["message"]
+
+    paths = {"candidate_path": str(candidate), "authorization_path": str(directory / "permit.json"),
+             "earnings_database": str(directory / "earnings.db"), "poll_seconds": 5}
+    try:
+        require("Connect an account" in await request("research_paper_start", {**PAPER, "source": "broker_quotes"}),
+                "Actionable worker guidance was replaced by a generic failure")
+        require("could not be read" in await request("review", {**paths, "candidate_path": str(directory / "none")}),
+                "A missing candidate was not explained")
+        secret = "PRIVATE_TOKEN account=PRIVATE_ACCOUNT"
+        for error in (BrokerError(secret), KeyError(secret), json.JSONDecodeError(secret, secret, 0)):
+            with patch.object(runtime, "enable_research", side_effect=error):
+                message = await request("research_enable")
+            require("PRIVATE" not in message and "worker.log" in message, "A private failure crossed local control")
+        handler.flush()
+        logged = log.read_text(encoding="utf-8")
+        require("BrokerError" in logged and "PRIVATE" not in logged, "The worker log lost or exposed a failure")
+
+        def review(digest):
+            control.review(account=scope.account_number, scope_digest=digest, **paths)
+
+        digest = mixed_candidate_digest(scope, policy, thresholds)
+        review(digest)
+        phrase = {"phrase": f"AUTHORIZE {digest}"}
+        require((await request("authorize", phrase))["authorized"] is True, "Fixture approval failed")
+        await request("revoke", {"phrase": f"REVOKE {scope.account_number}"})
+        require("revoked" in await request("start", {"scope_digest": digest, "expected_generation":
+                                                     control.current().generation}), "A revoked approval started")
+        draft["scope"]["max_order_usd"] = 9
+        save_candidate_document(candidate, draft, overwrite=True)
+        require("changed" in await request("authorize", phrase), "A changed candidate reused its earlier review")
+        digest = mixed_candidate_digest(*validate_candidate(draft))
+        review(digest)
+        phrase = {"phrase": f"AUTHORIZE {digest}"}
+        require((await request("authorize", phrase))["authorized"] is True, "Approval after revocation failed")
+        review("another-scope")
+        require("changed" in await request("authorize", {"phrase": "AUTHORIZE another-scope"}),
+                "An unrevoked approval was replaced for another scope")
+        review(digest)
+        control.start(digest)
+    finally:
+        logging.getLogger().removeHandler(handler)
+        handler.close()
+        control.close()
+
+    # Connecting must refuse saved live intent; only a typed resume may recover it.
+    launches = []
+    reply = {"scope_digest": digest, "running": True}
+
+    def launch(_target, *, recover_existing=True, **_kwargs):
+        launches.append(recover_existing)
+        return SimpleNamespace(request=lambda *_args, **_kwargs: reply)
+
+    parser = build_parser()
+    with (patch.object(worker_cli, "data_dir", lambda: directory), patch.object(worker_cli, "launch_worker", launch),
+          patch.object(broker_cli, "data_dir", lambda: directory), patch("builtins.print"),
+          patch.object(worker_cli.sys, "stdin", SimpleNamespace(isatty=lambda: True))):
+        def run(*words):
+            arguments = parser.parse_args(words)
+            return arguments.func(arguments)
+
+        run("session", "connect")
+        require(launches == [False], "Session connect could resume live trading")
+        with patch("builtins.input", return_value="yes"):
+            rejected(lambda: run("session", "resume"))
+        require(launches == [False], "An unconfirmed resume started a worker")
+        with patch("builtins.input", return_value=f"RESUME {digest}"):
+            require(run("session", "resume") == 0 and launches == [False, True], "Confirmed resume did not recover")
+        cleared = []
+        with patch("grande_alpha.broker.oauth.CredentialTokenStorage.clear", lambda _self: cleared.append(1)):
+            with ProcessLock(directory / "app.lock"):
+                rejected(lambda: run("broker", "forget"))
+            require(not cleared and run("broker", "forget") == 0 and cleared, "Broker forget ignored the worker lock")
+
+    if os.name != "nt":
+        # A killed worker leaves its socket behind; a live one must never lose it.
+        def client_status():
+            return LocalControlClient(directory).request("status", {}, 2)
+
+        async def status(_operation, _payload):
+            return {}
+
+        rejected(client_status, LocalControlError)
+        child = subprocess.Popen([sys.executable, "-c", "import socket,sys,time;s=socket.socket(socket.AF_UNIX);"
+                                  "s.bind(sys.argv[1]);s.listen();print(1,flush=True);time.sleep(60)",
+                                  str(directory / "worker-control.sock")], stdout=subprocess.PIPE)
+        try:
+            child.stdout.readline()
+            try:
+                await LocalControlServer(directory, status).start()
+            except LocalControlError:
+                pass
+            else:
+                raise AssertionError("A live control socket was replaced")
+        finally:
+            child.send_signal(signal.SIGKILL)
+            child.wait(timeout=5)
+            child.stdout.close()
+        rejected(client_status, LocalControlError)
+        server = LocalControlServer(directory, status)
+        await server.start()
+        try:
+            require(await asyncio.to_thread(client_status) == {}, "The replacement worker did not answer")
+        finally:
+            await server.close()
 
 
 async def check_exit(directory: Path) -> None:
@@ -604,6 +905,8 @@ CHECKS = (
     check_records,
     check_stop,
     check_broker,
+    check_transport,
+    check_control,
     check_exit,
     check_history,
     check_paper,
