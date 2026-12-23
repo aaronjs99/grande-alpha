@@ -28,9 +28,10 @@ The checklist covers:
   rejected/concurrent Start fencing and quote-only paper that leaves live authority unchanged,
   using local fixtures.
 - Broker transport against a sign-in server on the local machine: token refresh, slow reads,
-  uncertain placements and cancelled sign-in.
-- Local worker control: safe error text, approval after revocation, typed resume, `broker forget`
-  and leftover sockets on non-Windows hosts.
+  another process's refreshed sign-in, a busy sign-in port and cancelled sign-in. Equity and crypto
+  placements are never sent after an expired sign-in, timeout, cancellation or Stop.
+- Local worker control: safe error text and log, approval after revocation, typed resume and
+  `broker forget`; leftover sockets and shutdown during a sign-in on non-Windows hosts.
 - The live allocation engine against a synthetic broker: capped build-up and exit, open-order
   and read-failure waits, uncertain placement, missing data and order resolution.
 - Quiet paper-only exit while uncertain broker context still warns until acknowledged.

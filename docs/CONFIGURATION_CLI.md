@@ -172,8 +172,10 @@ terminal, then starts the worker with recovery. If a worker is already reachable
 status. Exit `0` means a live session is marked running; follow it with `session status`, because the
 permit, account lease and unresolved orders are still checked after the worker starts.
 
-Worker errors show GRANDE Alpha's own guidance. A failure that could quote broker, credential or file
-text is reported by type only; `worker.log` in the data directory records its operation and location.
+Worker errors show GRANDE Alpha's own guidance, including which broker field it could not use. A
+failure that could quote broker, credential or file text is reported by type only; `worker.log` in
+the data directory records its operation and location. The broker library's own log lines, which can
+quote broker replies, are left out of `worker.log`.
 
 ## Command migration
 

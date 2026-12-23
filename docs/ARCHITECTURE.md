@@ -84,8 +84,10 @@ also block concurrent Start during cleanup.
    data freshness, broker permissions, market window, and daily loss state independently.
 4. Record an order intent and stable reference before any external placement call.
 5. Review and submit only through the connected broker's supported contract.
-6. Reconcile order and fill truth. An uncertain placement remains unresolved; it is never
-   blindly retried. Repeated fills are deduplicated by broker identity.
+6. Reconcile order and fill truth. A placement never waits for a browser sign-in. If one is
+   interrupted, times out or is cancelled, the broker connection closes so that it cannot be sent
+   later. An uncertain placement remains unresolved; it is never blindly retried. Repeated fills are
+   deduplicated by broker identity.
 
 A cycle that cannot act yet reports a waiting status, sends nothing and renews no authority. It
 waits for its own open order (`WAITING_ON_ORDER`, with one audit warning after five minutes), for

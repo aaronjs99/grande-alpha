@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import threading
 import time
@@ -199,6 +200,14 @@ class StoredOAuthProvider(OAuthClientProvider):
         await super()._initialize()
         await self.context.storage.restore_context(self.context)
 
+    async def _refresh_token(self) -> Any:
+        """Refresh with the stored token when another process has already rotated ours."""
+        stored = await self.context.storage.get_tokens()
+        if (stored is not None and stored.refresh_token and self.context.current_tokens is not None
+                and stored.refresh_token != self.context.current_tokens.refresh_token):
+            self.context.current_tokens = stored
+        return await super()._refresh_token()
+
     async def _handle_refresh_response(self, response: Any) -> bool:
         previous = self.context.current_tokens
         refreshed = await super()._handle_refresh_response(response)
@@ -247,7 +256,10 @@ class OAuthCallbackServer:
             def log_message(self, *_args: Any) -> None:
                 return
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        class Server(ThreadingHTTPServer):
+            allow_reuse_address = os.name != "nt"  # Windows would let two programs share the port.
+
+        self._server = Server(("127.0.0.1", self.port), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 

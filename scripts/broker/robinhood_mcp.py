@@ -4,7 +4,7 @@ import asyncio
 import itertools
 from typing import Any
 
-from grande_alpha.broker.base import Broker, BrokerError
+from grande_alpha.broker.base import Broker, BrokerError, LocalBrokerError
 from grande_alpha.broker.crypto import RobinhoodCrypto
 from grande_alpha.broker.discovery import RobinhoodDiscovery
 from grande_alpha.broker.oauth import CredentialTokenStorage
@@ -134,7 +134,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         bp = data.get("buying_power") or {}
         crypto_bp = data.get("crypto_buying_power")
         if crypto_bp is not None and not isinstance(crypto_bp, dict):
-            raise BrokerError("Crypto buying power must be an object when available")
+            raise LocalBrokerError("Crypto buying power must be an object when available")
         return Portfolio(
             total_value=_number(data.get("total_value")),
             buying_power=_number(bp.get("buying_power")),
@@ -230,24 +230,24 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         for _page in range(MAX_LIST_PAGES):
             data = await self._call("get_equity_positions", arguments)
             if "positions" not in data:
-                raise BrokerError("Robinhood position page omitted the positions field")
+                raise LocalBrokerError("Robinhood position page omitted the positions field")
             page_rows = data["positions"]
             if page_rows is None:
                 page_rows = []
             if not isinstance(page_rows, list) or any(
                 not isinstance(row, dict) for row in page_rows
             ):
-                raise BrokerError("Robinhood position page must contain an object array")
+                raise LocalBrokerError("Robinhood position page must contain an object array")
             rows.extend(page_rows)
             cursor = _next_cursor(data, resource="position")
             if cursor is None:
                 break
             if cursor in seen_cursors:
-                raise BrokerError("Robinhood position pagination repeated a cursor")
+                raise LocalBrokerError("Robinhood position pagination repeated a cursor")
             seen_cursors.add(cursor)
             arguments = {"account_number": account_number, "cursor": cursor}
         else:
-            raise BrokerError("Robinhood position pagination exceeded the bounded page limit")
+            raise LocalBrokerError("Robinhood position pagination exceeded the bounded page limit")
         positions = []
         for row in rows:
             if not row:
@@ -276,7 +276,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             )
         normalized_symbols = [position.symbol.strip().upper() for position in positions]
         if len(normalized_symbols) != len(set(normalized_symbols)):
-            raise BrokerError("Robinhood returned duplicate position symbols across pages")
+            raise LocalBrokerError("Robinhood returned duplicate position symbols across pages")
         return positions
 
     def _parse_order(self, row: dict[str, Any]) -> BrokerOrder:
@@ -291,10 +291,10 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             row.get("placed_agent"), field="order placed_agent"
         ).lower()
         if side not in {"buy", "sell"}:
-            raise BrokerError("Robinhood order side must be buy or sell")
+            raise LocalBrokerError("Robinhood order side must be buy or sell")
         dollar = row.get("dollar_based_amount") or {}
         if not isinstance(dollar, dict):
-            raise BrokerError("Robinhood dollar-based amount must be an object")
+            raise LocalBrokerError("Robinhood dollar-based amount must be an object")
         dollar_amount = (
             _required_number(dollar.get("amount"), field="requested dollar amount")
             if dollar.get("amount") is not None
@@ -316,11 +316,11 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         raw_executions = row.get("executions")
         cumulative_value = row.get("cumulative_quantity")
         if raw_executions is not None and not isinstance(raw_executions, list):
-            raise BrokerError("Robinhood execution list must be an array")
+            raise LocalBrokerError("Robinhood execution list must be an array")
         executions: list[BrokerExecution] = []
         for raw_execution in raw_executions or []:
             if not isinstance(raw_execution, dict):
-                raise BrokerError("Robinhood execution must be an object")
+                raise LocalBrokerError("Robinhood execution must be an object")
             execution = BrokerExecution(
                 execution_id=str(raw_execution.get("id", "")).strip(),
                 quantity=_required_number(raw_execution.get("quantity"), field="execution quantity"),
@@ -333,7 +333,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             try:
                 execution.validate()
             except ValueError as exc:
-                raise BrokerError(str(exc)) from exc
+                raise LocalBrokerError(str(exc)) from exc
             executions.append(execution)
         order = BrokerOrder(
             order_id=order_id,
@@ -364,7 +364,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
                 observed_at=utc_now(),
             )
         except ValueError as exc:
-            raise BrokerError(str(exc)) from exc
+            raise LocalBrokerError(str(exc)) from exc
         return order
 
     async def get_orders(self, account_number: str) -> list[BrokerOrder]:
@@ -374,29 +374,29 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         for _page in range(MAX_LIST_PAGES):
             data = await self._call("get_equity_orders", arguments)
             if "orders" not in data:
-                raise BrokerError("Robinhood order page omitted the orders field")
+                raise LocalBrokerError("Robinhood order page omitted the orders field")
             page_rows = data["orders"]
             if page_rows is None:
                 page_rows = []
             if not isinstance(page_rows, list) or any(
                 not isinstance(row, dict) for row in page_rows
             ):
-                raise BrokerError("Robinhood order page must contain an object array")
+                raise LocalBrokerError("Robinhood order page must contain an object array")
             rows.extend(page_rows)
             cursor = _next_cursor(data, resource="order")
             if cursor is None:
                 break
             if cursor in seen_cursors:
-                raise BrokerError("Robinhood order pagination repeated a cursor")
+                raise LocalBrokerError("Robinhood order pagination repeated a cursor")
             seen_cursors.add(cursor)
             arguments = {"account_number": account_number, "cursor": cursor}
         else:
-            raise BrokerError("Robinhood order pagination exceeded the bounded page limit")
+            raise LocalBrokerError("Robinhood order pagination exceeded the bounded page limit")
         orders = [self._parse_order(row) for row in rows]
         if any(not order.order_id for order in orders):
-            raise BrokerError("Robinhood returned an order without a stable order id")
+            raise LocalBrokerError("Robinhood returned an order without a stable order id")
         if len({order.order_id for order in orders}) != len(orders):
-            raise BrokerError("Robinhood returned duplicate order ids")
+            raise LocalBrokerError("Robinhood returned duplicate order ids")
         return orders
 
     async def review_order(self, account_number: str, intent: OrderIntent) -> OrderReview:
@@ -467,14 +467,14 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         data = await self._call("place_equity_order", arguments)
         row = data.get("order")
         if not isinstance(row, dict):
-            raise BrokerError("Robinhood did not return the submitted order")
+            raise LocalBrokerError("Robinhood did not return the submitted order")
         _require_placement_echo(row, intent)
         echoed_ref = next(
             (row.get(key) for key in ("ref_id", "client_order_id", "client_id") if row.get(key)),
             None,
         )
         if echoed_ref is not None and str(echoed_ref) != intent.ref_id:
-            raise BrokerError("Robinhood placement echoed a different reference id")
+            raise LocalBrokerError("Robinhood placement echoed a different reference id")
         return self._parse_order(row)
 
     async def cancel_order(self, account_number: str, order_id: str) -> bool:
@@ -483,5 +483,5 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         )
         accepted = data.get("accepted")
         if not isinstance(accepted, bool):
-            raise BrokerError("Robinhood cancellation acceptance must be a boolean")
+            raise LocalBrokerError("Robinhood cancellation acceptance must be a boolean")
         return accepted

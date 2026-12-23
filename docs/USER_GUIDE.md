@@ -191,12 +191,16 @@ order. Manual loss-stop recovery requires an explicit acknowledgement. A timed d
 eligible only after its stored deadline, and never resets the same day's loss latch. A loss stop can
 allow backed, risk-reducing exits; ordinary Stop or Revoke cannot.
 
-If a placement times out, GRANDE cannot know whether the broker received it, so trading on that
-account stays blocked until broker records identify the order. If the broker's own order history
-shows it never arrived, stop trading, keep the broker connected and run `session resolve-order`
-to list it, then `session resolve-order <ref>` to record it as absent. The command checks broker
-orders and holdings again and refuses if any could be that order. It never cancels or resends
-anything, and the attempt still counts toward daily limits.
+If a placement times out or is interrupted, GRANDE cannot know whether the broker received it, so
+trading on that account stays blocked until broker records identify the order. GRANDE also closes the
+broker connection, so that the order cannot be sent later; connect again to continue. If the
+broker's own order history shows the order never arrived, stop trading, connect the broker and run
+`session resolve-order` to list it, then `session resolve-order <ref>` to record it as absent. The
+command checks broker orders and holdings again and refuses if any could be that order. It never
+cancels or resends anything, and the attempt still counts toward daily limits.
+
+A browser sign-in opens only when you connect. If the sign-in can no longer be renewed during a
+session, the session ends and asks you to connect again.
 
 If market data goes missing, the session keeps existing holdings and opens nothing new. After 45
 minutes of regular-session time without usable data for a holding, it sells that holding as soon
