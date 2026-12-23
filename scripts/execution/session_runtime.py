@@ -38,6 +38,9 @@ from grande_alpha.research.worker_research import WorkerResearch
 CONNECT_CLOSE_SECONDS = 12.0
 # The broker's order list may trail an attempt that did arrive.
 RESOLVE_MINIMUM_AGE = timedelta(minutes=1)
+# How far this computer's clock may run ahead of the broker's when a finished order
+# without our reference is dated before the ticket.
+RESOLVE_CLOCK_SKEW = timedelta(minutes=5)
 
 
 def _read_candidate(path: str):
@@ -357,7 +360,7 @@ class BrokerSessionRuntime:
     def _presence_evidence(ticket: dict, orders: list, positions: list, ledger: EquityLedger, account: str) -> list[str]:
         """List every sign that the uncertain order may exist at the broker."""
         reasons = []
-        since = datetime.fromisoformat(ticket["created_at"]) - timedelta(seconds=5)
+        since = datetime.fromisoformat(ticket["created_at"]) - RESOLVE_CLOCK_SKEW
         bound = ledger.bound_order_ids(account)
         if len({order.order_id for order in orders}) != len(orders):
             reasons.append("The broker returned duplicate order identities")
@@ -365,7 +368,8 @@ class BrokerSessionRuntime:
             if ticket["ref"] in {str(order.raw.get(key)) for key in ("ref_id", "client_order_id", "client_id")}:
                 reasons.append("The broker has an order with this reference; start trading to reconcile it")
             elif (order.symbol == ticket["symbol"] and order.side == ticket["side"] and order.order_id not in bound
-                  and (order.created_at is None or order.created_at.tzinfo is None or order.created_at >= since)):
+                  and (not order_is_terminal(order) or order.created_at is None or order.created_at.tzinfo is None
+                       or order.created_at >= since)):
                 reasons.append(f"A {order.state} {order.side} order for {order.symbol} at the broker may be this one")
         actual = {position.symbol: position.quantity for position in positions}
         if len(actual) != len(positions):

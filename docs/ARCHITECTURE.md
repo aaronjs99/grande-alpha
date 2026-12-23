@@ -85,7 +85,9 @@ also block concurrent Start during cleanup.
 4. Record an order intent and stable reference before any external placement call.
 5. Review and submit only through the connected broker's supported contract.
 6. Reconcile order and fill truth. An uncertain placement remains unresolved; it is never
-   blindly retried. Repeated fills are deduplicated by broker identity.
+   blindly retried. Repeated fills are deduplicated by broker identity. An exact order reference
+   or an already recorded order ID identifies an order whatever its timestamps say. An order dated
+   more than five seconds before its ticket writes an audit warning to correct this computer's clock.
 
 A cycle that cannot act yet reports a waiting status, sends nothing and renews no authority. It
 waits for its own open order (`WAITING_ON_ORDER`, with one audit warning after five minutes), for
@@ -95,6 +97,17 @@ snapshot (`WAITING_ON_DATA`), and for a temporary read failure before an order i
 difference, still ends the session. Holdings worth one cent or less may be too small to sell and
 count as flat.
 
+A cycle sends at most one order, and due exits come first. An exit that is blocked by its own
+quote, eligibility or sellable shares gives way to the next due exit, never to a buy, and
+`RISK_BLOCKED` names each blocked symbol. Quote age and spread are checked for the symbol being
+sold; a buy needs them for every holding, because its exposure limit depends on them.
+
+The broker adapter leaves out a symbol whose own quote row is unusable, for example untraded,
+inactive, one-sided, crossed or without venue times. A malformed response or duplicate symbols
+still end the session. A holding without a quote is named in `WAITING_ON_DATA` and bars every buy.
+The day's profit and loss is not observed until it can be priced again, and other holdings can
+still exit.
+
 When quotes or price history are missing, `plan()` receives the regime `unavailable` or lists the
 stock in `data_unavailable`. It then keeps that holding and opens nothing, while thesis and
 holding-age exits still apply. The limit is `MAX_BLIND_HOLD_MINUTES`, 45 minutes of
@@ -102,8 +115,15 @@ regular-session time, after which an exit with reason `DATA_UNAVAILABLE` is due.
 order, it still needs a fresh quote for that symbol. The total is stored per account and symbol
 in `equity_v1_blind_holds`. Each plan adds the session time since that session last checked the
 holding, using the local market calendar, so polling cannot reset it and closed hours do not
-count. It survives a restart, but time with no session running is not added. Usable data clears
-it. A gap of more than 15 minutes in QQQ or stock price history starts a new 30-minute warm-up.
+count. It survives a restart, but time with no session running is not added. Only complete data
+clears it. A gap of more than 15 minutes in QQQ or stock price history starts a new 30-minute
+warm-up of at least six samples.
+
+While that warm-up is under way, meaning a usable sample arrived within the last 15 minutes, the
+limit is `MAX_WARMING_HOLD_MINUTES`, 90 minutes. The clock keeps running through the warm-up, so
+90 minutes is the hard limit however often data comes and goes. It covers a 45-minute outage, the
+warm-up, and the slowest accepted poll interval of 360 seconds. A replay frame that does not list
+`warming_up` symbols uses the 45-minute limit.
 
 Ordinary Stop or Revoke blocks new automatic submissions. A loss stop blocks new entries while
 allowing an already-authorized, inventory-backed risk-reducing exit. Neither Stop nor window
@@ -117,7 +137,9 @@ permit. A process restart must reacquire the lease and reconcile unresolved orde
 act. A ticket recorded but never sent is released once the new session holds the lease. An order
 left `unknown` or `submitting` blocks the account until broker records identify it or a user
 resolves it with `session resolve-order`. That needs stopped trading, a typed phrase and fresh
-broker orders and positions, and is refused if any of them could be the order. The resulting
+broker orders and positions, and is refused if any of them could be the order. Without our
+reference, that means any unfinished order for the same symbol and side, or a finished one dated
+later than five minutes before the ticket. The resulting
 state, `resolved_absent`, still counts toward daily limits and writes an audit receipt. Approval
 does not expand when a strategy or limit changes. Loss recovery deadlines are stored separately
 from the daily loss latch, so restarting cannot shorten a delay or erase that day's loss. Alpha

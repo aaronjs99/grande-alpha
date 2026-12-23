@@ -312,7 +312,12 @@ class EquityLedger:
                                      [(account, symbol, seconds) for symbol, seconds in totals.items()])
         return totals
 
-    def observe(self, account: str, ref: str, order: BrokerOrder, *, observed_at: datetime):
+    def observe(self, account: str, ref: str, order: BrokerOrder, *, observed_at: datetime) -> bool:
+        """Record a broker order identified by our exact reference or its already bound id.
+
+        Creation times never decide identity: the two clocks may differ. Returns True when a
+        newly bound order is dated before its ticket, which means this computer's clock is ahead.
+        """
         from grande_alpha.broker.base import order_is_terminal
 
         order.validate_execution_provenance(require_snapshot=True, observed_at=observed_at)
@@ -325,10 +330,8 @@ class EquityLedger:
             if row is None or row["state"] in {"reserved", "abandoned", "resolved_absent"}:
                 raise ValueError("Observed order has no attempted account-bound intent")
             intent = json.loads(row["payload"])
-            if order.created_at is None or order.created_at < datetime.fromisoformat(
-                intent["created_at"]
-            ) - timedelta(seconds=5):
-                raise ValueError("Provider order predates the recorded ticket")
+            if order.created_at is None:
+                raise ValueError("Provider order has no creation time")
             if row["order_id"] is None and order.raw.get("ref_id") != ref:
                 raise ValueError(
                     "Unbound order requires exact provider reference; similarity is not identity"
@@ -387,6 +390,8 @@ class EquityLedger:
                 "UPDATE equity_v1_intents SET order_id=?,state=? WHERE ref=?",
                 (order.order_id, "terminal" if terminal else "open", ref),
             )
+        return (row["order_id"] is None
+                and order.created_at < datetime.fromisoformat(intent["created_at"]) - timedelta(seconds=5))
 
     def inventory(self, account: str) -> dict[str, float]:
         with self._lock:

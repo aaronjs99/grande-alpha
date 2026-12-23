@@ -50,6 +50,12 @@ class LiveDataService:
                 return rows[index:]
         return rows
 
+    def _warming_up(self, symbol: str, now: datetime) -> bool:
+        """Whether samples still arrive often enough for the 30-minute history to complete."""
+        rows = self._history(symbol, now)
+        return bool(rows) and (now - datetime.fromisoformat(rows[-1]["quote_at"])
+                               <= timedelta(minutes=MAX_HISTORY_GAP_MINUTES))
+
     def _volatility(self, rows: list[sqlite3.Row]) -> float | None:
         if len(rows) < 6:
             return None
@@ -134,6 +140,7 @@ class LiveDataService:
             # unclassified stocks; it cannot receive diversified-sector credit.
             risk.append({"symbol": symbol, "sector": "Unclassified", "daily_volatility": vol,
                          "available_at": fresh[symbol].latest_book_timestamp.astimezone(UTC).isoformat()})
+        blind = set(unavailable) | (ETFS if market_vol is None else set())
         request = {
             "capital_usd": 1.0,  # Replaced by the reconciled broker value inside the engine.
             "policy": asdict(self.policy),
@@ -146,6 +153,8 @@ class LiveDataService:
             "stock_risk": risk,
             "holdings": [],  # Replaced with reconciled inventory by the engine.
             "data_unavailable": unavailable,  # Minutes come from the engine's durable clock.
+            "warming_up": sorted(symbol for symbol in blind
+                                 if self._warming_up("QQQ" if symbol in ETFS else symbol, now)),
         }
         return {"request": request,
                 "theses": theses,

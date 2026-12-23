@@ -18,9 +18,11 @@ ETFS = frozenset({"TQQQ", "SQQQ"})
 # A holding worth this much or less may be too small to sell, so it counts as flat.
 RESIDUE_USD = .01
 # Longest a position is held without usable market data, in regular-session minutes.
-# History needs 30 minutes to warm up after a gap. Not a policy field: those are
-# part of the approved candidate digest.
+# Not policy fields: those are part of the approved candidate digest.
 MAX_BLIND_HOLD_MINUTES = 45
+# The same clock's limit while price history is being collected again, and the hard limit
+# in every case: 45 minutes, a 30-minute warm-up, and slack for the slowest poll interval.
+MAX_WARMING_HOLD_MINUTES = 90
 
 
 def regular_session_seconds(start: datetime, end: datetime) -> float:
@@ -41,6 +43,11 @@ def symbols_without_data(payload: dict[str, Any]) -> set[str]:
     listed, market = payload.get("data_unavailable"), payload.get("market")
     no_regime = isinstance(market, dict) and market.get("regime") == "unavailable"
     return (set(listed) if isinstance(listed, dict) else set()) | (ETFS if no_regime else set())
+
+
+def blind_hold_limit(payload: dict[str, Any], symbol: str) -> int:
+    """Session minutes that a holding may be kept without usable data."""
+    return MAX_WARMING_HOLD_MINUTES if symbol in payload.get("warming_up", ()) else MAX_BLIND_HOLD_MINUTES
 
 
 @dataclass(frozen=True)
@@ -87,8 +94,12 @@ def template() -> dict[str, Any]:
 
 
 def plan(payload: Any) -> dict[str, Any]:
-    """Compute targets. Optional data_unavailable maps symbols to minutes held without usable data."""
-    if not isinstance(payload, dict) or set(payload) - {"data_unavailable"} != {
+    """Compute targets.
+
+    Optional data_unavailable maps symbols to minutes held without usable data, and optional
+    warming_up lists those whose price history is being collected again.
+    """
+    if not isinstance(payload, dict) or set(payload) - {"data_unavailable", "warming_up"} != {
         "capital_usd", "policy", "earnings", "market", "stock_risk", "holdings",
     }:
         raise ValueError("Exact mixed-portfolio request schema is required")
@@ -118,6 +129,9 @@ def plan(payload: Any) -> dict[str, Any]:
             not isinstance(symbol, str) or _number(minutes, "minutes without data") < 0
             for symbol, minutes in blind_minutes.items()):
         raise ValueError("data_unavailable must map symbols to nonnegative minutes")
+    warming = payload.get("warming_up", [])
+    if not isinstance(warming, list) or any(not isinstance(symbol, str) for symbol in warming):
+        raise ValueError("warming_up must be a list of symbols")
     blind = symbols_without_data(payload)
     confidence = _number(market["confidence"], "confidence")
     spread = _number(market["spread_bps"], "spread_bps")
@@ -163,7 +177,7 @@ def plan(payload: Any) -> dict[str, Any]:
             continue
         if not row["thesis_valid"] or age >= horizon:
             exits[symbol] = "THESIS_INVALID" if not row["thesis_valid"] else "HOLDING_HORIZON_REACHED"
-        elif symbol in blind and blind_minutes.get(symbol, 0) >= MAX_BLIND_HOLD_MINUTES:
+        elif symbol in blind and blind_minutes.get(symbol, 0) >= blind_hold_limit(payload, symbol):
             exits[symbol] = "DATA_UNAVAILABLE"
     if sum(existing.values()) > capital + 1e-8:
         raise ValueError("Holdings exceed supplied total portfolio capital")

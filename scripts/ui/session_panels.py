@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from grande_alpha.execution.worker_control import MAX_POLL_SECONDS
+
 
 class _OptionLabel(QLabel):
     """A wrapping label that keeps its native checkbox's mouse and keyboard action."""
@@ -166,7 +168,7 @@ class SessionPanelBuilder:
         earnings_row = self._path_row(self.earnings_edit, self._choose_earnings_database)
         support_form.addRow("Earnings data", earnings_row)
         self.poll_seconds = QDoubleSpinBox()
-        self.poll_seconds.setRange(0.25, 3600.0)
+        self.poll_seconds.setRange(0.25, MAX_POLL_SECONDS)
         self.poll_seconds.setDecimals(2)
         self.poll_seconds.setValue(5.0)
         self.poll_seconds.setSuffix(" s")

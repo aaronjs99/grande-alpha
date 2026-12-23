@@ -424,6 +424,28 @@ class ExecutionRiskMethods:
             "recovery_blocked": recovery_blocked,
         }
 
+    def carry_mixed_daily_pnl(
+        self, account_number: str, et_date: str, loss_limit: float, *, require_existing: bool,
+    ) -> None:
+        """Open a day at the previous observation while a holding has no price to mark.
+
+        An existing record, its peak and its loss latch never change. The first full
+        observation then measures the day's loss from this carried value.
+        """
+        with self.transaction():
+            if self._connection.execute(
+                "SELECT 1 FROM mixed_daily_pnl WHERE account_number=? AND et_date=?", (account_number, et_date),
+            ).fetchone() is not None:
+                return
+            if require_existing:
+                raise ValueError("Mixed daily P/L history is missing; prior order risk cannot be reset")
+            self._connection.execute(
+                "INSERT INTO mixed_daily_pnl "
+                "SELECT account_number,?,last_pnl,last_pnl,?,0 FROM mixed_daily_pnl "
+                "WHERE account_number=? AND et_date<? ORDER BY et_date DESC LIMIT 1",
+                (et_date, loss_limit, account_number, et_date),
+            )
+
     def acknowledge_loss_recovery(self, account_number: str, *, observed_at: datetime | None = None) -> bool:
         """Explicit manual restart clears only the recovery pause, never daily loss history."""
         observed = observed_at or self._store._now()
