@@ -115,9 +115,19 @@ class BrokerSessionRuntime:
             finally:
                 self._connect_task = None
 
+    def allow_reopen(self, allowed: bool) -> None:
+        """Stop forbids reopening a lost connection until the next command that uses the broker."""
+        if self.broker is not None:
+            self.broker.allow_reopen(allowed)
+
     async def _connect_once(self, authenticate: bool) -> dict:
+        if not self._running:
+            self.allow_reopen(False)  # A lost connection gets a full connect, which may ask to sign in.
         if self.connected:
+            self.allow_reopen(True)
             return {"connected": True, "accounts": await self._accounts()}
+        if self._running:
+            raise RuntimeError("The live session is ending; connect again once it has stopped")
         await self._close_research()
         await self._disconnect_broker()
         self._broker_context_seen = True

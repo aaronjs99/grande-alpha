@@ -213,6 +213,11 @@ def command_worker_control(args) -> int:
 def command_resolve_order(args) -> int:
     """Record an uncertain order as absent after fresh broker checks; never cancels anything."""
     client = _client(launch=False)
+    try:
+        client.request("status", {}, timeout_seconds=3)
+    except (LocalControlError, OSError, TimeoutError):
+        raise RuntimeError("The local worker is not running or did not answer; run session connect first, "
+                           "then session resolve-order") from None
     listed = client.request("resolve_order", {})
     if args.ref is None:
         _show(listed)

@@ -43,7 +43,15 @@ class LocalBrokerError(BrokerError):
     """
 
 
+class BrokerReadUnavailable(LocalBrokerError):
+    """A read or order review got no usable answer. It changed nothing, so it may be repeated."""
+
+
 class Broker(ABC):
+    def allow_reopen(self, allowed: bool) -> None:
+        """Permit or forbid later reads to reopen a lost connection, when the adapter can."""
+        return None
+
     def agent_tool_contracts(self) -> dict:
         raise BrokerError("This broker does not expose agent tool contracts")
 

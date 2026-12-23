@@ -49,8 +49,11 @@ class SessionWorker:
         if operation in {
             "connect", "review", "authorize", "start", "recovery_ack", "resolve_order",
             "research_enable", "research_paper_start",
-        } and (self._stopping or self._shutting_down):
-            raise RuntimeError("The worker is stopping; wait for cleanup before starting another session")
+        }:
+            if self._stopping or self._shutting_down:
+                raise RuntimeError("The worker is stopping; wait for cleanup before starting another session")
+            if hasattr(self.runtime, "allow_reopen"):
+                self.runtime.allow_reopen(True)
         if operation == "status":
             return self.status()
         if operation == "connect":
@@ -220,6 +223,8 @@ class SessionWorker:
         self._stopping += 1
         try:
             self.control.stop()
+            if hasattr(self.runtime, "allow_reopen"):
+                self.runtime.allow_reopen(False)
             task = self._task
             if task is not None and not task.done():
                 task.cancel()  # First, so a waiting order cannot go out while research stops.

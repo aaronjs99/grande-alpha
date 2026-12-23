@@ -194,16 +194,19 @@ eligible only after its stored deadline, and never resets the same day's loss la
 allow backed, risk-reducing exits; ordinary Stop or Revoke cannot.
 
 If a placement times out or is interrupted, GRANDE cannot know whether the broker received it, so
-trading on that account stays blocked until broker records identify the order. GRANDE also closes the
-broker connection, so that the order cannot be sent later; connect again to continue. If the
+trading on that account stays blocked until broker records identify the order. GRANDE also closes
+the broker connection, so that the order cannot be sent later; connect again to continue. If the
 broker's own order history shows the order never arrived, stop trading, connect the broker and run
-`session resolve-order` to list it, then `session resolve-order <ref>` to record it as absent. The
-command checks broker orders and holdings again and refuses if any could be that order. It never
-cancels or resends anything, and the attempt still counts toward daily limits.
+`session resolve-order` to list it (this needs the worker that `session connect` starts), then
+`session resolve-order <ref>` to record it as absent. The command checks broker orders and holdings
+again and refuses if any could be that order. It never cancels or resends anything, and the attempt
+still counts toward daily limits.
 
 A browser sign-in opens only while GRANDE is connecting, including when a review or Start has to
-connect first. If the sign-in can no longer be renewed during a session, the session ends and asks
-you to connect again.
+connect first. If a broker read or order review is lost during a session, GRANDE reconnects by itself
+and asks again; it never sends an order again. If the sign-in can no longer be renewed, or Robinhood
+has changed its trading tools, the session ends and asks you to connect again. GRANDE does not
+reconnect by itself after you press Stop or disconnect.
 
 If market data goes missing, the session keeps existing holdings and opens nothing new. After 45
 minutes of regular-session time without usable data for a holding, it sells that holding as soon
