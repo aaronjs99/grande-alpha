@@ -188,6 +188,11 @@ class SessionStatus:
                 "BELOW_MINIMUM": "No order — below the minimum size",
                 "RISK_BLOCKED": "Risk controls blocked a new order",
                 "RESPONSE_RECORDED": "Broker response recorded",
+                "WAITING_ON_ORDER": "Waiting for an open order to finish",
+                "WAITING_ON_POSITION": "Waiting for a fill to appear in holdings",
+                "WAITING_ON_DATA": "Waiting for newer market data",
+                "HOLDING_WITHOUT_DATA": "Market data missing — holding, no new entries",
+                "READ_UNAVAILABLE": "Broker read failed — will retry",
                 "BUSY": "A strategy check is already in progress",
             }
             label = labels.get(cycle["status"], "Strategy check completed")

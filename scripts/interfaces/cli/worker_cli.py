@@ -238,7 +238,7 @@ def command_worker_stop(_args) -> int:
         result = LocalControlClient(target).request("stop", {}, timeout_seconds=8)
         _show(result)
         return 0
-    except (LocalControlError, OSError, TimeoutError) as error:
+    except Exception as error:  # Windows pipe and credential errors share no common base class.
         _show({**stop_existing_worker(target), "broker_cleanup_verified": False,
                "worker_response": str(error)})
         return 0
