@@ -12,7 +12,8 @@ from grande_alpha.broker.base import BrokerError
 T = TypeVar("T")
 
 
-def _transient(exc: Exception) -> bool:
+def is_transient_read_error(exc: BaseException) -> bool:
+    """Whether a failed read may succeed later. It says nothing about a submission."""
     if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
         return True
     if isinstance(exc, BrokerError):
@@ -28,7 +29,7 @@ async def read_with_backoff(operation: Callable[[], Awaitable[T]], *, attempts: 
         try:
             return await operation()
         except Exception as exc:
-            if not _transient(exc) or index == attempts - 1:
+            if not is_transient_read_error(exc) or index == attempts - 1:
                 raise
             await asyncio.sleep(.25 * 2 ** index)
     raise AssertionError("Read retry loop exhausted without a result")

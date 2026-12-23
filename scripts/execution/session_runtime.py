@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
+import uuid
 from dataclasses import asdict
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from grande_alpha.broker import RobinhoodMCPBroker
-from grande_alpha.broker.base import order_is_terminal
+from grande_alpha.broker.base import BrokerError, order_is_terminal
 from grande_alpha.configuration.config import data_dir
 from grande_alpha.data.earnings_feed import AlphaVantageEarningsClient, EarningsObservationStore, load_api_key
 from grande_alpha.data.live_data import LiveDataService
@@ -31,6 +34,8 @@ from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.worker_research import WorkerResearch
 
 CONNECT_CLOSE_SECONDS = 12.0
+# The broker's order list may trail an attempt that did arrive.
+RESOLVE_MINIMUM_AGE = timedelta(minutes=1)
 
 
 class BrokerSessionRuntime:
@@ -271,6 +276,83 @@ class BrokerSessionRuntime:
             audit.close()
         return {"recovery_pause_cleared": changed, "daily_loss_reset": False}
 
+    def unresolved_orders(self, state: WorkerState) -> list[dict]:
+        if not state.account:
+            raise RuntimeError("No reviewed account")
+        audit = AuditStore(self.data_dir / "grande_alpha.db")
+        try:
+            return EquityLedger(audit).unresolved_tickets(state.account)
+        finally:
+            audit.close()
+
+    async def resolve_order(self, state: WorkerState, ref: str) -> dict:
+        """Record an uncertain order as absent only when nothing at the broker could be it.
+
+        The caller has verified that trading is stopped and that a person typed the
+        exact phrase. A provider may omit our reference, so its absence proves nothing.
+        """
+        if not self.connected:
+            raise RuntimeError("Connect the broker before resolving an order")
+        ticket = next((row for row in self.unresolved_orders(state) if row["ref"] == ref), None)
+        if ticket is None:
+            raise ValueError("No unresolved order has that reference")
+        if ticket["state"] not in {"unknown", "submitting"} or ticket["order_id"] is not None:
+            raise ValueError("That order does not need this; the next session releases or reconciles it")
+        if utc_now() - datetime.fromisoformat(ticket["submitted_at"]) < RESOLVE_MINIMUM_AGE:
+            return {"resolved": False, "ref": ref, "reasons": [
+                "The attempt is under a minute old and may not be listed by the broker yet"]}
+        audit = AuditStore(self.data_dir / "grande_alpha.db")
+        owner = f"resolve-{uuid.uuid4()}"
+        try:
+            ledger = EquityLedger(audit)
+            # The lease keeps an engine from starting while the evidence is read.
+            ledger.acquire_lease(state.account, owner, now=utc_now(), ttl_seconds=120)
+            try:
+                try:
+                    async with asyncio.timeout(60):
+                        orders = await read_with_backoff(lambda: self.broker.get_orders(state.account))
+                        positions = await read_with_backoff(lambda: self.broker.get_positions(state.account))
+                except (ConnectionError, TimeoutError, OSError, BrokerError):
+                    return {"resolved": False, "ref": ref, "reasons": ["Broker orders and holdings could not be read"]}
+                reasons = self._presence_evidence(ticket, orders, positions, ledger, state.account)
+                if reasons:
+                    return {"resolved": False, "ref": ref, "reasons": reasons}
+                current = self.control.current()
+                if (current.running or current.generation != state.generation
+                        or not ledger.lease_active(state.account, owner, now=utc_now())):
+                    raise RuntimeError("Worker control changed while the order was checked; try again")
+                with audit.transaction():
+                    ledger.resolve_absent(state.account, ref)
+                    audit.receipt("mixed_order_resolved", "User recorded an uncertain order as never received by the broker",
+                                  {**ticket, "orders_checked": len(orders), "positions_checked": len(positions)}, "warning")
+            finally:
+                ledger.release_lease(state.account, owner)
+        finally:
+            audit.close()
+        return {"resolved": True, "ref": ref, "state": "resolved_absent", "counts_toward_daily_limits": True}
+
+    @staticmethod
+    def _presence_evidence(ticket: dict, orders: list, positions: list, ledger: EquityLedger, account: str) -> list[str]:
+        """List every sign that the uncertain order may exist at the broker."""
+        reasons = []
+        since = datetime.fromisoformat(ticket["created_at"]) - timedelta(seconds=5)
+        bound = ledger.bound_order_ids(account)
+        if len({order.order_id for order in orders}) != len(orders):
+            reasons.append("The broker returned duplicate order identities")
+        for order in orders:
+            if ticket["ref"] in {str(order.raw.get(key)) for key in ("ref_id", "client_order_id", "client_id")}:
+                reasons.append("The broker has an order with this reference; start trading to reconcile it")
+            elif (order.symbol == ticket["symbol"] and order.side == ticket["side"] and order.order_id not in bound
+                  and (order.created_at is None or order.created_at.tzinfo is None or order.created_at >= since)):
+                reasons.append(f"A {order.state} {order.side} order for {order.symbol} at the broker may be this one")
+        actual = {position.symbol: position.quantity for position in positions}
+        if len(actual) != len(positions):
+            reasons.append("The broker returned duplicate holdings")
+        inventory = ledger.inventory(account)
+        reasons.extend(f"{symbol} holdings differ from the recorded fills" for symbol in sorted(set(inventory) | set(actual))
+                       if not math.isclose(inventory.get(symbol, 0), actual.get(symbol, 0), abs_tol=1e-8, rel_tol=1e-8))
+        return reasons
+
     async def cleanup_report(self, state: WorkerState) -> dict:
         """Report what is still known after a stop without claiming cancellation."""
         report = {
@@ -404,6 +486,7 @@ class BrokerSessionRuntime:
                     self.last_cycle = {
                         "status": str(result.get("status", "COMPLETED")),
                         "submitted": result.get("submitted") is True,
+                        "reasons": [str(reason) for reason in result.get("reasons", [])],
                         "at": utc_now().isoformat(),
                     }
 

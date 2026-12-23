@@ -1,7 +1,8 @@
 """Build mixed-strategy inputs from broker quotes and locally observed earnings facts.
 
 Price history is collected only while the user-started process runs. Missing or
-stale inputs produce no candidate; they never get replaced with estimated facts.
+stale inputs produce no candidate and are reported as unavailable; they never get
+replaced with estimated facts or passed off as a neutral signal.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from grande_alpha.domain.clock import utc_now
 from grande_alpha.execution.read_retry import read_with_backoff
 
 ETFS = {"TQQQ", "SQQQ"}
+MAX_HISTORY_GAP_MINUTES = 15
 
 
 class LiveDataService:
@@ -36,11 +38,17 @@ class LiveDataService:
         self.db.close()
 
     def _history(self, symbol: str, now: datetime) -> list[sqlite3.Row]:
-        return self.db.execute(
+        """Return the recent samples since the last long gap, which starts a new warm-up."""
+        rows = self.db.execute(
             "SELECT quote_at,mid FROM quote_samples WHERE symbol=? AND quote_at>=? "
             "ORDER BY quote_at",
             (symbol, (now.astimezone(UTC) - timedelta(hours=2)).isoformat()),
         ).fetchall()
+        for index in range(len(rows) - 1, 0, -1):
+            gap = datetime.fromisoformat(rows[index]["quote_at"]) - datetime.fromisoformat(rows[index - 1]["quote_at"])
+            if gap > timedelta(minutes=MAX_HISTORY_GAP_MINUTES):
+                return rows[index:]
+        return rows
 
     def _volatility(self, rows: list[sqlite3.Row]) -> float | None:
         if len(rows) < 6:
@@ -49,25 +57,39 @@ class LiveDataService:
         span_minutes = (last - first).total_seconds() / 60
         if span_minutes < 30:
             return None
-        gaps = [(datetime.fromisoformat(right["quote_at"]) -
-                 datetime.fromisoformat(left["quote_at"])).total_seconds() / 60
-                for left, right in zip(rows, rows[1:], strict=False)]
-        if max(gaps) > 15:
-            return None
         squared_returns = sum(math.log(right["mid"] / left["mid"]) ** 2
                               for left, right in zip(rows, rows[1:], strict=False))
         return max(self.policy.volatility_floor,
                    math.sqrt(squared_returns * 390 / span_minutes))
 
     async def snapshot(self) -> dict:
-        now = utc_now()
         symbols = sorted(set(self.scope.allowed_symbols) | {"QQQ"})
+        stock_symbols = set(self.scope.allowed_symbols) - ETFS - {"QQQ"}
+        # The slow earnings refresh runs first so it cannot age the quotes.
+        if self.earnings_client is None:
+            observation_coverage = {
+                symbol: {dataset: {"status": "unconfigured", "quarterly_facts": 0}
+                         for dataset in ("EARNINGS", "EARNINGS_ESTIMATES")}
+                for symbol in sorted(stock_symbols)
+            }
+        else:
+            observation_coverage = await self.earnings.refresh_observations(
+                stock_symbols, self.earnings_client, now=utc_now())
         quotes = await read_with_backoff(lambda: self.broker.get_quotes(symbols))
+        # Taken after the last read: a book that changed while the request was in
+        # flight is current, and one stamped ahead of this clock is unusable for now.
+        now = utc_now()
         fresh = {}
         for symbol, quote in quotes.items():
             quote.validate()
+            # Quotes too old for the signal rules are missing data, not a failed signal.
+            signal_age = (self.policy.max_signal_age_seconds if symbol == "QQQ"
+                          else self.thresholds["max_quote_age_seconds"] if symbol in stock_symbols
+                          else self.scope.max_quote_age_seconds)
             if (symbol in symbols and quote.latest_book_timestamp is not None
-                    and 0 <= quote.age_seconds(now) <= self.scope.max_quote_age_seconds):
+                    and quote.latest_book_timestamp <= now
+                    and quote.age_seconds(now) <= self.scope.max_quote_age_seconds
+                    and (now - quote.latest_book_timestamp).total_seconds() <= signal_age):
                 fresh[symbol] = quote
                 with self.db:
                     self.db.execute("INSERT OR IGNORE INTO quote_samples VALUES(?,?,?,?)",
@@ -77,25 +99,21 @@ class LiveDataService:
         qqq_rows = self._history("QQQ", now) if qqq else []
         market_vol = self._volatility(qqq_rows)
         momentum = qqq_rows[-1]["mid"] / qqq_rows[0]["mid"] - 1 if market_vol is not None else 0.0
-        regime = "bull" if momentum >= .003 else "bear" if momentum <= -.003 else "neutral"
+        regime = ("unavailable" if market_vol is None else "bull" if momentum >= .003
+                  else "bear" if momentum <= -.003 else "neutral")
         confidence = min(1.0, abs(momentum) / .005) if market_vol is not None else 0.0
-        stock_symbols = set(self.scope.allowed_symbols) - ETFS - {"QQQ"}
-        if self.earnings_client is None:
-            observation_coverage = {
-                symbol: {dataset: {"status": "unconfigured", "quarterly_facts": 0}
-                         for dataset in ("EARNINGS", "EARNINGS_ESTIMATES")}
-                for symbol in sorted(stock_symbols)
-            }
-        else:
-            observation_coverage = await self.earnings.refresh_observations(
-                stock_symbols, self.earnings_client, now=now)
         events = []
         missing = []
+        theses = dict.fromkeys(self.scope.allowed_symbols, False) | dict.fromkeys(ETFS, True)
+        unavailable = {}
         for event in self.earnings.events_for_symbols(stock_symbols):
             symbol = event["symbol"]
+            # The thesis is the recorded event; a stale quote says nothing about it.
+            theses[symbol] = True
             quote = fresh.get(symbol)
             if quote is None or quote.latest_book_timestamp <= datetime.fromisoformat(event["post_at"]):
                 missing.append(symbol)
+                unavailable[symbol] = 0.0
                 continue
             refreshed = dict(event)
             refreshed.update({"bid": quote.bid, "ask": quote.ask,
@@ -110,6 +128,7 @@ class LiveDataService:
             vol = self._volatility(history)
             if vol is None:
                 missing.append(f"{symbol}:price_history")
+                unavailable[symbol] = 0.0
                 continue
             # An unknown sector shares one conservative bucket with all other
             # unclassified stocks; it cannot receive diversified-sector credit.
@@ -126,10 +145,10 @@ class LiveDataService:
                        "spread_bps": qqq.spread_bps if qqq else self.policy.max_spread_bps + 1},
             "stock_risk": risk,
             "holdings": [],  # Replaced with reconciled inventory by the engine.
+            "data_unavailable": unavailable,  # Minutes come from the engine's durable clock.
         }
         return {"request": request,
-                "theses": {symbol: symbol in event_symbols for symbol in self.scope.allowed_symbols
-                           if symbol not in ETFS} | {"TQQQ": True, "SQQQ": True},
+                "theses": theses,
                 "coverage": {"market_history_ready": market_vol is not None,
                              "stock_events": len(events), "stock_risk": len(risk),
                              "earnings_observations": observation_coverage,

@@ -12,6 +12,7 @@ from pathlib import Path
 from grande_alpha.domain.order_models import BrokerOrder
 from grande_alpha.domain.policy import EASTERN
 from grande_alpha.execution.equity_execution import EquityOrderIntent
+from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
 
 EQUITY_SCHEMA = """
             PRAGMA journal_mode=WAL;
@@ -37,6 +38,10 @@ EQUITY_SCHEMA = """
             );
             CREATE TABLE IF NOT EXISTS equity_v1_engine_lease (
                 account TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS equity_v1_blind_holds (
+                account TEXT NOT NULL, symbol TEXT NOT NULL, seconds REAL NOT NULL CHECK(seconds >= 0),
+                PRIMARY KEY(account,symbol)
             );
         """
 
@@ -200,7 +205,7 @@ class EquityLedger:
     def holding_open_times(self, account: str) -> dict[str, str]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT symbol,side,quantity,executed_at FROM equity_v1_fills "
+                "SELECT symbol,side,quantity,price,executed_at FROM equity_v1_fills "
                 "WHERE account=? ORDER BY executed_at,execution_id",
                 (account,),
             ).fetchall()
@@ -211,7 +216,9 @@ class EquityLedger:
             after = before + row["quantity"] * (1 if row["side"] == "buy" else -1)
             if after < -1e-8:
                 raise ValueError("Execution history implies short inventory")
-            if before <= 1e-8 and after > 1e-8:
+            # Buying on top of an unsellable residue opens a new holding.
+            flat = before <= 1e-8 or (row["side"] == "buy" and before * row["price"] <= RESIDUE_USD)
+            if flat and after > 1e-8:
                 opened[symbol] = row["executed_at"]
             elif after <= 1e-8:
                 opened.pop(symbol, None)
@@ -235,6 +242,21 @@ class EquityLedger:
             if cursor.rowcount != 1:
                 raise ValueError("Attempted orders cannot be abandoned or reset")
 
+    def resolve_absent(self, account: str, ref: str):
+        """Record a user's finding that an attempted order never reached the broker.
+
+        The state stays distinct from 'abandoned' so the attempt keeps counting
+        toward the daily limits. Only the audited resolution path may call this.
+        """
+        with self.transaction():
+            cursor = self._db.execute(
+                "UPDATE equity_v1_intents SET state='resolved_absent' WHERE ref=? AND account=? "
+                "AND state IN ('submitting','unknown') AND order_id IS NULL",
+                (ref, account),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("Only an attempted order without a broker identity can be resolved as absent")
+
     def unresolved(self, account: str) -> list[dict]:
         with self._lock:
             rows = self._db.execute(
@@ -243,6 +265,52 @@ class EquityLedger:
                 (account,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def unresolved_tickets(self, account: str) -> list[dict]:
+        """Describe unresolved intents for a person deciding what happened to them."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT i.ref,i.state,i.order_id,i.payload,d.submitted_at FROM equity_v1_intents i "
+                "LEFT JOIN equity_v1_dispatch d ON i.ref=d.ref WHERE i.account=? "
+                "AND i.state IN ('reserved','submitting','unknown','open') ORDER BY i.ref",
+                (account,),
+            ).fetchall()
+        return [{key: row[key] for key in ("ref", "state", "order_id", "submitted_at")}
+                | {key: json.loads(row["payload"])[key]
+                   for key in ("symbol", "side", "dollar_amount", "quantity", "created_at")}
+                for row in rows]
+
+    def bound_order_ids(self, account: str) -> set[str]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT order_id FROM equity_v1_intents WHERE account=? AND order_id IS NOT NULL", (account,)
+            ).fetchall()
+        return {row["order_id"] for row in rows}
+
+    def recent_fill_quantities(self, account: str, since: datetime) -> dict[str, float]:
+        """Net signed share change per symbol from fills executed at or after a time."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT symbol,side,quantity FROM equity_v1_fills WHERE account=? AND executed_at>=?",
+                (account, since.astimezone(UTC).isoformat()),
+            ).fetchall()
+        totals: dict[str, float] = {}
+        for row in rows:
+            totals[row["symbol"]] = totals.get(row["symbol"], 0) + row["quantity"] * (1 if row["side"] == "buy" else -1)
+        return totals
+
+    def add_blind_seconds(self, account: str, elapsed: dict[str, float]) -> dict[str, float]:
+        """Accumulate time held without data; symbols not listed have data again and restart at zero."""
+        with self.transaction():
+            stored = {row["symbol"]: row["seconds"] for row in self._db.execute(
+                "SELECT symbol,seconds FROM equity_v1_blind_holds WHERE account=?", (account,)
+            ).fetchall()}
+            totals = {symbol: stored.get(symbol, 0.0) + seconds for symbol, seconds in elapsed.items()}
+            if totals != stored:
+                self._db.execute("DELETE FROM equity_v1_blind_holds WHERE account=?", (account,))
+                self._db.executemany("INSERT INTO equity_v1_blind_holds VALUES(?,?,?)",
+                                     [(account, symbol, seconds) for symbol, seconds in totals.items()])
+        return totals
 
     def observe(self, account: str, ref: str, order: BrokerOrder, *, observed_at: datetime):
         from grande_alpha.broker.base import order_is_terminal
@@ -254,7 +322,7 @@ class EquityLedger:
             row = self._db.execute(
                 "SELECT * FROM equity_v1_intents WHERE ref=? AND account=?", (ref, account)
             ).fetchone()
-            if row is None or row["state"] in {"reserved", "abandoned"}:
+            if row is None or row["state"] in {"reserved", "abandoned", "resolved_absent"}:
                 raise ValueError("Observed order has no attempted account-bound intent")
             intent = json.loads(row["payload"])
             if order.created_at is None or order.created_at < datetime.fromisoformat(

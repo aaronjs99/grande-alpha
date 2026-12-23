@@ -13,7 +13,7 @@ From the repository root:
 .\grande.ps1 verify
 ```
 
-This runs lint, compilation and eight local acceptance scenarios in `tools/verify.py`.
+This runs lint, compilation and nine local acceptance scenarios in `tools/verify.py`.
 There is no pytest suite, coverage service or GitHub Actions workflow. For acceptance alone,
 run `python tools/verify.py`. The checklist covers:
 
@@ -27,7 +27,9 @@ run `python tools/verify.py`. The checklist covers:
 6. Quiet paper-only exit while uncertain broker context still warns.
 7. Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
    cancelled-save protection, using fake HTTP responses and a fixed clock.
-8. A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
+8. The live allocation engine against a synthetic broker: capped build-up and exit, open-order
+   and read-failure waits, uncertain placement, missing data and order resolution.
+9. A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
    complete journal pagination, exact CSV export, interrupted-save protection, failure status,
    unavailable-cache recovery, local history-download controls and Stop.
 

@@ -16,6 +16,7 @@ from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.market_models import Quote
 from grande_alpha.domain.order_models import OrderIntent
 from grande_alpha.domain.policy import EASTERN
+from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
 
 
 def symbol_valid(symbol) -> bool:
@@ -171,7 +172,7 @@ def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Acc
         if any(s not in scope.allowed_symbols and p.quantity > 0 for s, p in by_symbol.items()):
             reasons.append("UNMANAGED_INVENTORY")
         opposite = {"TQQQ": "SQQQ", "SQQQ": "TQQQ"}.get(intent.symbol)
-        if opposite in by_symbol and by_symbol[opposite].quantity > 0:
+        if opposite in by_symbol and by_symbol[opposite].quantity*quotes[opposite].mid > RESIDUE_USD:
             reasons.append("OPPOSING_LEVERAGED_POSITION")
     else:
         held = by_symbol.get(intent.symbol)

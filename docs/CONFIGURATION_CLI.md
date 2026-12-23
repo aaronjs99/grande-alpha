@@ -109,6 +109,10 @@ stop fence even if worker communication fails. `research mcp enable|disable|stat
 separate read-only research bridge.
 Use `session revoke` to stop and revoke the exact account permit. `session recovery-ack` clears a
 manual recovery pause; it does not reset that trading day's loss.
+`session resolve-order` lists orders whose outcome is unresolved. With a reference, it records an
+uncertain order as never received by the broker, after trading is stopped, a typed phrase in an
+interactive terminal, and a fresh check of broker orders and holdings. Exit `1` means the broker
+evidence did not allow it; the reasons are printed and nothing changes.
 
 ## Command migration
 

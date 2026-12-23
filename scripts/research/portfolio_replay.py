@@ -13,7 +13,7 @@ from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings import _number, _time
 from grande_alpha.domain.market_calendar import is_regular_trading_day, regular_session_times
 from grande_alpha.domain.policy import EASTERN
-from grande_alpha.strategy.mixed_portfolio import plan
+from grande_alpha.strategy.mixed_portfolio import plan, regular_session_seconds, symbols_without_data
 
 
 def _nav(cash, unsettled, holdings, quotes):
@@ -47,6 +47,7 @@ def replay(payload: dict) -> dict:
     day_peak = initial
     loss_latched = False
     last_policy = None
+    blind_seconds, previously_held = {}, set()
     skipped = []
     for frame_index, frame in enumerate(frames):
         if not isinstance(frame, dict) or set(frame) != {"request", "quotes", "theses", "corporate_actions"}:
@@ -166,6 +167,14 @@ def replay(payload: dict) -> dict:
         request["holdings"] = [{"symbol": s, "market_value": row["quantity"]*(quotes[s][0]/2+quotes[s][1]/2),
                                 "opened_at": row["opened_at"], "thesis_valid": frame["theses"][s]}
                                for s, row in holdings.items()]
+        # Same clock as the live engine: session time since the last frame that had data.
+        blind_seconds = {
+            s: blind_seconds.get(s, 0.0)+(regular_session_seconds(previous_time, now) if s in previously_held else 0.0)
+            for s in symbols_without_data(request) & set(holdings)}
+        previously_held = set(holdings)
+        if blind_seconds:
+            request["data_unavailable"] = request.get("data_unavailable", {}) | {
+                s: seconds/60 for s, seconds in blind_seconds.items()}
         pending = plan(request)
         curve.append({"at": now.isoformat(), "nav": value, "settled_cash": cash,
                       "unsettled_cash": sum(row[1] for row in unsettled), "loss_latched": loss_latched,

@@ -173,6 +173,20 @@ order. Manual loss-stop recovery requires an explicit acknowledgement. A timed d
 eligible only after its stored deadline, and never resets the same day's loss latch. A loss stop can
 allow backed, risk-reducing exits; ordinary Stop or Revoke cannot.
 
+If a placement times out, GRANDE cannot know whether the broker received it, so trading on that
+account stays blocked until broker records identify the order. If the broker's own order history
+shows it never arrived, stop trading, keep the broker connected and run `session resolve-order`
+to list it, then `session resolve-order <ref>` to record it as absent. The command checks broker
+orders and holdings again and refuses if any could be that order. It never cancels or resends
+anything, and the attempt still counts toward daily limits.
+
+If market data goes missing, the session keeps existing holdings and opens nothing new. After 45
+minutes of regular-session time without usable data for a holding, it sells that holding as soon
+as a fresh quote for it passes the order checks. Closed hours do not count, and neither does time
+when no session is running. Exits for age or a lost earnings thesis still apply. If the broker
+itself cannot be reached, nothing can be sold until it responds. While one of its orders is open,
+the session waits and cannot send another order, including an exit.
+
 ## When worker status is unavailable
 
 An unreachable worker appears as **Unknown — worker unreachable** when local running intent
@@ -225,8 +239,8 @@ a cancellation request is never proof that an order is terminal or a holding is 
 |---|---|
 | Browser connection does not finish | Complete login only on the broker domain, then return to the local callback; inspect the local log and confirm no second app instance owns the lock. |
 | Account or buying power looks wrong | Compare the exact Agentic account in the broker; refresh read-only state before any approval. |
-| Quotes or earnings are missing | Check timestamps, symbol coverage, provider permissions, quota, and whether consensus was captured before the announcement. Missing stock allocation stays in cash. |
-| A strategy remains idle | Inspect market window, fresh quotes, available buying power, approval scope, loss state, and the selected policy. An idle result is not necessarily an error. |
+| Quotes or earnings are missing | Check timestamps, symbol coverage, provider permissions, quota, and whether consensus was captured before the announcement. Missing stock allocation stays in cash. Existing holdings are kept for up to 45 session minutes without data, then sold. |
+| A strategy remains idle | Inspect market window, fresh quotes, available buying power, approval scope, loss state, and the selected policy. `last_cycle` in `session status` names what a running session is waiting for. An idle result is not necessarily an error. |
 | Stop leaves a holding | Stop blocks local submissions; selling a filled holding is a separate reviewed action. Verify the broker position. |
 | Exit warns about unverified orders | Check the broker directly. The local stop fence does not prove cancellation, and durable records remain for reconciliation. |
 | The desktop closes but a session appears active | Check the worker's session status. Keep running in tray and closing a terminal do not stop it; Stop and exit writes the local fence. |

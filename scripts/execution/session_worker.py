@@ -46,7 +46,7 @@ class SessionWorker:
 
     async def handle(self, operation: str, payload: dict) -> dict:
         if operation in {
-            "connect", "review", "authorize", "start", "recovery_ack",
+            "connect", "review", "authorize", "start", "recovery_ack", "resolve_order",
             "research_enable", "research_paper_start",
         } and (self._stopping or self._shutting_down):
             raise RuntimeError("The worker is stopping; wait for cleanup before starting another session")
@@ -125,6 +125,17 @@ class SessionWorker:
             if payload:
                 raise ValueError("Recovery acknowledgement does not accept extra fields")
             return self.runtime.recovery_ack(self.control.current())
+        if operation == "resolve_order":
+            state = self.control.current()
+            if not payload:
+                return {"unresolved": self.runtime.unresolved_orders(state)}
+            if set(payload) != {"ref", "phrase"} or not isinstance(payload["ref"], str):
+                raise ValueError("Resolving an order requires its reference and the exact phrase")
+            if state.running or (self._task is not None and not self._task.done()):
+                raise RuntimeError("Stop trading before resolving an order")
+            if payload["phrase"] != f"RESOLVE {payload['ref']}":
+                raise RuntimeError("Order resolution was declined")
+            return await self.runtime.resolve_order(state, payload["ref"])
         if operation == "research_enable":
             if payload:
                 raise ValueError("Research enable does not accept extra fields")
