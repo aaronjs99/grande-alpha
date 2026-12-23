@@ -516,7 +516,7 @@ async def check_transport(directory: Path) -> None:
                 require(len(browser) == prompts, f"A request lost by {lost} opened a browser sign-in")
                 return None
 
-            for lost in ("hang", 503, "drop"):
+            for lost in ("hang", 503, "drop", 404):  # 404: the server has forgotten this connection.
                 broker = await connected(interactive=True)
                 for tool in ("get_equity_quotes", "review_equity_order"):
                     error = await failure(lambda broker=broker, tool=tool: broker._call(tool, {}), lost)
@@ -537,6 +537,14 @@ async def check_transport(directory: Path) -> None:
                     require(broker.connected is (error is None) is ("cancel" in tool)
                             and len(opened) - before == int("cancel" in tool),
                             f"{tool} lost by {lost} left the wrong connection: {error}")
+
+            broker, fault = await connected(interactive=True), "hang"
+            reading = asyncio.create_task(broker._call("get_accounts", {}))
+            await asyncio.sleep(.1)
+            closing = time.monotonic()
+            await broker.disconnect()
+            require(time.monotonic() - closing < 2, "A read that was lost meanwhile delayed a disconnect")
+            await asyncio.gather(reading, return_exceptions=True)
 
             # An outage is waited out. A refusal, a needed sign-in or changed tools end the connection.
             for case in ("outage", "refused", "sign-in", "tools"):

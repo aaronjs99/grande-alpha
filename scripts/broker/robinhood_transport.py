@@ -74,7 +74,7 @@ class _ToolRequest:
 class RobinhoodTransport:
     """One MCP connection. A read that finds it lost reopens it; a placement never does.
 
-    `_lost` marks a connection that ended, or that an unanswered request still blocks.
+    `_lost` marks a connection that has ended or is ending.
     `_reopen_contract` is the tool contract a reopened connection must still have. It is None
     once the connection was closed on purpose or refused: then only connect() opens it again.
     """
@@ -146,8 +146,6 @@ class RobinhoodTransport:
             contract = self._reopen_contract
             if not self._lost or contract is None:
                 return  # Another read has reopened it, or only connect() may.
-            if self._worker is not None:
-                self._worker.cancel()  # An unanswered request may still block it.
             try:
                 async with asyncio.timeout(REOPEN_TIMEOUT_SECONDS):
                     await self._open_session(interactive=False)
@@ -343,19 +341,22 @@ class RobinhoodTransport:
             except (TimeoutError, McpError) as exc:
                 if isinstance(exc, McpError) and _is_outage(exc):
                     raise  # The connection has ended; `finally` tells the caller.
+                if isinstance(exc, McpError) and exc.error.message == "Session terminated":
+                    # The SDK's own words for HTTP 404: the server no longer knows this connection.
+                    raise ConnectionResetError("Robinhood ended the connection") from exc
                 # The SDK reports its own read timeout as McpError 408, not TimeoutError.
                 if isinstance(exc, McpError) and exc.error.code != httpx.codes.REQUEST_TIMEOUT:
                     if not request.future.done():
                         request.future.set_exception(exc)
                 else:
                     # The SDK holds its sign-in lock until this request is answered, so later
-                    # requests could not leave this computer.
+                    # requests could not leave this computer. End the connection.
                     self._lost = True
                     if not request.future.done():
                         request.future.set_exception(_unanswered(
                             request.name, f"timed out after {request.timeout_seconds:.0f}s",
                             "the remote outcome is unknown"))
-                    self._fail_pending_requests()
+                    return
             except RuntimeError:
                 # The SDK quotes the provider's payload when it fails schema validation.
                 if not request.future.done():
