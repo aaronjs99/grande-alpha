@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Do not include credentials, account identifiers, balances, positions, orders, receipts, tax records, licensed data, or unreviewed diagnostics. Security issues belong in a private Security Advisory.
+        Do not include credentials, account identifiers, balances, positions, orders, receipts, tax records, licensed data, or unreviewed command output. Security issues belong in a private Security Advisory.
   - type: input
     id: version
     attributes:
@@ -32,7 +32,7 @@ body:
         - Evidence Lab
         - Paper and replay research
         - Broker connection
-        - Supervised or autonomous controls
+        - Autonomous controls
         - CLI
         - Documentation
         - Other

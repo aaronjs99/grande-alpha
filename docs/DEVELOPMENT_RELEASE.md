@@ -13,23 +13,28 @@ From the repository root:
 .\grande.ps1 verify
 ```
 
-This runs lint, compilation and eight local acceptance scenarios in `tools/verify.py`.
+This runs lint, compilation and the local acceptance scenarios in `tools/verify.py`.
 There is no pytest suite, coverage service or GitHub Actions workflow. For acceptance alone,
-run `python tools/verify.py`. The checklist covers:
+run `python tools/verify.py`. `grande.ps1 doctor` checks readiness; add `-Full` to run this
+verification too, or `-Broker` for an explicit read-only broker sign-in and data check.
+The checklist covers:
 
 1. Offscreen desktop startup, narrow setup and empty journal without starting a worker.
 2. Strict JSON inputs, incomplete candidate rejection and source-preserving edits.
-3. Read-only records that neither initialize missing databases nor change saved files.
+3. Read-only records that neither initialize missing databases nor change saved files, and that
+   treat a database holding only worker control as empty. A missing `config show --path` is refused.
 4. Durable Stop, stale-start rejection and stopped state across restart.
 5. Broker catalog/record compatibility, private-error handling, visible storage-failure guidance,
    rejected/concurrent Start fencing and quote-only paper that leaves live authority unchanged,
    using local fixtures.
-6. Quiet paper-only exit while uncertain broker context still warns.
+6. Quiet paper-only exit while uncertain broker context still warns until acknowledged.
 7. Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
-   cancelled-save protection, using fake HTTP responses and a fixed clock.
+   cancelled-save protection, using fake HTTP responses and a fixed clock;
+   community history needs both of its options.
 8. A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
    complete journal pagination, exact CSV export, interrupted-save protection, failure status,
-   unavailable-cache recovery, local history-download controls and Stop.
+   cleared error banners, cancelled comparisons, unavailable-cache recovery, local
+   history-download controls and Stop.
 
 All data is disposable. These checks never read the operator's profile, connect a broker,
 submit an order or load an AI model. Add a regression only when it protects an important

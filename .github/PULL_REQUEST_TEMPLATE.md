@@ -4,7 +4,7 @@ Describe the user problem and the focused change.
 
 ## Safety and privacy impact
 
-- Does this change research/simulation, broker reads, supervised orders, or autonomous authority?
+- Does this change research/simulation, paper trading, broker reads, or autonomous authority?
 - Does it add an external connection, persisted data, credential scope, or user-visible risk?
 - If none, write `None`.
 
@@ -14,7 +14,7 @@ Describe the user problem and the focused change.
 - [ ] I did not place a live broker order as part of this change.
 - [ ] Documentation and `CHANGELOG.md` are updated when needed.
 - [ ] UI changes were checked at relevant portrait and landscape sizes.
-- [ ] Screenshots and diagnostics are redacted.
+- [ ] Screenshots, logs and command output are redacted.
 - [ ] No generated files, credentials, account data, receipts, licensed data, or local databases are included.
 
 ## Evidence

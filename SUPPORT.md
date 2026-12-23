@@ -19,12 +19,14 @@ Search [existing issues](https://github.com/aaronjs99/grande-alpha/issues) befor
 1. Reproduce the issue in research mode if possible.
 2. Run `./grande.ps1 verify` from a source checkout.
 3. Note the GRANDE Alpha version, Windows version, Python version, and exact safe reproduction steps.
-4. If useful, export **File → Export redacted diagnostics** and inspect the JSON yourself.
+4. If useful, include output from `.\grande.ps1 cli records status` and
+   `.\grande.ps1 cli session status`. Session status can contain the full account number, scope
+   digest and local paths; remove them first.
 5. Remove all personal, financial, legal-status, tax, credential, account, position, order, and
    licensed-data information.
 
-Redaction remains the reporter's responsibility. Free-form text can contain details the diagnostic
-exporter cannot recognize.
+Redaction remains the reporter's responsibility. The app does not redact command
+output, screenshots or logs.
 
 ## Never post publicly
 
@@ -32,7 +34,7 @@ exporter cannot recognize.
 - account identifiers, balances, positions, order identifiers, or broker receipts;
 - tax, employment, residency, immigration, or legal-status information;
 - proprietary or licensed market data; or
-- an unreviewed diagnostic export or screenshot.
+- unreviewed command output, logs or screenshots.
 
 Provide the minimum redacted information needed to reproduce the software problem. GitHub requires
 an account to create an issue; reading public issues does not require one.

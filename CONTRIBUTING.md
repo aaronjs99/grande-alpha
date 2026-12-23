@@ -34,8 +34,8 @@ Run the source application only when interactive UI testing is necessary:
 
 ## Engineering expectations
 
-- Preserve the separation between research, broker reads, shadow observation, supervised orders,
-  and autonomous authority.
+- Preserve the separation between research, paper trading, broker reads and autonomous
+  authority.
 - Default every new external connection or sensitive capability to disabled and make it separately
   revocable.
 - Fail closed when account, quote, order, evidence, session, or provider state is missing or unknown.
@@ -46,9 +46,9 @@ Run the source application only when interactive UI testing is necessary:
 
 ## Check your change
 
-The standard local check runs lint, compilation and seven acceptance scenarios in one script.
+The standard local check runs lint, compilation and the acceptance scenarios in one script.
 They exercise desktop startup, candidate inputs, saved records, durable Stop, broker decoding,
-shutdown reporting and a paper session through local IPC. No real broker or model is contacted:
+shutdown reporting, history downloads and a paper session through local IPC. No real broker or model is contacted:
 
 ```powershell
 .\grande.ps1 verify
