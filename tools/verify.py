@@ -11,6 +11,7 @@ import contextlib
 import csv
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,7 +55,36 @@ def rejected(action, errors=(ValueError, RuntimeError)) -> None:
     raise AssertionError("Invalid or unsafe operation was accepted")
 
 
+def _check_launcher(directory: Path) -> None:
+    """The launcher must hand named options to its tools; stubs replace the real build and install."""
+    shell = shutil.which("powershell") or shutil.which("pwsh")
+    if shell is None:
+        print("SKIP launcher options: PowerShell is not installed here", flush=True)
+        return
+    root, windows = Path(__file__).resolve().parents[1], directory / "scripts" / "windows"
+    windows.mkdir(parents=True)
+    shutil.copy(root / "grande.ps1", directory)
+    shutil.copy(root / "scripts/windows/runtime.ps1", windows)
+    (windows / "build.ps1").write_text("param([string]$PythonExecutable, [switch]$PreparedEnvironment)\n"
+                                       'Write-Host "$PythonExecutable|$PreparedEnvironment"\nexit 0\n', encoding="ascii")
+    (windows / "install.ps1").write_text('param([switch]$Packaged)\nWrite-Host "$Packaged"\nexit 0\n', encoding="ascii")
+
+    def launch(*arguments):
+        result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(directory / "grande.ps1"),
+                                 *arguments], capture_output=True, text=True, timeout=60)
+        return result.returncode, result.stdout.strip()
+
+    python = str(directory / "a folder" / "python.exe")
+    require(launch("build", "-PythonExecutable", python, "-PreparedEnvironment") == (0, f"{python}|True"),
+            "The launcher did not pass its named build options on")
+    require(launch("build") == (0, "|False") and launch("install", "-Packaged") == (0, "True"),
+            "The launcher changed the default build or install options")
+    require(all(launch("build", *wrong)[0] != 0 for wrong in (("-Unknown",), ("-PythonExecutable",), (python,))),
+            "The launcher accepted a build option it does not know")
+
+
 def check_inputs(directory: Path) -> None:
+    _check_launcher(directory / "launcher")
     source = directory / "candidate.json"
     draft = candidate_template()
     save_candidate_document(source, draft)
@@ -1038,6 +1068,31 @@ def check_journal(directory: Path, paper: dict) -> dict:
     return read_journal(path, session_id=paper["session_id"])
 
 
+def _check_themes(window, failure: str) -> None:
+    """Switch to dark and back; the banner, setup rows and activity log must stay readable."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QApplication
+
+    saved = {}
+    window._show_setup("paper")
+    window.setup_dialog.resize(370, 660)
+    with patch("grande_alpha.ui.session_window.appearance_settings", return_value=SimpleNamespace(setValue=saved.__setitem__)):
+        for theme, warning, card in (("dark", "#2b2315", "#14212c"), ("light", "#fff5de", "#ffffff")):
+            window._toggle_theme()
+            require(saved == {"theme": theme}, "The chosen theme was not saved")
+            banner = window.banner.grab().toImage()
+            require(banner.pixelColor(5, banner.height() // 2) == QColor(warning), f"{theme} error banner lost its warning colour")
+            row = window.paper_loop_demo.parentWidget()
+            corner = row.mapTo(window.setup_dialog, QPoint(row.width() - 2, 1))
+            require(window.setup_dialog.grab().toImage().pixelColor(corner) == QColor(card), f"{theme} setup checkbox sits on its own strip")
+    window._show_setup("details")
+    QApplication.processEvents()
+    require(" ".join(window.activity.toPlainText().split()).find(failure.strip()) > 0
+            and window.activity.horizontalScrollBar().maximum() == 0, "A long activity line cannot be read in a narrow window")
+    window.setup_dialog.hide()
+
+
 async def check_paper(directory: Path) -> None:
     from PySide6.QtWidgets import QApplication
 
@@ -1062,7 +1117,9 @@ async def check_paper(directory: Path) -> None:
             await server.start()
             window._client = LocalControlClient(directory)
             await window._refresh_status(show_errors=False)
-            window._show_error("Fixture failure from an earlier attempt")
+            failure = "Fixture failure from an earlier attempt that is too long for one narrow line. " * 3
+            window._show_error(failure)
+            _check_themes(window, failure)
             await window._start_paper()
             require(window.banner.isHidden() and not window.banner.text(), "A new paper start kept an old error on screen")
             await asyncio.wait_for(runtime.research.agent._task, timeout=8)

@@ -37,7 +37,6 @@ from grande_alpha.execution.worker_ipc import LocalControlClient
 from grande_alpha.execution.worker_process import launch_worker
 from grande_alpha.execution.worker_status import stop_existing_worker
 from grande_alpha.ui.desk_chat import DeskChatDialog
-from grande_alpha.ui.desk_theme import DASHBOARD_STYLE
 from grande_alpha.ui.research_desk import ResearchDesk
 from grande_alpha.ui.session_components import (
     StartApprovalDialog,
@@ -45,10 +44,10 @@ from grande_alpha.ui.session_components import (
     review_text,
 )
 from grande_alpha.ui.session_lifecycle import SessionWindowLifecycle
-from grande_alpha.ui.session_panels import SessionPanelBuilder
+from grande_alpha.ui.session_panels import REVIEW_PROMPT, START_PROMPT, SessionPanelBuilder
 from grande_alpha.ui.session_setup import SessionSetup
 from grande_alpha.ui.session_status import SessionStatus
-from grande_alpha.ui.themes import apply_application_theme, current_theme, theme_css
+from grande_alpha.ui.themes import appearance_settings, apply_application_theme, current_theme
 
 
 class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SessionPanelBuilder, QMainWindow):
@@ -76,7 +75,6 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._last_status_at: str | None = None
         self._status_epoch = 0
         self._review_result: dict[str, Any] | None = None
-        self._authorized_scope = ""
         self._candidate_document: dict[str, Any] | None = None
         self._candidate_ready = False
         self._busy = False
@@ -115,7 +113,6 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
 
     # ---------- UI construction ----------
     def _build_ui(self) -> None:
-        self.setStyleSheet(theme_css(DASHBOARD_STYLE, base="light"))
         root = QWidget()
         root.setObjectName("agentCanvas")
         self.setCentralWidget(root)
@@ -178,6 +175,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self.desk_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.desk_scroll.setWidget(self.desk)
         self.outer.addWidget(self.desk_scroll, 1)
+        self.desk_scroll.setFocus()
         self.desk_controls = QHBoxLayout()
         self.desk_start_button = QPushButton("Start paper")
         self.desk_start_button.setObjectName("primary")
@@ -266,9 +264,11 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._chat_dialog.activateWindow()
 
     def _toggle_theme(self) -> None:
-        apply_application_theme("dark" if current_theme() == "light" else "light")
-        self.setStyleSheet(theme_css(DASHBOARD_STYLE, base="light"))
+        theme = "dark" if current_theme() == "light" else "light"
+        apply_application_theme(theme)
+        appearance_settings().setValue("theme", theme)
         self.desk.apply_theme()
+        self._show_activity()
 
     def _build_menus(self) -> None:
         menu_bar = self.menuBar()
@@ -437,7 +437,6 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             self._worker_seen = True
             self._status_epoch += 1
             self._review_result = result
-            self._authorized_scope = ""
             self._render_review(result)
             self._log("success", "Exact account, symbols, window, and limits reviewed. No order was sent.")
             await self._refresh_status(show_errors=True)
@@ -487,7 +486,6 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._clear_banner()
         try:
             await self._request("authorize", {"phrase": phrase})
-            self._authorized_scope = scope
             if self._stop_requested:
                 self._log("warning", "Start was cancelled because Stop was pressed.")
                 return
@@ -657,11 +655,5 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         if self._review_result is not None:
             self._log("info", f"Previous review cleared: {reason.lower()}.")
         self._review_result = None
-        self._authorized_scope = ""
-        self.review_summary.setPlainText(
-            "The worker will verify the exact Agentic account and return the account, symbols, "
-            "time window, risk limits, allocation policy, and earnings thresholds."
-        )
-        self.start_summary.setText(
-            "Start stays locked until the worker has reviewed this exact candidate. Final approval requires the displayed exact-scope phrase."
-        )
+        self.review_summary.setPlainText(REVIEW_PROMPT)
+        self.start_summary.setText(START_PROMPT)

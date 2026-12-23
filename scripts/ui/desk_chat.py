@@ -35,7 +35,6 @@ class DeskChatDialog(QDialog):
         self.model.setAccessibleName("Installed local Ollama chat model")
         box.addWidget(self.model)
         self.transcript = ChatTranscript()
-        self.transcript.empty.setText("Ask about the latest paper run.")
         box.addWidget(self.transcript, 1)
         self.status = QLabel("")
         self.status.setWordWrap(True)

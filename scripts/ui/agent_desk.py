@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QTextLayout, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -44,7 +44,7 @@ class ActivityDelegate(QStyledItemDelegate):
         style = opts.widget.style() if opts.widget else QApplication.style()
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opts, painter, opts.widget)
         shade = color({"RISK": "#a77924", "WARN": "#b74b63", "FILL": "#16845e", "IDEA": "#16845e",
-                       "BOOK": "#9273c8"}.get(tag, "#566e7c"), base="light")
+                       "BOOK": "#9273c8"}.get(tag, "#566e7c"))
         painter.save()
         badge_y = option.rect.top() + (5 if separator else (option.rect.height() - 17) / 2)
         badge = QRectF(option.rect.left() + 5, badge_y, 46, 17)
@@ -58,15 +58,31 @@ class ActivityDelegate(QStyledItemDelegate):
         painter.setFont(font)
         painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, tag)
         first_rect = option.rect.adjusted(59, 1, -5, -19 if separator else -1)
-        painter.setPen(QColor(color("#27343e", base="light")))
-        painter.drawText(first_rect, Qt.AlignmentFlag.AlignVCenter,
-                         painter.fontMetrics().elidedText(first, Qt.TextElideMode.ElideRight, first_rect.width()))
+        painter.setPen(QColor(color("#27343e")))
+        lines = first if separator else self._two_lines(first, font, first_rect.width())
+        painter.drawText(first_rect, Qt.AlignmentFlag.AlignVCenter, "\n".join(
+            painter.fontMetrics().elidedText(line, Qt.TextElideMode.ElideRight, first_rect.width())
+            for line in lines.split("\n")))
         if separator:
             second_rect = option.rect.adjusted(5, 23, -5, -1)
-            painter.setPen(QColor(color("#627580", base="light")))
+            painter.setPen(QColor(color("#627580")))
             painter.drawText(second_rect, Qt.AlignmentFlag.AlignVCenter,
                              painter.fontMetrics().elidedText(rest, Qt.TextElideMode.ElideRight, second_rect.width()))
         painter.restore()
+
+    @staticmethod
+    def _two_lines(text, font, width):
+        """Break after the words that fit the first line; the caller shortens the second."""
+        wrap = QTextOption()
+        wrap.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout = QTextLayout(text.replace("\n", " "), font)
+        layout.setTextOption(wrap)
+        layout.beginLayout()
+        line = layout.createLine()
+        line.setLineWidth(width)
+        end = line.textLength()
+        layout.endLayout()
+        return "\n".join(part for part in (layout.text()[:end].rstrip(), layout.text()[end:]) if part)
 
 
 class PacificAxis(pg.AxisItem):
@@ -105,16 +121,11 @@ class ChatTranscript(QScrollArea):
         self.rows.addStretch()
         self.setWidget(self.content)
         self._entries = []
-        self.review = None
-        self.empty = QLabel("Ask your team\n\nReview the latest paper trades, explore a decision,\nor give research directions.")
+        self.empty = QLabel("Ask about the latest paper run.")
         self.empty.setWordWrap(True)
         self.empty.setTextFormat(Qt.TextFormat.PlainText)
         self.empty.setObjectName("chatEmpty")
         self.rows.insertWidget(0, self.empty)
-
-    def attach_review(self, widget):
-        self.review = widget
-        self.rows.insertWidget(self.rows.count() - 1, widget)
 
     def appendPlainText(self, text):
         sender, _, message = text.partition(": ")
@@ -146,10 +157,10 @@ class ChatTranscript(QScrollArea):
         bar = self.verticalScrollBar()
         follow = bar.value() >= bar.maximum() - 30
         self.empty.hide()
-        self.rows.insertWidget(self.rows.indexOf(self.review) if self.review else self.rows.count() - 1, row)
-        self._entries.append((row, text))
+        self.rows.insertWidget(self.rows.count() - 1, row)
+        self._entries.append(row)
         if len(self._entries) > 60:
-            old, _ = self._entries.pop(0)
+            old = self._entries.pop(0)
             self.rows.removeWidget(old)
             old.deleteLater()
         if follow or sender == "You":
@@ -158,11 +169,8 @@ class ChatTranscript(QScrollArea):
     def _scroll_to_latest(self):
         self.verticalScrollBar().setValue(self.verticalScrollBar().maximum())
 
-    def toPlainText(self):
-        return "\n\n".join(text for _, text in self._entries)
-
     def clear(self):
-        for row, _ in self._entries:
+        for row in self._entries:
             self.rows.removeWidget(row)
             row.deleteLater()
         self._entries.clear()

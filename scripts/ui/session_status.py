@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from html import escape
 from pathlib import Path
 from typing import Any
-
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QListWidgetItem
 
 from grande_alpha.execution.worker_status import disconnected_worker_status
 from grande_alpha.ui.research_desk import money
 from grande_alpha.ui.session_components import display_value
+from grande_alpha.ui.themes import color
+
+LOG_COLORS = {"success": "#16845e", "warning": "#825a12", "error": "#b74b63"}
 
 
 class SessionStatus:
@@ -357,18 +358,20 @@ class SessionStatus:
 
     def _log(self, level: str, message: str) -> None:
         timestamp = datetime.now().strftime("%I:%M:%S %p")
-        item = QListWidgetItem(f"{timestamp}  {message}")
-        if level == "success":
-            item.setForeground(QColor("#00c805"))
-        elif level == "warning":
-            item.setForeground(QColor("#f2c14e"))
-        elif level == "error":
-            item.setForeground(QColor("#ff697d"))
-        self.activity.insertItem(0, item)
-        while self.activity.count() > 200:
-            self.activity.takeItem(self.activity.count() - 1)
+        self._activity_log.appendleft((LOG_COLORS.get(level, "#27343e"), f"{timestamp}  {message}"))
+        self._show_activity()
         self.event_card.value.setText(message[:48] + ("…" if len(message) > 48 else ""))
+        self.event_card.value.setToolTip(message)
         self.desk.record_event({"error": "WARN", "warning": "WARN", "success": "BOOK"}.get(level, "INFO"), message)
+
+    def _show_activity(self) -> None:
+        """Draw the newest-first log in the current theme's colours."""
+        position = self.activity.verticalScrollBar().value()
+        self.activity.setHtml("".join(
+            f'<p style="margin: 0 0 7px 0; color: {color(shade)}">{escape(line)}</p>'
+            for shade, line in self._activity_log
+        ))
+        self.activity.verticalScrollBar().setValue(position)
 
     def _show_error(self, message: str) -> None:
         self.banner.setText(message)
