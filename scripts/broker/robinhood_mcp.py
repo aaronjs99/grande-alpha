@@ -155,16 +155,16 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         """Return usable quotes; a symbol whose own row is unusable is left out, never repaired."""
         data = await self._call("get_equity_quotes", {"symbols": symbols})
         if "results" not in data or not isinstance(data["results"], list):
-            raise BrokerError("Robinhood quote response must contain a results array")
+            raise LocalBrokerError("Robinhood quote response must contain a results array")
         quotes: dict[str, Quote] = {}
         seen: set[str] = set()
         for row in data["results"]:
             if not isinstance(row, dict) or not isinstance(row.get("quote"), dict):
-                raise BrokerError("Robinhood quote result must contain a quote object")
+                raise LocalBrokerError("Robinhood quote result must contain a quote object")
             item = row["quote"]
             symbol = _required_text(item.get("symbol"), field="quote symbol").upper()
             if symbol in seen:
-                raise BrokerError("Robinhood returned duplicate quote symbols")
+                raise LocalBrokerError("Robinhood returned duplicate quote symbols")
             seen.add(symbol)
             # One halted or one-sided book must not hide every other quote.
             with contextlib.suppress(BrokerError, ValueError):
@@ -403,28 +403,28 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         arguments = intent.broker_arguments(account_number)
         data = await self._call("review_equity_order", arguments)
         if "order_checks" not in data or not isinstance(data["order_checks"], dict):
-            raise BrokerError("Robinhood review omitted a valid order_checks object")
+            raise LocalBrokerError("Robinhood review omitted a valid order_checks object")
         _require_review_echo(data, intent)
         disclosure = data.get("market_data_disclosure")
         if disclosure is not None and not isinstance(disclosure, str):
-            raise BrokerError("Robinhood market_data_disclosure must be a string or null")
+            raise LocalBrokerError("Robinhood market_data_disclosure must be a string or null")
         quote_data = data.get("quote_data")
         if not isinstance(quote_data, dict):
-            raise BrokerError("Robinhood review omitted required quote_data")
+            raise LocalBrokerError("Robinhood review omitted required quote_data")
         if _required_bool(
             quote_data.get("has_traded"), field="review quote has_traded"
         ) is not True:
-            raise BrokerError("Robinhood review quote_data reports an untraded instrument")
+            raise LocalBrokerError("Robinhood review quote_data reports an untraded instrument")
         listing_state = _required_text(
             quote_data.get("state"), field="review quote listing state"
         ).lower()
         if listing_state != "active":
-            raise BrokerError("Robinhood review quote_data instrument is not active")
+            raise LocalBrokerError("Robinhood review quote_data instrument is not active")
         quote_symbol = _required_text(
             quote_data.get("symbol"), field="review quote symbol"
         ).upper()
         if quote_symbol != intent.symbol.strip().upper():
-            raise BrokerError("Robinhood review quote_data echoed a different symbol")
+            raise LocalBrokerError("Robinhood review quote_data echoed a different symbol")
         quote = Quote(
             symbol=quote_symbol,
             bid=_required_number(

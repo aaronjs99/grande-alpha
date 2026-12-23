@@ -18,7 +18,8 @@
   with a reason and kept out of every total. No broker is contacted. This is not a tax record.
 - `research daily download`, `state` and `compare`: a daily QQQ/TQQQ trend study that tests a few
   fixed rules against cash, buy-and-hold and same-size holdings after costs.
-@@DAILY@@
+  Results always recommend cash and never enable trading. Downloads use Yahoo's unsupported endpoint
+  and need two flags each time; your own price CSV also works.
 - `research decisions`: log a long or avoid view when you make it and score it later, after costs,
   against cash and a benchmark. Entries cannot be edited or backdated.
 - `session resume`: continue a live session after a crash or restart, with a typed confirmation.
@@ -29,9 +30,16 @@
 
 **Live sessions**
 
-@@LIVE@@
+- An order can no longer be sent after it timed out, was cancelled or was stopped, and never waits
+  for a browser sign-in. An interrupted placement closes the broker connection and stays marked as
+  unknown; connect again to continue. Browser sign-in happens only while connecting.
 - Missing market data no longer sells holdings straight away. They are kept and nothing new is
-  opened; @@BLIND@@
+  opened; after 45 minutes of regular-session time without data, or 90 while price history is being rebuilt,
+  the holding is sold once a fresh quote allows it. Closed hours do not count.
+- One unusable quote no longer ends a session, and a holding that cannot be sold no longer blocks
+  the exit of another. Nothing is bought while a due exit is blocked.
+- The decision cadence (`--poll-seconds`) is limited to 360 seconds, because price history needs six
+  samples in 30 minutes.
 - The engine waits for its own open order, for positions that trail a fill, and for temporary
   broker read failures, and shows what it is waiting for. Unknown or foreign orders still stop trading.
 - Fixed sessions ending when a quote updated during its own request, when an earnings refresh aged
@@ -40,6 +48,10 @@
   blocking the account after a restart.
 - Expired Robinhood sign-ins are refreshed when the provider allows it. Slow broker reads are
   retried; a slow order placement never is.
+- An order that carries GRANDE's exact reference is reconciled even when this computer's clock is
+  ahead of the broker's; a warning asks you to correct the clock.
+- Connect reports at once when another program uses the sign-in port, and stopping the worker no
+  longer waits for an unfinished sign-in.
 - Worker errors explain what to fix. A session can be approved again after Revoke.
 - The worker can start again after being killed on Linux and macOS.
 
@@ -48,7 +60,7 @@
 - Fixed paper trading on slow quotes: a repeated quote no longer cancels a pending virtual order,
   and a pending exit waits up to 10 minutes for a usable quote.
 - Fixed daily replay, which could not trade with the default order settings, and daily profit and
-  loss, which did not add up to the replay total. Corrected the overstated Sortino ratio.
+  loss, which did not add up to the replay total. A lasting signal now enters every session. Corrected the overstated Sortino ratio.
 - Kept the Alpha Vantage key out of error messages and logs. Earnings refresh waits an hour after a
   failed request and takes symbols in turn.
 - CSV replay rejects timestamps without a UTC offset instead of assuming the local time zone.
@@ -56,7 +68,6 @@
   during a session is downloaded again after the close.
 - JSON inputs accept files written by Windows PowerShell's `>`.
 - Bluesky search uses a host that allows public search.
-@@RESEARCH@@
 
 **Desktop, commands and documentation**
 
