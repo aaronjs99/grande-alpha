@@ -51,6 +51,12 @@ def add_session_commands(root_commands) -> None:
         command = commands.add_parser(name, help=description)
         command.set_defaults(func=command_worker_control)
 
+    resolve = commands.add_parser(
+        "resolve-order", help="List uncertain orders, or interactively record one the broker never received"
+    )
+    resolve.add_argument("ref", nargs="?", help="Order reference; omit to list unresolved orders")
+    resolve.set_defaults(func=command_resolve_order)
+
     run = commands.add_parser("run", help="Interactively review, authorize, and start the shared worker")
     run.add_argument("--candidate", required=True, help="Mixed stock/ETF candidate JSON")
     run.add_argument("--authorization", required=True, help="Exact-scope authorization path")
@@ -168,6 +174,29 @@ def command_worker_control(args) -> int:
         _show(_client(launch=False).request(mapped, {}))
         return 0
     raise ValueError("Unsupported worker command")
+
+
+def command_resolve_order(args) -> int:
+    """Record an uncertain order as absent after fresh broker checks; never cancels anything."""
+    client = _client(launch=False)
+    listed = client.request("resolve_order", {})
+    if args.ref is None:
+        _show(listed)
+        return 0
+    ticket = next((row for row in listed["unresolved"] if row["ref"] == args.ref), None)
+    if ticket is None:
+        raise ValueError("No unresolved order has that reference")
+    _show(ticket)
+    phrase = f"RESOLVE {args.ref}"
+    _approval(
+        "Check your broker's own order history first. This records that the broker never received the order "
+        "shown, so trading can start again. It is refused if any broker order or holding could be this one, "
+        "and the attempt still counts toward daily limits.",
+        phrase,
+    )
+    result = client.request("resolve_order", {"ref": args.ref, "phrase": phrase}, timeout_seconds=90)
+    _show(result)
+    return 0 if result["resolved"] else 1
 
 
 def command_worker_stop(_args) -> int:

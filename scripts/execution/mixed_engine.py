@@ -15,7 +15,7 @@ import math
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
 from grande_alpha.broker.base import order_is_terminal
@@ -23,8 +23,20 @@ from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
 from grande_alpha.execution.equity_execution import EquityOrderIntent, EquityScope, assess_ticket
-from grande_alpha.execution.read_retry import read_with_backoff
-from grande_alpha.strategy.mixed_portfolio import AllocationPolicy, plan
+from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
+from grande_alpha.strategy.mixed_portfolio import (
+    MAX_BLIND_HOLD_MINUTES,
+    RESIDUE_USD,
+    AllocationPolicy,
+    plan,
+    regular_session_seconds,
+    symbols_without_data,
+)
+
+# No exit can run while an order is open, so a slow one is reported once.
+OPEN_ORDER_WARNING = timedelta(minutes=5)
+# Broker positions may trail a completed fill for this long before it is a mismatch.
+POSITION_LAG_GRACE = timedelta(seconds=30)
 
 
 def mixed_candidate_digest(scope: EquityScope, policy: AllocationPolicy, earnings_thresholds: dict) -> str:
@@ -37,6 +49,14 @@ def mixed_candidate_digest(scope: EquityScope, policy: AllocationPolicy, earning
         sort_keys=True, default=str, allow_nan=False,
     )
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+class _NotSent(Exception):
+    """An expected outcome in which this cycle sends nothing and the session keeps polling."""
+
+    def __init__(self, status: str, *reasons: str) -> None:
+        super().__init__(status)
+        self.result = {"status": status, "submitted": False, "reasons": list(reasons)}
 
 
 def _closed_gate(_):
@@ -88,19 +108,18 @@ async def run_cycles(
                         await asyncio.sleep(.1)
                         engine.heartbeat()
                     snapshot = await source_task
-            except (ConnectionError, TimeoutError, OSError):
+            except BaseException as exc:
                 source_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, ConnectionError, TimeoutError, OSError):
+                with contextlib.suppress(asyncio.CancelledError, Exception):
                     await source_task
+                if not is_transient_read_error(exc):
+                    raise
                 engine.audit.receipt("mixed_data_wait", "Read-only market data unavailable; no order submitted",
                                      {}, "warning")
+                if cycle_reporter is not None:
+                    cycle_reporter({"status": "READ_UNAVAILABLE", "submitted": False})
                 await idle()
                 continue
-            except BaseException:
-                source_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await source_task
-                raise
             engine._check()
             result = await engine.cycle(snapshot["request"], snapshot["theses"])
             if cycle_reporter is not None:
@@ -131,6 +150,8 @@ class MixedExecutionEngine:
         self._lease_owner = None
         self._lock = asyncio.Lock()
         self._digest = self.digest()
+        self._data_checked_at: dict[str, datetime] = {}
+        self._reported_open: set[str] = set()
 
     def digest(self):
         return mixed_candidate_digest(self.scope, self.policy, self.thresholds)
@@ -147,6 +168,7 @@ class MixedExecutionEngine:
         lease_owner = str(uuid.uuid4())
         self.ledger.acquire_lease(self.scope.account_number, lease_owner, now=utc_now())
         try:
+            self._prepare_session()
             self.audit.register_standing(authority_id, self._digest)
             self.audit.receipt("mixed_authority", "Mixed-engine session armed",
                                {"scope_digest": self._digest, "authority_id": authority_id}, "warning")
@@ -168,9 +190,26 @@ class MixedExecutionEngine:
             raise RuntimeError("Standing authority is missing, stopped, or changed")
         lease_owner = str(uuid.uuid4())
         self.ledger.acquire_lease(self.scope.account_number, lease_owner, now=utc_now())
+        try:
+            self._prepare_session()
+        except BaseException:
+            self.ledger.release_lease(self.scope.account_number, lease_owner)
+            raise
         self.authority_id, self._lease_owner = authority_id, lease_owner
         self.audit.receipt("mixed_recovery", "Existing mixed authority recovered after restart",
                            {"scope_digest": self._digest, "authority_id": authority_id}, "warning")
+
+    def _prepare_session(self) -> None:
+        """Reset the data clock and release tickets that an ended process never sent.
+
+        Dispatch is committed as 'submitting' before the broker call, and the lease
+        excludes another engine, so a 'reserved' ticket was never sent.
+        """
+        self._data_checked_at.clear()
+        for row in self.ledger.unresolved(self.scope.account_number):
+            if row["state"] == "reserved":
+                self.ledger.abandon_reserved(row["ref"])
+                self.audit.receipt("mixed_ticket_released", "Released a ticket that was never sent", {"ref": row["ref"]})
 
     def stop(self):
         authority_id, self.authority_id = self.authority_id, None
@@ -234,16 +273,17 @@ class MixedExecutionEngine:
         if self.authorization_gate(self._digest) is not True:
             raise RuntimeError("Authorization did not approve the exact scope")
 
-    def _projected_caps(self, intent, snapshot, request):
+    def _projected_caps(self, intent, snapshot, request) -> str | None:
+        """Return why a buy would leave the allocation envelope, using the plan's own midpoint marks."""
         if intent.side == "sell":
-            return
+            return None
         from grande_alpha.data.earnings import _time
 
         _, portfolio, positions, quotes, _ = snapshot
-        values = {p.symbol: p.quantity*quotes[p.symbol].ask for p in positions}
+        values = {p.symbol: value for p in positions if (value := p.quantity*quotes[p.symbol].mid) > RESIDUE_USD}
         values[intent.symbol] = values.get(intent.symbol, 0)+intent.dollar_amount
         etfs = {"TQQQ", "SQQQ"}
-        stocks = {s: v for s, v in values.items() if s not in etfs and v > 0}
+        stocks = {s: v for s, v in values.items() if s not in etfs}
         risk = {row["symbol"]: row for row in request["stock_risk"]}
         sectors = {}
         for symbol, value in stocks.items():
@@ -261,8 +301,7 @@ class MixedExecutionEngine:
                   (sum(v*(3 if s in etfs else 1) for s, v in values.items()), self.policy.max_gross_leverage_proxy)]
         bounds += [(v, self.policy.max_single_stock_fraction) for v in stocks.values()]
         bounds += [(v, self.policy.max_sector_fraction) for v in sectors.values()]
-        if any(value > total*cap+1e-8 for value, cap in bounds):
-            raise RuntimeError("Projected portfolio violates the allocation envelope")
+        return "ALLOCATION_ENVELOPE" if any(value > total*cap+1e-8 for value, cap in bounds) else None
 
     async def _snapshot(self):
         started = utc_now()
@@ -272,9 +311,8 @@ class MixedExecutionEngine:
             raise RuntimeError("Exact scoped account was not found uniquely")
         if accounts[0].agentic_allowed is not True:
             raise RuntimeError("Broker Agentic order permission is unavailable")
-        portfolio = await read_with_backoff(lambda: self.broker.get_portfolio(self.scope.account_number))
-        portfolio.validate()
-        positions = await read_with_backoff(lambda: self.broker.get_positions(self.scope.account_number))
+        # Orders come first: a fill that lands between these reads then shows as a
+        # still-open order instead of an unexplained position.
         orders = await read_with_backoff(lambda: self.broker.get_orders(self.scope.account_number))
         if len({o.order_id for o in orders}) != len(orders):
             raise RuntimeError("Duplicate provider order identities")
@@ -284,15 +322,15 @@ class MixedExecutionEngine:
                 raise RuntimeError("Ambiguous broker reference mapping")
             if matches:
                 self.ledger.observe(self.scope.account_number, pending["ref"], matches[0], observed_at=utc_now())
-        if self.ledger.unresolved(self.scope.account_number) or any(not order_is_terminal(o) for o in orders):
-            raise RuntimeError("Outstanding order must reconcile before another allocation")
+        self._require_no_open_order(orders)
+        portfolio = await read_with_backoff(lambda: self.broker.get_portfolio(self.scope.account_number))
+        portfolio.validate()
+        positions = await read_with_backoff(lambda: self.broker.get_positions(self.scope.account_number))
         inventory = self.ledger.inventory(self.scope.account_number)
         if len({p.symbol for p in positions}) != len(positions):
             raise RuntimeError("Duplicate position symbols")
         actual = {p.symbol: p.quantity for p in positions}
-        if any(not math.isclose(inventory.get(s, 0), actual.get(s, 0), abs_tol=1e-8, rel_tol=1e-8)
-               for s in set(inventory) | set(actual)):
-            raise RuntimeError("Account inventory does not match durable execution history")
+        self._require_matching_positions(inventory, actual)
         quotes = await read_with_backoff(
             lambda: self.broker.get_quotes(sorted(set(self.scope.allowed_symbols) | set(actual)))
         )
@@ -310,6 +348,54 @@ class MixedExecutionEngine:
         )
         return accounts[0], portfolio, positions, quotes, started
 
+    def _require_no_open_order(self, orders) -> None:
+        """Wait for a known order; anything unknown, foreign or missing stays fatal."""
+        pending = self.ledger.unresolved(self.scope.account_number)
+        live = {order.order_id: order for order in orders if not order_is_terminal(order)}
+        if not pending and not live:
+            return
+        if all(row["state"] == "open" for row in pending) and {row["order_id"] for row in pending} == set(live):
+            for row in pending:
+                order = live[row["order_id"]]
+                if row["ref"] not in self._reported_open and utc_now()-order.created_at >= OPEN_ORDER_WARNING:
+                    self._reported_open.add(row["ref"])
+                    self.audit.receipt("mixed_order_open", "An order is still open; no other order or exit can run until it ends",
+                                       {"ref": row["ref"], "symbol": order.symbol, "side": order.side}, "warning")
+            raise _NotSent("WAITING_ON_ORDER", *(f"{o.symbol} {o.side} is {o.state}" for o in live.values()))
+        hint = ("; stop trading, then see 'session resolve-order'"
+                if any(row["state"] in {"unknown", "submitting"} for row in pending) else "")
+        raise RuntimeError(f"Outstanding order must reconcile before another allocation{hint}")
+
+    def _require_matching_positions(self, inventory: dict, actual: dict) -> None:
+        def close(left, right):
+            return math.isclose(left, right, abs_tol=1e-8, rel_tol=1e-8)
+
+        differing = [s for s in sorted(set(inventory) | set(actual)) if not close(inventory.get(s, 0), actual.get(s, 0))]
+        if not differing:
+            return
+        recent = self.ledger.recent_fill_quantities(self.scope.account_number, utc_now()-POSITION_LAG_GRACE)
+        for symbol in differing:
+            # Only the shares of a just-recorded fill may still be missing from the broker's view.
+            current, change = inventory.get(symbol, 0), recent.get(symbol, 0)
+            low, high = sorted((current-change, current))
+            if change == 0 or not low-1e-8 <= actual.get(symbol, 0) <= high+1e-8:
+                raise RuntimeError("Account inventory does not match durable execution history")
+        raise _NotSent("WAITING_ON_POSITION", *(f"{symbol} fill is not in the broker's positions yet" for symbol in differing))
+
+    def _blind_minutes(self, request, positions, quotes) -> dict[str, float]:
+        """Advance the durable clock for holdings that cannot be evaluated.
+
+        It counts session time since this session last had data for the symbol. The
+        total survives a restart; time while no session was running is not added.
+        """
+        now, missing, elapsed = utc_now(), symbols_without_data(request), {}
+        for position in positions:
+            symbol = position.symbol
+            if symbol in missing and position.quantity*quotes[symbol].mid > RESIDUE_USD:
+                elapsed[symbol] = regular_session_seconds(self._data_checked_at.get(symbol, now), now)
+        self._data_checked_at = {position.symbol: now for position in positions}
+        return {s: total/60 for s, total in self.ledger.add_blind_seconds(self.scope.account_number, elapsed).items()}
+
     def _plan(self, request, theses, snapshot):
         _, portfolio, positions, quotes, _ = snapshot
         data = copy.deepcopy(request)
@@ -323,21 +409,48 @@ class MixedExecutionEngine:
             raise ValueError("An explicit thesis status map is required")
         opened = self.ledger.holding_open_times(self.scope.account_number)
         data["capital_usd"] = portfolio.total_value
+        data["data_unavailable"] = (dict.fromkeys(data.get("data_unavailable", {}), 0.0)
+                                    | self._blind_minutes(data, positions, quotes))
         data["holdings"] = []
         for position in positions:
             if position.symbol not in theses or position.symbol not in opened:
                 raise RuntimeError("Holding thesis or opening provenance is missing")
             data["holdings"].append({"symbol": position.symbol, "market_value": position.quantity*quotes[position.symbol].mid,
                                      "opened_at": opened[position.symbol], "thesis_valid": theses[position.symbol]})
-        result = plan(data)
         from grande_alpha.data.earnings import _time
 
-        now = utc_now()
-        if not 0 <= (now-_time(result["as_of"], "as_of")).total_seconds() <= self.scope.max_quote_age_seconds:
-            raise RuntimeError("Allocation research snapshot is stale or future-dated")
+        as_of = _time(data["earnings"]["as_of"], "as_of")
+        age = (utc_now()-as_of).total_seconds()
+        if age < 0:
+            raise RuntimeError("Allocation research snapshot is future-dated")
+        if age > self.scope.max_quote_age_seconds or any(_time(value, "opened_at") > as_of for value in opened.values()):
+            # Slow reads, or a fill newer than the research: the next poll brings a current one.
+            raise _NotSent("WAITING_ON_DATA", "The market snapshot is older than the account data")
+        result = plan(data)
         if not set(result["targets_usd"]) <= set(self.scope.allowed_symbols):
             raise RuntimeError("Allocation proposes an asset outside the exact scope")
         return result
+
+    def _ticket(self, selected, positions, quotes, theses) -> EquityOrderIntent:
+        symbol, ref = selected["symbol"], str(uuid.uuid4())
+        amount = min(abs(selected["delta_usd"]), self.scope.max_order_usd)
+        if selected["delta_usd"] > 0:
+            if theses.get(symbol) is not True:
+                raise _NotSent("THESIS_NOT_VALID")
+            amount = float(Decimal(str(amount)).quantize(Decimal(".01"), rounding=ROUND_DOWN))
+            if amount <= 0:
+                raise _NotSent("BELOW_MINIMUM")
+            return EquityOrderIntent(ref, symbol, "buy", "mixed allocation", dollar_amount=amount, created_at=utc_now())
+        held = next(p for p in positions if p.symbol == symbol)
+        if selected["target_usd"] == 0:
+            # A full exit sells every share the order cap allows; sizing it from the
+            # midpoint value would leave half the spread behind.
+            amount = self.scope.max_order_usd
+        quantity = min(held.sellable_quantity, amount/quotes[symbol].ask)
+        quantity = float(Decimal(str(quantity)).quantize(Decimal(".000001"), rounding=ROUND_DOWN))
+        if quantity <= 0:
+            raise _NotSent("BELOW_MINIMUM")
+        return EquityOrderIntent(ref, symbol, "sell", "mixed allocation exit", quantity=quantity, created_at=utc_now())
 
     async def cycle(self, research_request: dict, theses: dict):
         """At most one ticket per cycle; always reconcile before considering another."""
@@ -345,7 +458,7 @@ class MixedExecutionEngine:
             return {"status": "BUSY", "submitted": False}
         async with self._lock:
             ref = None
-            attempted = False
+            reserving = attempted = False
             driver = asyncio.current_task()
 
             async def watch():
@@ -371,29 +484,23 @@ class MixedExecutionEngine:
                     snapshot = await self._snapshot()
                     allocation = self._plan(research_request, theses, snapshot)
                     account, portfolio, positions, quotes, reconciled_at = snapshot
-                    reviews = [r for r in allocation["rebalance_reviews"] if r["review_rebalance"] and abs(r["delta_usd"]) > .01]
+                    reviews = [r for r in allocation["rebalance_reviews"] if r["review_rebalance"] and abs(r["delta_usd"]) > RESIDUE_USD]
                     reviews.sort(key=lambda r: (r["delta_usd"] >= 0, r["symbol"]))
+                    if not reviews and allocation["held_without_data"]:
+                        return {"status": "HOLDING_WITHOUT_DATA", "submitted": False, "reasons": [
+                            f"{symbol}: {int(minutes)} of {MAX_BLIND_HOLD_MINUTES} minutes"
+                            for symbol, minutes in allocation["held_without_data"].items()]}
                     if not reviews:
                         return {"status": "NO_TICKET", "submitted": False}
-                    selected = reviews[0]
-                    symbol = selected["symbol"]
-                    quote = quotes[symbol]
-                    amount = min(abs(selected["delta_usd"]), self.scope.max_order_usd)
-                    ref = str(uuid.uuid4())
-                    if selected["delta_usd"] > 0:
-                        if theses.get(symbol) is not True:
-                            return {"status": "THESIS_NOT_VALID", "submitted": False}
-                        amount = float(Decimal(str(amount)).quantize(Decimal(".01"), rounding=ROUND_DOWN))
-                        if amount <= 0:
-                            return {"status": "BELOW_MINIMUM", "submitted": False}
-                        intent = EquityOrderIntent(ref, symbol, "buy", "mixed allocation", dollar_amount=amount, created_at=utc_now())
+                    for selected in reviews:
+                        intent = self._ticket(selected, positions, quotes, theses)
+                        blocked = self._projected_caps(intent, snapshot, research_request)
+                        # One capped symbol must not keep the others from being considered.
+                        if blocked is None:
+                            break
                     else:
-                        held = next(p for p in positions if p.symbol == symbol)
-                        quantity = min(held.sellable_quantity, amount/quote.ask)
-                        quantity = float(Decimal(str(quantity)).quantize(Decimal(".000001"), rounding=ROUND_DOWN))
-                        if quantity <= 0:
-                            return {"status": "BELOW_MINIMUM", "submitted": False}
-                        intent = EquityOrderIntent(ref, symbol, "sell", "mixed allocation exit", quantity=quantity, created_at=utc_now())
+                        return {"status": "RISK_BLOCKED", "submitted": False, "reasons": [blocked]}
+                    ref = intent.ref_id
                     tradable, fractional = await self.eligibility(account.account_number, intent)
                     now = utc_now()
                     day = now.astimezone(EASTERN).date().isoformat()
@@ -418,8 +525,8 @@ class MixedExecutionEngine:
                                              orders_last_minute=recent_orders)
                     if not decision["allowed"]:
                         return {"status": "RISK_BLOCKED", "submitted": False, "reasons": decision["reasons"]}
-                    self._projected_caps(intent, snapshot, research_request)
                     self._check()
+                    reserving = True
                     self.ledger.reserve(account.account_number, self.authority_id, intent)
                     self._check()
                     self.ledger.mark_submitting(ref, submitted_at=now, notional=decision["estimated_notional"])
@@ -427,11 +534,16 @@ class MixedExecutionEngine:
                     self._check()
                     order = await self.broker.place_order(account.account_number, intent)
                     self.ledger.observe(account.account_number, ref, order, observed_at=utc_now())
-                    self.audit.receipt("mixed_order", "Stock-capable order response recorded", {"ref": ref}, "warning")
-                    return {"status": "RESPONSE_RECORDED", "submitted": True, "ref": ref}
+                    reasons = [selected["exit_reason"]] if selected["exit_reason"] else []
+                    self.audit.receipt("mixed_order", "Stock-capable order response recorded",
+                                       {"ref": ref, "reasons": reasons}, "warning")
+                    return {"status": "RESPONSE_RECORDED", "submitted": True, "ref": ref, "reasons": reasons}
+            except _NotSent as outcome:
+                return outcome.result
             except BaseException as exc:
-                if ref is None and isinstance(exc, (ConnectionError, TimeoutError, OSError)):
-                    self.audit.receipt("mixed_read_wait", "Broker read unavailable before order selection",
+                # Nothing was reserved yet, so nothing can have been sent.
+                if not reserving and is_transient_read_error(exc):
+                    self.audit.receipt("mixed_read_wait", "Broker read unavailable before an order was reserved",
                                        {}, "warning")
                     return {"status": "READ_UNAVAILABLE", "submitted": False}
                 self.stop()
