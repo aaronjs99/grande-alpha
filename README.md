@@ -40,10 +40,18 @@ Setup and technical details live in separate dialogs. **STOP** stays visible whi
 Choose a saved session, page through its fills, or export the displayed page to CSV. Saved marks
 can be stale; synthetic and forward paper records do not establish profitability.
 
+**Research → Trade history** reads the account-activity CSV files you export from Robinhood and
+shows realized results by symbol, month, year or holding time. Files stay on this PC. Sales whose
+cost the files do not prove are listed separately and kept out of every total. It is not a tax record.
+
 **Research → Compare strategies** compares a fixed momentum/breakout shortlist against cash on
 local historical data, with identical virtual sizing and 1×/2×/3× execution costs. Selection uses
 only development dates, then tests the chosen rule on later dates. It can reject every active
 strategy. See [the comparison workflow and mathematics](docs/RESEARCH.md#strategy-comparison).
+
+The command line adds a daily QQQ/TQQQ trend study (`research daily`) and a log that records your
+own market views and scores them later against real prices (`research decisions`). Both are
+research only. See the [research guide](docs/RESEARCH.md).
 
 For broker execution, open **Session → Broker session setup** and follow
 **Connect account → Set limits → Review → Start**. **New session** prepares a local candidate;

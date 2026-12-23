@@ -20,7 +20,7 @@ Opening the desktop or using the synthetic demo or a local file sends nothing. E
 |---|---|---|
 | Robinhood (`agent.robinhood.com`) | **Connect**, broker commands, and any session or paper run that uses broker quotes | Sign-in, account and market-data requests; orders only from an approved live session. The provider may expose several accounts even though writes are restricted to the Agentic account. |
 | Alpaca (`data.alpaca.markets`) | A history download you permit in **Download history** or with `--source alpaca` | QQQ/TQQQ/SQQQ, interval and date range, with your Alpaca key and secret |
-| Yahoo chart data (`query1.finance.yahoo.com`, unsupported) | `research daily download`, `--source remote` or `--source full-daily`, with `--acknowledge-community-data` and `--allow-market-data` (or the saved `data.remote_market_data_enabled` preference) | Symbol, interval and date range |
+| Yahoo chart data (`query1.finance.yahoo.com`, unsupported) | `research daily download` with `--allow-market-data` and `--acknowledge-community-data`; or `--source remote` or `--source full-daily` with the same options, where the saved `data.remote_market_data_enabled` preference can replace the first | Symbol, interval and date range |
 | Alpha Vantage (`www.alphavantage.co`) | `data earnings fetch`, and live mixed sessions when a key is configured | Stock symbol, dataset name and your key |
 | BBC, CNBC, CoinDesk and Federal Reserve feeds | Broker-quote paper with **Include public news headlines**, or the same option through research MCP | An ordinary feed request without symbols or account data |
 | Bluesky public search | Broker-quote paper with **Include unverified public Bluesky posts**, or the same option through research MCP | Up to eight research symbols |
@@ -52,7 +52,7 @@ These services also see your IP address, as with any web request. Account identi
 
 ## Sharing output
 
-There is no diagnostic export, and command output and logs are not redacted for sharing. `session status` output includes the full account number of a reviewed session, and logs can contain account or order details. Review and redact any output before sharing it.
+There is no diagnostic export, and command output and logs are not redacted for sharing. `session status` output includes the full account number of a reviewed session, and logs can contain account or order details. A `worker.log` written before version 0.24.0 can also contain your Alpha Vantage key: delete old logs, and consider replacing the key. Review and redact any output before sharing it.
 
 ## Revocation and deletion
 

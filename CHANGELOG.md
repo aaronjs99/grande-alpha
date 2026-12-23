@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.24.0 - 2026-12-23
+
+**After updating**
+
+- Delete `worker.log` files from earlier versions. They can contain your Alpha Vantage key in
+  plain text; consider replacing the key.
+- Sign in to Robinhood once more so later sign-ins can be refreshed automatically.
+- Produce evidence again if you rely on it. The evidence policy is now version 17, and saved
+  Sortino and daily profit-and-loss figures are not comparable with new ones.
+
+**Added**
+
+- Research → Trade history and `records trades`: realized results from your own Robinhood
+  account-activity CSV exports, by symbol, month, year or holding time. Sales are matched
+  first-in, first-out with splits applied. Sales whose cost the files do not prove are listed
+  with a reason and kept out of every total. No broker is contacted. This is not a tax record.
+- `research daily download`, `state` and `compare`: a daily QQQ/TQQQ trend study that tests a few
+  fixed rules against cash, buy-and-hold and same-size holdings after costs.
+@@DAILY@@
+- `research decisions`: log a long or avoid view when you make it and score it later, after costs,
+  against cash and a benchmark. Entries cannot be edited or backdated.
+- `session resume`: continue a live session after a crash or restart, with a typed confirmation.
+  `session connect`, `review` and `run` no longer continue one by themselves.
+- `session resolve-order`: list orders with an unknown outcome and record one the broker never
+  received, after a typed phrase and a fresh check of broker orders and holdings.
+- `broker forget`: remove the stored Robinhood sign-in from this computer.
+
+**Live sessions**
+
+@@LIVE@@
+- Missing market data no longer sells holdings straight away. They are kept and nothing new is
+  opened; @@BLIND@@
+- The engine waits for its own open order, for positions that trail a fill, and for temporary
+  broker read failures, and shows what it is waiting for. Unknown or foreign orders still stop trading.
+- Fixed sessions ending when a quote updated during its own request, when an earnings refresh aged
+  the quotes, or when a price move pushed a planned order just over an allocation cap.
+- Fixed full exits leaving a small remainder that could block the opposite ETF, and unsent tickets
+  blocking the account after a restart.
+- Expired Robinhood sign-ins are refreshed when the provider allows it. Slow broker reads are
+  retried; a slow order placement never is.
+- Worker errors explain what to fix. A session can be approved again after Revoke.
+- The worker can start again after being killed on Linux and macOS.
+
+**Paper, research and data**
+
+- Fixed paper trading on slow quotes: a repeated quote no longer cancels a pending virtual order,
+  and a pending exit waits up to 10 minutes for a usable quote.
+- Fixed daily replay, which could not trade with the default order settings, and daily profit and
+  loss, which did not add up to the replay total. Corrected the overstated Sortino ratio.
+- Kept the Alpha Vantage key out of error messages and logs. Earnings refresh waits an hour after a
+  failed request and takes symbols in turn.
+- CSV replay rejects timestamps without a UTC offset instead of assuming the local time zone.
+- Alpaca history uses split-adjusted prices; saved files keep their raw prices. Yahoo history saved
+  during a session is downloaded again after the close.
+- JSON inputs accept files written by Windows PowerShell's `>`.
+- Bluesky search uses a host that allows public search.
+@@RESEARCH@@
+
+**Desktop, commands and documentation**
+
+- The unverified-broker exit warning stays until you close it. Opening the app twice says it is
+  already open. Old error banners clear, and cancelled comparisons say so.
+- The paper journal shows full prices and realized P/L.
+- Records commands work before anything has been recorded. `config show` marks unused settings and
+  reports a missing `--path`.
+- `grande.ps1 doctor -Full` and `-Broker` run the checks they name.
+- `--source remote` and `full-daily` work again with their two explicit options.
+- Privacy, security, support and contributor documents match what the software does.
+- The local checker gained scenarios for the live engine, broker transport, worker control, research
+  accuracy, trade history, daily research and the decision log. No pytest or CI was added.
+
 ## 0.23.0 - 2026-11-03
 
 - Added Alpaca's delayed consolidated history for QQQ/TQQQ/SQQQ at 1-minute or 5-minute
