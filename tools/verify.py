@@ -287,7 +287,7 @@ async def check_broker(directory: Path) -> None:
 
 
 async def check_transport(directory: Path) -> None:
-    """Expired sign-ins refresh, slow reads retry and an uncertain placement is never sent late."""
+    """Expired sign-ins refresh, lost reads reconnect and an uncertain placement is never sent late."""
     import logging
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -296,7 +296,7 @@ async def check_transport(directory: Path) -> None:
     from grande_alpha.broker import oauth, robinhood_transport
     from grande_alpha.broker.base import BrokerError, LocalBrokerError
     from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
-    from grande_alpha.execution.read_retry import read_with_backoff
+    from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
     from grande_alpha.execution.standing import REQUIRED_TOOL_ARGUMENTS
 
     logging.getLogger("mcp").setLevel(logging.CRITICAL)  # Its sign-in tracebacks are expected here.
@@ -309,6 +309,8 @@ async def check_transport(directory: Path) -> None:
     grants, calls = [], []
     accepted, lifetime, slow = "", 1, threading.Event()
     refreshable, refresh_status, refresh_delay = "REFRESH", 200, 0.0
+    # The next tool call is lost in this way; an outage refuses everything; opened counts new connections.
+    fault, outage, open_delay, extra_tools, opened, released = None, False, 0.0, (), [], threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -334,7 +336,7 @@ async def check_transport(directory: Path) -> None:
             return self.reply(status=405)
 
         def do_POST(self):
-            nonlocal accepted
+            nonlocal accepted, fault
             body = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path == "/register":
                 return self.reply({**json.loads(body), "client_id": "fixture"}, 201)
@@ -355,16 +357,28 @@ async def check_transport(directory: Path) -> None:
             if self.headers.get("Authorization") != f"Bearer {accepted}":
                 return self.reply({}, 401)
             message = json.loads(body)
+            if outage:
+                return self.reply({}, 503)
             if "id" not in message:
                 return self.reply(status=202)
             if message["method"] == "initialize":
+                opened.append(1)
+                time.sleep(open_delay)
                 result = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}},
                           "serverInfo": {"name": "fixture", "version": "1"}}
             elif message["method"] == "tools/list":
                 result = {"tools": [{"name": name, "inputSchema": {"type": "object"}}
-                                    for name in (*REQUIRED_TOOL_ARGUMENTS, "place_crypto_order")]}
+                                    for name in (*REQUIRED_TOOL_ARGUMENTS, "place_crypto_order", *extra_tools)]}
             else:
                 calls.append(message["params"]["name"])
+                lost, fault = fault, None
+                if lost == "hang":
+                    released.wait(20)
+                if lost in {"hang", "drop"}:
+                    self.close_connection = True
+                    return self.connection.close()
+                if lost is not None:
+                    return self.reply({}, lost)
                 if slow.is_set():
                     slow.clear()
                     time.sleep(.6)
@@ -382,11 +396,13 @@ async def check_transport(directory: Path) -> None:
     threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
     brokers = []
 
+    def local_broker(interactive):
+        return RobinhoodMCPBroker(f"http://127.0.0.1:{server.server_port}/mcp", allow_interactive_auth=interactive)
+
     async def connected(interactive=False):
         for broker in brokers:
             await broker.disconnect()
-        brokers.append(RobinhoodMCPBroker(f"http://127.0.0.1:{server.server_port}/mcp",
-                                          allow_interactive_auth=interactive))
+        brokers.append(local_broker(interactive))
         await brokers[-1].connect()
         require(not port_held, "A connected broker kept the sign-in port from other programs")
         return brokers[-1]
@@ -483,6 +499,102 @@ async def check_transport(directory: Path) -> None:
                     refresh_status, refresh_delay = 200, 0.0
                     await broker.connect()  # An explicit Connect may sign in again, at the first attempt.
 
+            # A lost read or review reopens the connection and is asked again. A cancellation or a
+            # placement is never repeated, and after a placement only Connect opens the connection.
+            robinhood_transport.TOOL_TIMEOUT_SECONDS.update(dict.fromkeys(
+                ("place_equity_order", "review_equity_order", "cancel_equity_order"), .3))
+
+            async def failure(action, lost=None):
+                nonlocal fault
+                calls.clear()
+                fault, prompts = lost, len(browser)
+                try:
+                    await read_with_backoff(action)
+                except Exception as error:
+                    require(len(browser) == prompts, f"A request lost by {lost} opened a browser sign-in")
+                    return error
+                require(len(browser) == prompts, f"A request lost by {lost} opened a browser sign-in")
+                return None
+
+            for lost in ("hang", 503, "drop"):
+                broker = await connected(interactive=True)
+                for tool in ("get_equity_quotes", "review_equity_order"):
+                    error = await failure(lambda broker=broker, tool=tool: broker._call(tool, {}), lost)
+                    require(error is None and calls == [tool] * 2, f"{tool} lost by {lost} did not recover: {error}")
+                for tool in ("cancel_equity_order", "place_equity_order"):
+                    fault = lost
+                    calls.clear()
+                    try:
+                        await broker._call(tool, {})
+                    except LocalBrokerError as error:
+                        require("outcome is unknown" in str(error), f"{tool} lost by {lost}: {error}")
+                    before = len(opened)
+                    error = await failure(lambda broker=broker: broker._call("place_equity_order", {}))
+                    require(error is not None and not calls and len(opened) == before,
+                            f"A placement used a connection lost by {lost}: {error}")
+                    error = await failure(broker.get_accounts)
+                    require(calls == (["get_accounts"] if "cancel" in tool else []), f"{tool} was sent again")
+                    require(broker.connected is (error is None) is ("cancel" in tool)
+                            and len(opened) - before == int("cancel" in tool),
+                            f"{tool} lost by {lost} left the wrong connection: {error}")
+
+            # An outage is waited out. A refusal, a needed sign-in or changed tools end the connection.
+            for case in ("outage", "refused", "sign-in", "tools"):
+                broker = await connected(interactive=True)
+                fault = "drop"
+                try:
+                    await broker._call("get_accounts", {})
+                except LocalBrokerError as error:
+                    require(is_transient_read_error(error) and broker.connected, f"A lost read was final: {error}")
+                outage, extra_tools = case == "outage", ("new_tool",) if case == "tools" else ()
+                if case == "sign-in":
+                    accepted, refresh_status = "", 503
+                error = await failure(broker.get_accounts, 403 if case == "refused" else None)
+                require(error is not None and is_transient_read_error(error) is broker.connected is (case == "outage"),
+                        f"A read during {case} ended wrongly: {error}")
+                require("outcome" not in str(error) and (case != "tools" or "tools" in str(error)), f"{case}: {error}")
+                outage, before = False, len(opened)
+                error = await failure(broker.get_accounts)
+                require((error is None) is (case == "outage") and len(opened) - before == int(case == "outage"),
+                        f"A read after {case} ended wrongly: {error}")
+                extra_tools, refresh_status = (), 200
+                await broker.connect()
+
+            # Nothing reopens after Stop or a disconnect, not even a connection that is reopening.
+            for case in ("stop, lost later", "stop, lost before", "stop, reopening", "disconnect, reopening"):
+                broker = await connected(interactive=True)
+                runtime = BrokerSessionRuntime(directory, control=control, broker_factory=local_broker,
+                                               contract_validator=lambda _broker: None)
+                runtime.broker = broker
+                runtime.run = lambda _state, *, recover, broker=broker: read_with_backoff(broker.get_accounts)
+                worker = SessionWorker(control, runtime)
+                fault, outage = "hang" if case == "stop, lost later" else "drop", case == "stop, lost before"
+                open_delay = .5 if "reopening" in case else 0.0
+                worker._launch(control.start("fixture", expected_generation=control.current().generation), recover=False)
+                await asyncio.sleep(.1 if case == "stop, lost later" else .4)
+                try:  # A disconnect that stops waiting still forbids the connection being opened.
+                    await (asyncio.wait_for(broker.disconnect(), .1) if "disconnect" in case else worker.stop())
+                except TimeoutError:
+                    pass
+                outage, before = False, len(opened)
+                await asyncio.sleep(.4)
+                await worker.stop()
+                error = await failure(broker.get_accounts)
+                require(error is not None and not calls and not broker.connected and len(opened) == before,
+                        f"{case}: a read reopened the connection: {error}")
+                open_delay = 0.0
+                await worker.handle("connect", {})
+                require(runtime.connected and await failure(runtime.broker.get_accounts, "drop") is None,
+                        f"{case}: Connect did not restore the connection")
+                fault, accepted, refresh_status, prompts = "drop", "", 503, len(browser)
+                try:
+                    await runtime.broker._call("get_accounts", {})
+                except LocalBrokerError:
+                    await worker.handle("connect", {})
+                require(len(browser) == prompts + 1, f"{case}: Connect did not offer a needed sign-in at once")
+                refresh_status = 200
+                await runtime.close()
+
             # Another process may have rotated the shared refresh token.
             broker = await connected()
             broker.storage._set("tokens", json.dumps({"access_token": accepted, "refresh_token": "ROTATED"}))
@@ -490,9 +602,10 @@ async def check_transport(directory: Path) -> None:
             require(await broker.get_accounts() == [] and broker.connected, "A rotated refresh token was not adopted")
 
             await brokers[-1].disconnect()
-            brokers[-1].clear_credentials()
-            require(not vault, "Forgetting the sign-in left stored credentials")
+            require(brokers[-1].storage.clear() is True and not vault, "Forgetting the sign-in left stored credentials")
+            require(brokers[-1].storage.clear() is False, "Forgetting nothing was reported as a removal")
     finally:
+        released.set()
         for broker in brokers:
             await broker.disconnect()
         server.shutdown()
@@ -527,7 +640,7 @@ async def check_control(directory: Path) -> None:
     import mcp.client.auth.oauth2
     import mcp.shared.session
 
-    from grande_alpha.broker.base import BrokerError, LocalBrokerError
+    from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError
     from grande_alpha.broker.robinhood_contract import _required_number
     from grande_alpha.execution import worker_process
     from grande_alpha.execution.equity_ledger import ExecutionLeaseBusy
@@ -578,6 +691,8 @@ async def check_control(directory: Path) -> None:
                     message = await request("research_enable")
                 require((field in message) is shown and type(error) is (LocalBrokerError if shown else BrokerError),
                         f"GRANDE's own broker explanation was mishandled: {message}")
+        with patch.object(runtime, "enable_research", side_effect=BrokerReadUnavailable("Safe to repeat")):
+            require(await request("research_enable") == "Safe to repeat", "A lost read was not explained")
         with patch.object(runtime, "enable_research", side_effect=ExecutionLeaseBusy("busy")):
             require("still holds this account" in await request("research_enable"), "A busy account was not explained")
         handler.flush()
@@ -634,11 +749,18 @@ async def check_control(directory: Path) -> None:
         require(launches == [False], "An unconfirmed resume started a worker")
         with patch("builtins.input", return_value=f"RESUME {digest}"):
             require(run("session", "resume") == 0 and launches == [False, True], "Confirmed resume did not recover")
+        try:
+            run("session", "resolve-order")
+        except RuntimeError as error:
+            require("session connect first" in str(error), f"Resolving without a worker was not explained: {error}")
         cleared = []
-        with patch("grande_alpha.broker.oauth.CredentialTokenStorage.clear", lambda _self: cleared.append(1)):
+        with (patch("grande_alpha.broker.oauth.CredentialTokenStorage.clear", lambda _self: bool(cleared.append(1))),
+              patch("builtins.print") as shown):
             with ProcessLock(directory / "app.lock"):
                 rejected(lambda: run("broker", "forget"))
             require(not cleared and run("broker", "forget") == 0 and cleared, "Broker forget ignored the worker lock")
+            require(json.loads(shown.call_args.args[0])["stored_sign_in_removed"] is False,
+                    "Broker forget claimed to remove a sign-in that was not stored")
 
     if os.name != "nt":
         # A killed worker leaves its socket behind; a live one must never lose it.
@@ -679,7 +801,7 @@ async def check_control(directory: Path) -> None:
         async def close():
             return None
 
-        broker = SimpleNamespace(connected=False, connect=sign_in, disconnect=close)
+        broker = SimpleNamespace(connected=False, connect=sign_in, disconnect=close, allow_reopen=lambda _allowed: None)
         target = directory / "pending"
         client = LocalControlClient(target)
         with patch.object(worker_process, "BrokerSessionRuntime",
@@ -1881,6 +2003,7 @@ class _EngineBroker:
     """Synthetic cash account: one market order at a time, filled at the shown bid or ask."""
 
     connected = True
+    allow_reopen = staticmethod(lambda _allowed: None)
 
     def __init__(self, clock: list) -> None:
         self.clock, self.cash, self.positions, self.orders = clock, 1000.0, {}, []
@@ -2113,7 +2236,7 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
 
 
 async def _engine_reads(directory: Path, clock: list) -> None:
-    from grande_alpha.broker.base import BrokerError
+    from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable
     from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
     from grande_alpha.execution.mixed_engine import run_cycles
 
@@ -2121,7 +2244,7 @@ async def _engine_reads(directory: Path, clock: list) -> None:
     broker = desk.broker
     try:
         desk.trend(.006)
-        for name, error in (("eligibility", TimeoutError()), ("eligibility", BrokerError("review timed out")),
+        for name, error in (("eligibility", TimeoutError()), ("eligibility", BrokerReadUnavailable("Lost review")),
                             ("orders", BrokerError("HTTP 503 Service Unavailable"))):
             broker.failures[name] = [error] * (1 if name == "eligibility" else 3)
             await desk.cycle("READ_UNAVAILABLE", "A temporary read failure before reservation was fatal")

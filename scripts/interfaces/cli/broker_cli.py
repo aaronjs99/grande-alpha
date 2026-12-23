@@ -45,11 +45,11 @@ def command_broker_forget(_args: Any) -> int:
     if not lock.acquire():
         raise RuntimeError("The local worker is running; use session shutdown, then forget the sign-in")
     try:
-        CredentialTokenStorage().clear()
+        removed = CredentialTokenStorage().clear()
     finally:
         lock.release()
     print(json.dumps({
-        "stored_sign_in_removed": True, "provider_access_revoked": False, "orders_cancelled": False,
+        "stored_sign_in_removed": removed, "provider_access_revoked": False, "orders_cancelled": False,
         "next_step": "Also remove GRANDE Alpha's access in your Robinhood account settings.",
     }, indent=2))
     return 0

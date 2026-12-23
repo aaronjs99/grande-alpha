@@ -48,6 +48,9 @@
   blocking the account after a restart.
 - Expired Robinhood sign-ins are refreshed when the provider allows it. Slow broker reads are
   retried; a slow order placement never is.
+- A broker read or order review that gets no answer, or a dropped connection, no longer ends a session:
+  GRANDE reconnects without a browser sign-in and asks again. It never does so after Stop or a
+  disconnect, never resends an order, and stops if Robinhood's tools have changed.
 - An order that carries GRANDE's exact reference is reconciled even when this computer's clock is
   ahead of the broker's; a warning asks you to correct the clock.
 - Connect reports at once when another program uses the sign-in port, and stopping the worker no

@@ -178,11 +178,14 @@ class CredentialTokenStorage(TokenStorage):
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
         await asyncio.to_thread(self._set, "client", client_info.model_dump_json())
 
-    def clear(self) -> None:
+    def clear(self) -> bool:
+        """Remove every stored record and return whether there was one."""
+        found = False
         for service in (KEYRING_SERVICE, LEGACY_KEYRING_SERVICE):
             for suffix in ("tokens", "client"):
                 username = self._username(suffix)
                 raw = keyring.get_password(service, username)
+                found = found or raw is not None
                 manifest = self._parse_manifest(raw)
                 chunks = [f"{username}:{manifest['version']}:{index:04d}"
                           for index in range(manifest["chunks"])] if manifest is not None else []
@@ -191,6 +194,7 @@ class CredentialTokenStorage(TokenStorage):
                     self._delete_password(service, name)
                     if keyring.get_password(service, name) is not None:
                         raise RuntimeError("The stored sign-in could not be removed from the credential store")
+        return found
 
 
 class StoredOAuthProvider(OAuthClientProvider):

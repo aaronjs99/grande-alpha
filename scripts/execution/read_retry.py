@@ -7,14 +7,14 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
 
-from grande_alpha.broker.base import BrokerError
+from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable
 
 T = TypeVar("T")
 
 
 def is_transient_read_error(exc: BaseException) -> bool:
     """Whether a failed read may succeed later. It says nothing about a submission."""
-    if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+    if isinstance(exc, (ConnectionError, TimeoutError, OSError, BrokerReadUnavailable)):
         return True
     if isinstance(exc, BrokerError):
         message = str(exc).casefold()

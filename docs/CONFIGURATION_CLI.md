@@ -46,8 +46,9 @@ before repeating a failed request and asks for the least recently requested data
 symbols also get a turn. This is a local safeguard, not a provider guarantee. Exact future earnings
 consensus must be captured before the announcement; old post-event estimates cannot be relabeled as pre-event evidence.
 
-`broker forget` removes the stored Robinhood sign-in from this computer. It refuses while the worker
-is running and does not revoke access at Robinhood; remove that in your Robinhood account settings.
+`broker forget` removes the stored Robinhood sign-in from this computer and reports whether there
+was one. It refuses while the worker is running and does not revoke access at Robinhood; remove that
+in your Robinhood account settings.
 
 ## Research and records
 
@@ -171,10 +172,10 @@ stop fence even if worker communication fails. `research mcp enable|disable|stat
 separate read-only research bridge.
 Use `session revoke` to stop and revoke the exact account permit. `session recovery-ack` clears a
 manual recovery pause; it does not reset that trading day's loss.
-`session resolve-order` lists orders whose outcome is unresolved. With a reference, it records an
-uncertain order as never received by the broker, after trading is stopped, a typed phrase in an
-interactive terminal, and a fresh check of broker orders and holdings. Exit `1` means the broker
-evidence did not allow it; the reasons are printed and nothing changes.
+`session resolve-order` lists orders whose outcome is unresolved; run `session connect` first. With
+a reference, it records an uncertain order as never received by the broker, after trading is
+stopped, a typed phrase in an interactive terminal, and a fresh check of broker orders and holdings.
+Exit `1` means the broker evidence did not allow it; the reasons are printed and nothing changes.
 
 `session connect`, `session review` and `session run` never continue a live session left running by
 a crash or restart: they refuse to start the worker until you use `session stop` or `session resume`.

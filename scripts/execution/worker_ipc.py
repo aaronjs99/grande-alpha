@@ -127,8 +127,8 @@ def _error(request_id: str | None, code: str, message: str) -> dict:
 def failure_text(operation: str, error: BaseException) -> str:
     """Describe a worker failure without repeating provider, credential or file text.
 
-    GRANDE raises its own guidance as exactly ValueError, RuntimeError or LocalBrokerError. Other
-    types such as BrokerError or JSONDecodeError can quote private content, so only their type and
+    GRANDE raises its own guidance as exactly ValueError or RuntimeError, or as a LocalBrokerError.
+    Other types such as BrokerError or JSONDecodeError can quote private content, so only their type and
     the raising line are logged.
     """
     if type(error) in (ValueError, RuntimeError, BrokerContractError):
@@ -136,7 +136,7 @@ def failure_text(operation: str, error: BaseException) -> str:
     frames = traceback.extract_tb(error.__traceback__)
     location = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "unknown location"
     logging.error("Worker operation %s failed: %s at %s", operation[:64], type(error).__name__, location)
-    if type(error) is LocalBrokerError:
+    if isinstance(error, LocalBrokerError):
         return str(error)[:500]
     if isinstance(error, ExecutionLeaseBusy):
         return ("Another session, or a check of an uncertain order, still holds this account. "

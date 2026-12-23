@@ -92,10 +92,17 @@ also block concurrent Start during cleanup.
    identifies an order whatever its timestamps say. An order dated more than five seconds before its
    ticket writes an audit warning to correct this computer's clock.
 
+A read, order review or cancellation that times out or loses its connection marks the connection as
+lost. The next request that is not a placement closes it and opens a new one within ten seconds,
+without a browser sign-in. A read or review may then be asked again; a cancellation is never repeated,
+because its outcome is unknown. A placement is refused on a lost connection and never opens one. The
+new connection must offer exactly the same tools. Changed tools, a required sign-in or another refusal
+end the session. Nothing reopens after Stop, a disconnect or a failed placement until the user acts.
+
 A cycle that cannot act yet reports a waiting status, sends nothing and renews no authority. It
 waits for its own open order (`WAITING_ON_ORDER`, with one audit warning after five minutes), for
 positions that trail a fill by up to 30 seconds (`WAITING_ON_POSITION`), for a current market
-snapshot (`WAITING_ON_DATA`), and for a temporary read failure before an order is reserved
+snapshot (`WAITING_ON_DATA`), and for a temporary read or review failure before an order is reserved
 (`READ_UNAVAILABLE`). An unknown, foreign, duplicate or missing order, or any other position
 difference, still ends the session. Holdings worth one cent or less may be too small to sell and
 count as flat.

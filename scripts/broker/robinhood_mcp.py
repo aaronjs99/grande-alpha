@@ -45,6 +45,8 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         self._worker: asyncio.Task[None] | None = None
         self._connected = False
         self._accepting_calls = False
+        self._lost = False
+        self._reopen_contract: str | None = None
         self._lifecycle_lock = asyncio.Lock()
         self._crypto = RobinhoodCrypto(
             lambda name, args: self._call(name, args), lambda: self._tools, lambda: self.get_accounts(),
