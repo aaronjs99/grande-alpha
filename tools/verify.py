@@ -599,6 +599,17 @@ def check_worker(executable: Path | None) -> None:
                 keyring.delete_password(_TOKEN_SERVICE, channel)
 
 
+CHECKS = (
+    check_inputs,
+    check_records,
+    check_stop,
+    check_broker,
+    check_exit,
+    check_history,
+    check_paper,
+)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -612,14 +623,15 @@ def main() -> int:
     require(check_desktop()["ok"], "Desktop startup failed")
     print("PASS desktop startup, narrow setup and empty journal; no worker or AI", flush=True)
     with tempfile.TemporaryDirectory(prefix="ga-acceptance-") as scratch:
-        for check in (check_inputs, check_records, check_stop, check_broker, check_exit, check_history, check_paper):
+        for check in CHECKS:
             directory = Path(scratch) / check.__name__
             directory.mkdir()
             result = check(directory)
             if asyncio.iscoroutine(result):
                 asyncio.run(result)
             print(f"PASS {check.__name__.removeprefix('check_')}", flush=True)
-    print("8 local acceptance scenarios passed; no broker connection, order, or model request.", flush=True)
+    print(f"{len(CHECKS) + 1} local acceptance scenarios passed; no broker connection, order, or model request.",
+          flush=True)
     return 0
 
 
