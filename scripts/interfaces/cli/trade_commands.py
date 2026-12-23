@@ -41,16 +41,17 @@ def command_trades(args: argparse.Namespace) -> int:
     activity = read_activity(args.csv)
     history = match_fifo(activity)
     report = trade_report(activity, history, args.by)
-    saved = save_closed_lots(history, args.lots_csv) if args.lots_csv is not None else 0
     if args.json:
         print_json(report)
-        return 0
-    headers, rows = report_table(report)
-    if rows:
-        print(format_table(headers, rows, args.width) + "\n")
-    width = max(54, args.width or shutil.get_terminal_size((120, 30)).columns)
-    for note in report_notes(report):
-        print(textwrap.fill(note, width, subsequent_indent="    " if note.startswith(" ") else "  "))
-    if saved:
-        print(f"Saved {saved} closed lots to {args.lots_csv}.")
+    else:
+        headers, rows = report_table(report)
+        if rows:
+            print(format_table(headers, rows, args.width) + "\n")
+        width = max(54, args.width or shutil.get_terminal_size((120, 30)).columns)
+        for note in report_notes(report):
+            print(textwrap.fill(note, width, subsequent_indent="    " if note.startswith(" ") else "  "))
+    if args.lots_csv is not None:  # last, so a failed save still leaves the report
+        saved = save_closed_lots(history, args.lots_csv)
+        if not args.json:
+            print(f"Saved {saved} closed lots to {args.lots_csv}.")
     return 0

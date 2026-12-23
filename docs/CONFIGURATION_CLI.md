@@ -101,17 +101,23 @@ Acknowledging a notification and saving research remain explicit writes.
 .\grande.ps1 cli records trades C:\private\2025.csv --lots-csv C:\private\closed-lots.csv
 ```
 
-Pass every export of **one** account, ideally from its opening; rows repeated in overlapping files
-are counted once. `--by` accepts `symbol`, `month`, `year` or `holding`, and `--json` prints the full
-report. Sales are matched first-in, first-out and use the net amount, so sale fees are included.
-A result is one symbol's sales on one day, because the export has no times. When the files do not
-prove the cost (transferred shares, sales larger than the recorded shares, unclear splits or
-unreadable rows), the sales are listed as excluded and stay out of every total. Shares bought before the
-first row are noticed only when a sale exceeds the recorded shares, so a partial history can still
-give wrong results. The command reads the files only: it contacts no broker, opens no GRANDE database and writes nothing except a new
-`--lots-csv` file, which never replaces an existing one. Options, dividends and wash sales are not
-included; this is not a tax record. Robinhood does not document the export's codes, so compare the
-open positions it lists with your account.
+Pass every export of **one** account, ideally from its opening and as downloaded, not cut or merged;
+rows repeated in overlapping files are counted once, even when a description or number format
+changed. If the file that ends later lacks a share row the other has for dates they share, or each
+lacks one of the other's, repeated and separate trades cannot be told apart, so every symbol traded
+on the differing dates is left out; one export covering that period settles it. `--by` accepts
+`symbol`, `month`, `year` or `holding`, and `--json` prints the full report. Sales are matched
+first-in, first-out and use the net amount, so sale fees are included. A result is one symbol's
+sales on one day, because the export has no times. When the files do not prove the cost (transferred
+shares, sales larger than the recorded shares, unclear splits), the sales are listed as excluded and
+stay out of every total. An unreadable row, a share movement with no quantity or paid for in cash,
+or half of a reverse split is listed as a problem, and that symbol's results are all left out.
+Shares bought before the first row are noticed only when a sale exceeds the recorded shares, so a
+partial history can still give wrong results. The command reads the files only: it contacts no
+broker, opens no GRANDE database and writes nothing except a new `--lots-csv` file, which never
+replaces an existing one. The report is printed first; a failed save still exits with code 2.
+Options, dividends and wash sales are not included; this is not a tax record. Robinhood does not
+document the export's codes, so compare the open positions it lists with your account.
 
 `research sandbox run --no-save` skips the records database entirely. Missing sandbox settings
 use defaults; an existing invalid `sandbox_config.json` reports an error and keeps the file
