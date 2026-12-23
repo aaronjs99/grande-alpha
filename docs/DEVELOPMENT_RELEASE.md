@@ -31,8 +31,9 @@ The checklist covers:
   uncertain placements and cancelled sign-in.
 - Local worker control: safe error text, approval after revocation, typed resume, `broker forget`
   and leftover sockets on non-Windows hosts.
-- The live allocation engine against a synthetic broker: capped build-up and exit, open-order
-  and read-failure waits, uncertain placement, missing data and order resolution.
+- The live allocation engine against a synthetic broker: capped build-up and exit, exits past a
+  blocked holding, open-order and read-failure waits, uncertain placement, unusable quotes, missing
+  data and warm-up limits, clock differences and order resolution.
 - Quiet paper-only exit while uncertain broker context still warns until acknowledged.
 - Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
   cancelled-save protection, using fake HTTP responses and a fixed clock. Community history needs

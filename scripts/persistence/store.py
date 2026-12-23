@@ -299,6 +299,10 @@ class AuditStore:
             observed_at=observed_at,
         )
 
+    def carry_mixed_daily_pnl(self, account_number: str, et_date: str, loss_limit: float, *, require_existing: bool):
+        return self.execution.carry_mixed_daily_pnl(
+            account_number, et_date, loss_limit, require_existing=require_existing)
+
     def acknowledge_loss_recovery(self, account_number: str, *, observed_at: datetime | None = None):
         return self.execution.acknowledge_loss_recovery(account_number, observed_at=observed_at)
 

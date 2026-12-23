@@ -200,10 +200,13 @@ anything, and the attempt still counts toward daily limits.
 
 If market data goes missing, the session keeps existing holdings and opens nothing new. After 45
 minutes of regular-session time without usable data for a holding, it sells that holding as soon
-as a fresh quote for it passes the order checks. Closed hours do not count, and neither does time
+as a fresh quote for it passes the order checks. When quotes have returned and the 30-minute price
+history is being collected again, it waits longer, but never past 90 minutes in total, so an outage
+of more than about an hour can still end in a sale. Closed hours do not count, and neither does time
 when no session is running. Exits for age or a lost earnings thesis still apply. If the broker
 itself cannot be reached, nothing can be sold until it responds. While one of its orders is open,
-the session waits and cannot send another order, including an exit.
+the session waits and cannot send another order, including an exit. A holding that cannot be sold
+or priced does not hold up the exit of another one, but nothing is bought until that clears.
 
 ## When worker status is unavailable
 
@@ -258,7 +261,7 @@ a cancellation request is never proof that an order is terminal or a holding is 
 |---|---|
 | Browser connection does not finish | Complete login only on the broker domain, then return to the local callback; inspect the local log and confirm no second app instance owns the lock. |
 | Account or buying power looks wrong | Compare the exact Agentic account in the broker; refresh read-only state before any approval. |
-| Quotes or earnings are missing | Check timestamps, symbol coverage, provider permissions, quota, and whether consensus was captured before the announcement. Missing stock allocation stays in cash. Existing holdings are kept for up to 45 session minutes without data, then sold. |
+| Quotes or earnings are missing | Check timestamps, symbol coverage, provider permissions, quota, and whether consensus was captured before the announcement. Missing stock allocation stays in cash. Existing holdings are kept for up to 45 session minutes without data, or 90 in total while price history is being collected again, then sold. |
 | A strategy remains idle | Inspect market window, fresh quotes, available buying power, approval scope, loss state, and the selected policy. `last_cycle` in `session status` names what a running session is waiting for. An idle result is not necessarily an error. |
 | Stop leaves a holding | Stop blocks local submissions; selling a filled holding is a separate reviewed action. Verify the broker position. |
 | Exit warns about unverified orders | Check the broker directly. The local stop fence does not prove cancellation, and durable records remain for reconciliation. |

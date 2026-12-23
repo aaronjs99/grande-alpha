@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 from typing import Any
 
@@ -151,56 +152,55 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         )
 
     async def get_quotes(self, symbols: list[str]) -> dict[str, Quote]:
+        """Return usable quotes; a symbol whose own row is unusable is left out, never repaired."""
         data = await self._call("get_equity_quotes", {"symbols": symbols})
         if "results" not in data or not isinstance(data["results"], list):
             raise BrokerError("Robinhood quote response must contain a results array")
         quotes: dict[str, Quote] = {}
+        seen: set[str] = set()
         for row in data["results"]:
             if not isinstance(row, dict) or not isinstance(row.get("quote"), dict):
                 raise BrokerError("Robinhood quote result must contain a quote object")
             item = row["quote"]
             symbol = _required_text(item.get("symbol"), field="quote symbol").upper()
-            if symbol in quotes:
+            if symbol in seen:
                 raise BrokerError("Robinhood returned duplicate quote symbols")
-            if _required_bool(item.get("has_traded"), field=f"{symbol} has_traded") is not True:
-                raise BrokerError(f"Robinhood quote for {symbol} has not traded")
-            if _required_text(item.get("state"), field=f"{symbol} listing state").lower() != "active":
-                raise BrokerError(f"Robinhood quote for {symbol} is not actively listed")
-            bid_time = _required_datetime(
-                item.get("venue_bid_time"), field=f"{symbol} venue bid timestamp"
-            )
-            ask_time = _required_datetime(
-                item.get("venue_ask_time"), field=f"{symbol} venue ask timestamp"
-            )
-            regular_time = _datetime(item.get("venue_last_trade_time"))
-            extended_time = _datetime(item.get("venue_last_non_reg_trade_time"))
-            venue_times = [value for value in (regular_time, extended_time) if value is not None]
-            # A local receive time is not evidence that a venue quote is current.  Missing
-            # venue timestamps therefore make the row unusable instead of manufacturing a
-            # fresh-looking quote, which is especially important before unattended entries.
-            if not venue_times:
-                raise BrokerError(
-                    f"Robinhood quote for {symbol} omitted a valid venue timestamp"
-                )
-            timestamp = max(venue_times)
-            last = item.get("last_trade_price")
-            if extended_time and (not regular_time or extended_time > regular_time):
-                last = item.get("last_non_reg_trade_price") or last
-            quote = Quote(
-                symbol=symbol,
-                bid=_required_number(item.get("bid_price"), field="quote bid price"),
-                ask=_required_number(item.get("ask_price"), field="quote ask price"),
-                last=_required_number(last, field="quote last price"),
-                timestamp=timestamp,
-                bid_timestamp=bid_time,
-                ask_timestamp=ask_time,
-            )
-            try:
-                quote.validate()
-            except ValueError as exc:
-                raise BrokerError(str(exc)) from exc
-            quotes[quote.symbol] = quote
+            seen.add(symbol)
+            # One halted or one-sided book must not hide every other quote.
+            with contextlib.suppress(BrokerError, ValueError):
+                quotes[symbol] = self._parse_quote(symbol, item)
         return quotes
+
+    @staticmethod
+    def _parse_quote(symbol: str, item: dict[str, Any]) -> Quote:
+        if _required_bool(item.get("has_traded"), field=f"{symbol} has_traded") is not True:
+            raise BrokerError(f"Robinhood quote for {symbol} has not traded")
+        if _required_text(item.get("state"), field=f"{symbol} listing state").lower() != "active":
+            raise BrokerError(f"Robinhood quote for {symbol} is not actively listed")
+        bid_time = _required_datetime(item.get("venue_bid_time"), field=f"{symbol} venue bid timestamp")
+        ask_time = _required_datetime(item.get("venue_ask_time"), field=f"{symbol} venue ask timestamp")
+        regular_time = _datetime(item.get("venue_last_trade_time"))
+        extended_time = _datetime(item.get("venue_last_non_reg_trade_time"))
+        venue_times = [value for value in (regular_time, extended_time) if value is not None]
+        # A local receive time is not evidence that a venue quote is current.  Missing
+        # venue timestamps therefore make the row unusable instead of manufacturing a
+        # fresh-looking quote, which is especially important before unattended entries.
+        if not venue_times:
+            raise BrokerError(f"Robinhood quote for {symbol} omitted a valid venue timestamp")
+        last = item.get("last_trade_price")
+        if extended_time and (not regular_time or extended_time > regular_time):
+            last = item.get("last_non_reg_trade_price") or last
+        quote = Quote(
+            symbol=symbol,
+            bid=_required_number(item.get("bid_price"), field="quote bid price"),
+            ask=_required_number(item.get("ask_price"), field="quote ask price"),
+            last=_required_number(last, field="quote last price"),
+            timestamp=max(venue_times),
+            bid_timestamp=bid_time,
+            ask_timestamp=ask_time,
+        )
+        quote.validate()
+        return quote
 
     async def get_tradability(self, account_number: str, symbols: list[str]) -> dict[str, EquityTradability]:
         data = await self._call(

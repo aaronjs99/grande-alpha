@@ -15,7 +15,7 @@ import math
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
 from grande_alpha.broker.base import order_is_terminal
@@ -25,9 +25,9 @@ from grande_alpha.domain.policy import EASTERN
 from grande_alpha.execution.equity_execution import EquityOrderIntent, EquityScope, assess_ticket
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
 from grande_alpha.strategy.mixed_portfolio import (
-    MAX_BLIND_HOLD_MINUTES,
     RESIDUE_USD,
     AllocationPolicy,
+    blind_hold_limit,
     plan,
     regular_session_seconds,
     symbols_without_data,
@@ -57,6 +57,11 @@ class _NotSent(Exception):
     def __init__(self, status: str, *reasons: str) -> None:
         super().__init__(status)
         self.result = {"status": status, "submitted": False, "reasons": list(reasons)}
+
+
+def _without_quote(positions, quotes) -> list[str]:
+    """Held symbols that cannot be valued now. They bar every buy, but not another holding's exit."""
+    return sorted(position.symbol for position in positions if position.symbol not in quotes)
 
 
 def _closed_gate(_):
@@ -152,6 +157,7 @@ class MixedExecutionEngine:
         self._digest = self.digest()
         self._data_checked_at: dict[str, datetime] = {}
         self._reported_open: set[str] = set()
+        self._exit_sent_at: dict[str, datetime] = {}
 
     def digest(self):
         return mixed_candidate_digest(self.scope, self.policy, self.thresholds)
@@ -303,6 +309,11 @@ class MixedExecutionEngine:
         bounds += [(v, self.policy.max_sector_fraction) for v in sectors.values()]
         return "ALLOCATION_ENVELOPE" if any(value > total*cap+1e-8 for value, cap in bounds) else None
 
+    def _observe(self, ref: str, order) -> None:
+        if self.ledger.observe(self.scope.account_number, ref, order, observed_at=utc_now()):
+            self.audit.receipt("mixed_clock_skew", "This computer's clock is ahead of the broker's; correct it",
+                               {"ref": ref}, "warning")
+
     async def _snapshot(self):
         started = utc_now()
         accounts = [a for a in await read_with_backoff(self.broker.get_accounts)
@@ -321,7 +332,7 @@ class MixedExecutionEngine:
             if len(matches) > 1:
                 raise RuntimeError("Ambiguous broker reference mapping")
             if matches:
-                self.ledger.observe(self.scope.account_number, pending["ref"], matches[0], observed_at=utc_now())
+                self._observe(pending["ref"], matches[0])
         self._require_no_open_order(orders)
         portfolio = await read_with_backoff(lambda: self.broker.get_portfolio(self.scope.account_number))
         portfolio.validate()
@@ -338,10 +349,15 @@ class MixedExecutionEngine:
         day = utc_now().astimezone(EASTERN).date().isoformat()
         usage = self.ledger.daily_usage(self.scope.account_number, day)
         legacy = self.audit.live_daily_usage(self.scope.account_number, day)
+        ordered = usage["orders"]+legacy["submitted_orders"] > 0
+        if _without_quote(positions, quotes):
+            self.audit.carry_mixed_daily_pnl(self.scope.account_number, day, self.scope.max_daily_loss_usd,
+                                             require_existing=ordered)
+            return accounts[0], portfolio, positions, quotes, started
         pnl = self.ledger.mark_to_market_pnl(self.scope.account_number, quotes)
         self.audit.record_mixed_daily_pnl(
             self.scope.account_number, day, pnl["total_usd"], self.scope.max_daily_loss_usd,
-            require_existing=usage["orders"]+legacy["submitted_orders"] > 0,
+            require_existing=ordered,
             carry_previous_observation=True, scope_digest=self._digest,
             recovery_delay=self.scope.loss_recovery_delay,
             recovery_unit=self.scope.loss_recovery_unit,
@@ -391,7 +407,7 @@ class MixedExecutionEngine:
         now, missing, elapsed = utc_now(), symbols_without_data(request), {}
         for position in positions:
             symbol = position.symbol
-            if symbol in missing and position.quantity*quotes[symbol].mid > RESIDUE_USD:
+            if symbol in missing and (symbol not in quotes or position.quantity*quotes[symbol].mid > RESIDUE_USD):
                 elapsed[symbol] = regular_session_seconds(self._data_checked_at.get(symbol, now), now)
         self._data_checked_at = {position.symbol: now for position in positions}
         return {s: total/60 for s, total in self.ledger.add_blind_seconds(self.scope.account_number, elapsed).items()}
@@ -415,6 +431,8 @@ class MixedExecutionEngine:
         for position in positions:
             if position.symbol not in theses or position.symbol not in opened:
                 raise RuntimeError("Holding thesis or opening provenance is missing")
+            if position.symbol not in quotes:
+                continue
             data["holdings"].append({"symbol": position.symbol, "market_value": position.quantity*quotes[position.symbol].mid,
                                      "opened_at": opened[position.symbol], "thesis_valid": theses[position.symbol]})
         from grande_alpha.data.earnings import _time
@@ -440,6 +458,8 @@ class MixedExecutionEngine:
             amount = float(Decimal(str(amount)).quantize(Decimal(".01"), rounding=ROUND_DOWN))
             if amount <= 0:
                 raise _NotSent("BELOW_MINIMUM")
+            if symbol not in quotes:
+                raise _NotSent("WAITING_ON_DATA", f"{symbol}: no usable quote")
             return EquityOrderIntent(ref, symbol, "buy", "mixed allocation", dollar_amount=amount, created_at=utc_now())
         held = next(p for p in positions if p.symbol == symbol)
         if selected["target_usd"] == 0:
@@ -451,6 +471,42 @@ class MixedExecutionEngine:
         if quantity <= 0:
             raise _NotSent("BELOW_MINIMUM")
         return EquityOrderIntent(ref, symbol, "sell", "mixed allocation exit", quantity=quantity, created_at=utc_now())
+
+    async def _approved_ticket(self, selected, snapshot, request, theses):
+        """Build one ticket and run every check that precedes its reservation, or raise _NotSent."""
+        account, portfolio, positions, quotes, reconciled_at = snapshot
+        intent = self._ticket(selected, positions, quotes, theses)
+        blocked = self._projected_caps(intent, snapshot, request)
+        if blocked is not None:
+            raise _NotSent("RISK_BLOCKED", blocked)
+        tradable, fractional = await self.eligibility(account.account_number, intent)
+        now = utc_now()
+        day = now.astimezone(EASTERN).date().isoformat()
+        usage = self.ledger.daily_usage(account.account_number, day)
+        recent_orders = self.ledger.orders_since(account.account_number, now - timedelta(minutes=1))
+        legacy = self.audit.live_daily_usage(account.account_number, day)
+        loss_stopped = True  # Unknown while a holding has no price; only buys depend on it.
+        if not _without_quote(positions, quotes):
+            pnl = self.ledger.mark_to_market_pnl(account.account_number, quotes)
+            loss = self.audit.record_mixed_daily_pnl(
+                account.account_number, day, pnl["total_usd"], self.scope.max_daily_loss_usd,
+                require_existing=usage["orders"]+legacy["submitted_orders"] > 0,
+                scope_digest=self._digest,
+                recovery_delay=self.scope.loss_recovery_delay,
+                recovery_unit=self.scope.loss_recovery_unit,
+            )
+            loss_stopped = loss["loss_latched"] or loss["recovery_blocked"]
+        decision = assess_ticket(intent, self.scope, account=account, portfolio=portfolio,
+                                 positions=positions, quotes=quotes, now=now, reconciled_at=reconciled_at,
+                                 tradable=tradable, fractional=fractional,
+                                 daily_notional=usage["notional"]+legacy["daily_notional"],
+                                 daily_orders=usage["orders"]+legacy["submitted_orders"],
+                                 daily_loss_latched=loss_stopped,
+                                 has_unresolved_orders=False,
+                                 orders_last_minute=recent_orders)
+        if not decision["allowed"]:
+            raise _NotSent("RISK_BLOCKED", *decision["reasons"])
+        return intent, now, decision["estimated_notional"]
 
     async def cycle(self, research_request: dict, theses: dict):
         """At most one ticket per cycle; always reconcile before considering another."""
@@ -483,57 +539,46 @@ class MixedExecutionEngine:
                     # Freshness checks and allocation must survive a second broker snapshot.
                     snapshot = await self._snapshot()
                     allocation = self._plan(research_request, theses, snapshot)
-                    account, portfolio, positions, quotes, reconciled_at = snapshot
+                    account, _, positions, quotes, _ = snapshot
                     reviews = [r for r in allocation["rebalance_reviews"] if r["review_rebalance"] and abs(r["delta_usd"]) > RESIDUE_USD]
-                    reviews.sort(key=lambda r: (r["delta_usd"] >= 0, r["symbol"]))
+                    reviews.sort(key=lambda r: r["symbol"])
+                    sells = [r for r in reviews if r["delta_usd"] < 0]
+                    # The latest sent goes last, so an exit the broker keeps refusing cannot use every turn.
+                    never = datetime.min.replace(tzinfo=UTC)
+                    sells.sort(key=lambda r: self._exit_sent_at.get(r["symbol"], never))
+                    blocked = [f"{symbol}: no usable quote" for symbol in _without_quote(positions, quotes)]
+                    if blocked and not sells:
+                        return {"status": "WAITING_ON_DATA", "submitted": False, "reasons": blocked}
                     if not reviews and allocation["held_without_data"]:
                         return {"status": "HOLDING_WITHOUT_DATA", "submitted": False, "reasons": [
-                            f"{symbol}: {int(minutes)} of {MAX_BLIND_HOLD_MINUTES} minutes"
+                            f"{symbol}: {int(minutes)} of {blind_hold_limit(research_request, symbol)} minutes"
                             for symbol, minutes in allocation["held_without_data"].items()]}
                     if not reviews:
                         return {"status": "NO_TICKET", "submitted": False}
-                    for selected in reviews:
-                        intent = self._ticket(selected, positions, quotes, theses)
-                        blocked = self._projected_caps(intent, snapshot, research_request)
-                        # One capped symbol must not keep the others from being considered.
-                        if blocked is None:
+                    for selected in sells or reviews:
+                        try:
+                            intent, now, notional = await self._approved_ticket(selected, snapshot, research_request, theses)
                             break
+                        except _NotSent as outcome:
+                            reasons = outcome.result["reasons"] or [outcome.result["status"]]
+                            # A blocked exit gives way only to another exit, and a buy only when it is capped.
+                            if not sells and reasons != ["ALLOCATION_ENVELOPE"]:
+                                raise
+                            blocked += [f"{selected['symbol']}: {reason}" for reason in reasons]
                     else:
-                        return {"status": "RISK_BLOCKED", "submitted": False, "reasons": [blocked]}
+                        return {"status": "RISK_BLOCKED", "submitted": False, "reasons": blocked}
                     ref = intent.ref_id
-                    tradable, fractional = await self.eligibility(account.account_number, intent)
-                    now = utc_now()
-                    day = now.astimezone(EASTERN).date().isoformat()
-                    usage = self.ledger.daily_usage(account.account_number, day)
-                    recent_orders = self.ledger.orders_since(account.account_number, now - timedelta(minutes=1))
-                    legacy = self.audit.live_daily_usage(account.account_number, day)
-                    pnl = self.ledger.mark_to_market_pnl(account.account_number, quotes)
-                    loss = self.audit.record_mixed_daily_pnl(
-                        account.account_number, day, pnl["total_usd"], self.scope.max_daily_loss_usd,
-                        require_existing=usage["orders"]+legacy["submitted_orders"] > 0,
-                        scope_digest=self._digest,
-                        recovery_delay=self.scope.loss_recovery_delay,
-                        recovery_unit=self.scope.loss_recovery_unit,
-                    )
-                    decision = assess_ticket(intent, self.scope, account=account, portfolio=portfolio,
-                                             positions=positions, quotes=quotes, now=now, reconciled_at=reconciled_at,
-                                             tradable=tradable, fractional=fractional,
-                                             daily_notional=usage["notional"]+legacy["daily_notional"],
-                                             daily_orders=usage["orders"]+legacy["submitted_orders"],
-                                             daily_loss_latched=loss["loss_latched"] or loss["recovery_blocked"],
-                                             has_unresolved_orders=False,
-                                             orders_last_minute=recent_orders)
-                    if not decision["allowed"]:
-                        return {"status": "RISK_BLOCKED", "submitted": False, "reasons": decision["reasons"]}
                     self._check()
                     reserving = True
                     self.ledger.reserve(account.account_number, self.authority_id, intent)
                     self._check()
-                    self.ledger.mark_submitting(ref, submitted_at=now, notional=decision["estimated_notional"])
+                    self.ledger.mark_submitting(ref, submitted_at=now, notional=notional)
                     attempted = True
+                    if intent.side == "sell":
+                        self._exit_sent_at[intent.symbol] = now
                     self._check()
                     order = await self.broker.place_order(account.account_number, intent)
-                    self.ledger.observe(account.account_number, ref, order, observed_at=utc_now())
+                    self._observe(ref, order)
                     reasons = [selected["exit_reason"]] if selected["exit_reason"] else []
                     self.audit.receipt("mixed_order", "Stock-capable order response recorded",
                                        {"ref": ref, "reasons": reasons}, "warning")

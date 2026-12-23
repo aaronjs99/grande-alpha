@@ -47,7 +47,8 @@ def add_session_commands(root_commands) -> None:
     review.add_argument("--candidate", required=True)
     review.add_argument("--authorization", required=True)
     review.add_argument("--earnings-database", required=True)
-    review.add_argument("--poll-seconds", type=float, default=5.0)
+    review.add_argument("--poll-seconds", type=float, default=5.0,
+                        help="Seconds between strategy checks, at most 360 (default 5)")
     review.set_defaults(func=command_worker_control)
 
     for name, description in (
@@ -70,7 +71,8 @@ def add_session_commands(root_commands) -> None:
     run.add_argument("--candidate", required=True, help="Mixed stock/ETF candidate JSON")
     run.add_argument("--authorization", required=True, help="Exact-scope authorization path")
     run.add_argument("--earnings-database", required=True, help="Earnings observation database")
-    run.add_argument("--poll-seconds", type=float, default=5.0)
+    run.add_argument("--poll-seconds", type=float, default=5.0,
+                     help="Seconds between strategy checks, at most 360 (default 5)")
     run.set_defaults(func=command_worker_run)
 
 
