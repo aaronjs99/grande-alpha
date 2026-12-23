@@ -169,9 +169,10 @@ def _daily_history(bundle: HistoricalBundle, now: datetime, minimum: int, *, gap
 
 
 def load_daily(path: Path, *, now: datetime | None = None, minimum: int = MINIMUM_SESSIONS) -> DailyHistory:
-    """Load a saved daily bundle, or explain why its sessions cannot be used."""
+    """Load a saved daily bundle or user price CSV, or explain why its sessions cannot be used."""
     moment = now or utc_now()
-    return _daily_history(_open_history(path, moment), moment, minimum)
+    bundle = _csv_bundle(path, moment) if path.suffix.lower() == ".csv" else _open_history(path, moment)
+    return _daily_history(bundle, moment, minimum)
 
 
 def load_session_prices(path: Path, *, now: datetime | None = None) -> tuple[SessionPrices, str]:
@@ -206,27 +207,28 @@ def load_session_prices(path: Path, *, now: datetime | None = None) -> tuple[Ses
     return prices, bundle.dataset_hash
 
 
-def load_price_csv(path: Path, *, now: datetime | None = None) -> tuple[SessionPrices, str, int]:
-    """Load ``date,symbol,open,close`` rows; also count rows for sessions unfinished when the file was saved."""
+def _read_price_csv(path: Path, now: datetime, fields: tuple[str, ...]) -> tuple[
+    dict[str, dict[date, tuple[float, ...]]], str, datetime
+]:
+    """Return every row's ``fields`` by symbol and session, the file digest, and when the file was last written."""
     with path.open("rb") as source:
         raw = source.read(MAX_CSV_BYTES + 1)
     if len(raw) > MAX_CSV_BYTES:
         raise ValueError("Price CSV exceeds 32 MiB")
     # A file cannot contain a close printed after it was last written.
-    observed = min(now or utc_now(), datetime.fromtimestamp(path.stat().st_mtime, UTC))
+    observed = min(now, datetime.fromtimestamp(path.stat().st_mtime, UTC))
     reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""))
     names = [str(name).strip().lower() for name in reader.fieldnames or []]
-    if not {"date", "symbol", "open", "close"} <= set(names) or len(names) != len(set(names)):
-        raise ValueError("Price CSV needs unique date,symbol,open,close columns")
+    if not {"date", "symbol", *fields} <= set(names) or len(names) != len(set(names)):
+        raise ValueError(f"Price CSV needs unique {','.join(('date', 'symbol', *fields))} columns")
     reader.fieldnames = names
-    prices: SessionPrices = {}
-    unfinished = 0
+    prices: dict[str, dict[date, tuple[float, ...]]] = {}
     for row in reader:
         try:
             day = date.fromisoformat(row["date"].strip())
             (symbol,) = parse_symbols(row["symbol"])
-            opened, closed = float(row["open"]), float(row["close"])
-            if not all(math.isfinite(value) and value > 0 for value in (opened, closed)):
+            values = tuple(float(row[name]) for name in fields)
+            if not all(math.isfinite(value) and value > 0 for value in values):
                 raise ValueError("price must be finite and positive")
             if not is_regular_trading_day(day):
                 raise ValueError(f"{day} is not a regular trading session")
@@ -234,13 +236,39 @@ def load_price_csv(path: Path, *, now: datetime | None = None) -> tuple[SessionP
                 raise ValueError(f"duplicate {symbol} row for {day}")
         except (AttributeError, TypeError, ValueError) as error:
             raise ValueError(f"Price CSV line {reader.line_num}: {error}") from error
-        if not session_final(day, observed):
-            unfinished += 1
-            continue
-        prices.setdefault(symbol, {})[day] = (opened, closed)
+        prices.setdefault(symbol, {})[day] = values
+    return prices, hashlib.sha256(raw).hexdigest(), observed
+
+
+def load_price_csv(path: Path, *, now: datetime | None = None) -> tuple[SessionPrices, str, int]:
+    """Load ``date,symbol,open,close`` rows; also count rows for sessions unfinished when the file was saved."""
+    rows, digest, observed = _read_price_csv(path, now or utc_now(), ("open", "close"))
+    prices = {symbol: finished for symbol, days in rows.items()
+              if (finished := {day: values for day, values in days.items() if session_final(day, observed)})}
     if not prices:
         raise ValueError("Price CSV has no completed sessions")
-    return prices, hashlib.sha256(raw).hexdigest(), unfinished
+    return prices, digest, sum(map(len, rows.values())) - sum(map(len, prices.values()))
+
+
+def _csv_bundle(path: Path, now: datetime) -> HistoricalBundle:
+    """Turn user-supplied daily rows into the bundle that a saved history file would hold."""
+    rows, digest, observed = _read_price_csv(path, now, FIELDS)
+    series = [rows.get(name, {}) for name in SYMBOLS]
+    for day in sorted(set().union(*series)):
+        absent = [name for name, days in zip(SYMBOLS, series, strict=True) if day not in days]
+        if absent:
+            raise ValueError(f"Price CSV has no {' or '.join(absent)} row for {day}")
+    frames = align_bars(*([Bar(name, session_time(day).astimezone(UTC), *values, 1, 0.0) for day, values in days.items()]
+                          for name, days in zip(SYMBOLS, series, strict=True)))
+    if not frames:
+        raise ValueError("Price CSV has no QQQ, TQQQ and SQQQ rows")
+    quality = assess_quality(frames, "1d")
+    return HistoricalBundle(
+        source=f"User-supplied CSV: {path.name}", downloaded_at=observed, frames=frames, interval="1d",
+        dataset_hash=quality.dataset_hash, quality=quality,
+        provenance=DataProvenance(source_kind="user_supplied", bar_interval="1d", market_hours="regular_hours",
+                                  csv_sha256=digest, canonical_dataset_hash=quality.dataset_hash),
+    )
 
 
 def _completed_bars(bars: list[Bar], observed: datetime) -> list[Bar]:
@@ -279,7 +307,7 @@ async def download_daily(
                 bars = await provider._fetch_symbol(client, symbol, full_history_calendar_days(observed), "1d", False)
             except httpx.HTTPStatusError as error:
                 raise RuntimeError(f"Yahoo returned HTTP {error.response.status_code} for {symbol}; nothing was saved. "
-                                   "This source is unsupported and may refuse requests; try again later") from None
+                                   "This source is unsupported and may refuse requests; try again later or supply your own CSV") from None
             except httpx.HTTPError as error:
                 raise RuntimeError(f"Yahoo request for {symbol} failed ({type(error).__name__}); nothing was saved") from None
             series.append(_completed_bars(bars, observed))

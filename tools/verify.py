@@ -1200,14 +1200,33 @@ def check_daily_research(directory: Path) -> None:
     require(len(whole.days) == 320 and partial.days == whole.days[:-1] and partial.dropped_session == last,
             "A bar saved mid-session was later treated as final")
 
-    def broken(reason, change=lambda rows: rows, *, interval="1d", downloaded=evening):
-        target = save_history(directory / "broken.json", change(list(frames)), downloaded, interval)
-        try:
-            load_daily(target, now=evening)
-        except ValueError as error:
-            require(reason in str(error), f"Daily history was rejected for another reason: {error}")
-        else:
-            raise AssertionError(f"Daily history was accepted: {reason}")
+    def supply(rows, saved=evening) -> Path:
+        """Write newest-first user rows, plus one unrelated symbol, last modified at ``saved``."""
+        fields, target = ("open", "high", "low", "close"), directory / "supplied.csv"
+        lines = [",".join((row.start.date().isoformat(), bar.symbol, *(repr(getattr(bar, name)) for name in fields)))
+                 for row in reversed(rows) for bar in (row.qqq, row.tqqq, row.sqqq) if bar is not None]
+        target.write_text("\n".join((",".join(("date", "symbol", *fields)), "2024-06-03,AAPL,1,1,1,1", *lines)), encoding="utf-8")
+        os.utime(target, (saved.timestamp(), saved.timestamp()))
+        return target
+
+    supplied = load_daily(supply(frames), now=evening)
+    require((supplied.days, supplied.prices) == (whole.days, whole.prices) and supplied.source_kind == "user_supplied"
+            and supplied.source == "User-supplied CSV: supplied.csv", "A user price CSV changed the prices or hid its source")
+    require(load_daily(supply(frames, midday), now=evening + timedelta(days=9)).dropped_session == last,
+            "A CSV row saved mid-session was later treated as final")
+
+    def broken(reason, change=lambda rows: rows, *, csv_reason: str | None = "", interval="1d", downloaded=evening):
+        rows = change(list(frames))
+        files = [(save_history(directory / "broken.json", rows, downloaded, interval), reason)]
+        if csv_reason is not None:
+            files.append((supply(rows, downloaded), csv_reason or reason))
+        for target, expected in files:
+            try:
+                load_daily(target, now=evening)
+            except ValueError as error:
+                require(expected in str(error), f"Daily history was rejected for another reason: {error}")
+            else:
+                raise AssertionError(f"Daily history was accepted: {target.suffix} {reason}")
 
     def reprice(index, **values):
         def change(rows):
@@ -1220,15 +1239,19 @@ def check_daily_research(directory: Path) -> None:
             name: getattr(row.tqqq, name) / 2 for name in ("open", "high", "low", "close")})) for row in rows[200:]]
 
     broken("possible unadjusted split", split)
-    broken("nonpositive price", reprice(100, close=-1.0))
+    broken("nonpositive price", reprice(100, close=-1.0), csv_reason="finite and positive")
     broken("outside its high-low range", reprice(100, high=1.0))
-    broken("duplicated or out of order", lambda rows: rows[:100] + rows[99:])
-    broken("duplicated or out of order", lambda rows: [*rows[:100], rows[101], rows[100], *rows[102:]])
+    broken("duplicated or out of order", lambda rows: rows[:100] + rows[99:], csv_reason="duplicate QQQ row")
+    broken("duplicated or out of order", lambda rows: [*rows[:100], rows[101], rows[100], *rows[102:]], csv_reason=None)
     broken("1 trading sessions are missing", lambda rows: rows[:100] + rows[101:])
     broken("at least 252", lambda rows: rows[:251])
-    broken("needs 1d bars", interval="1m")
+    broken("needs 1d bars", interval="1m", csv_reason=None)
     broken("later than its download time", downloaded=evening - timedelta(days=9))
-    broken("in the future", downloaded=evening + timedelta(days=9))
+    broken("in the future", downloaded=evening + timedelta(days=9), csv_reason=None)
+    for index in (0, 100, -1):
+        rows = list(frames)
+        rows[index] = replace(rows[index], sqqq=None)
+        rejected(lambda rows=rows: load_daily(supply(rows), now=evening), (ValueError,))
     text = (directory / "whole.json").read_text(encoding="utf-8")
     close = f'"close":{frames[100].tqqq.close!r}'
     require(close in text, "Nonfinite fixture did not find its price")
@@ -1265,6 +1288,18 @@ def check_daily_research(directory: Path) -> None:
                                                            for name in ("open", "high", "low", "close")}})
     always = next(row for row in compare_daily(rising)["timing_tests"] if row["rule"] == "tqqq_trend")
     require(always["adjusted_p_value"] == 1 and not always["passed_screen"], "Always holding looked like timing skill")
+    # Independent returns have no timing effect: about 5% of files may show one, neither far more nor none.
+    generator, found = np.random.default_rng(3), 0
+    for _ in range(200):
+        moves, prices = generator.normal(.0005, .013, 252), {}
+        for name, leverage in (("QQQ", 1), ("TQQQ", 3), ("SQQQ", -3)):
+            closes = np.cumprod(1 + leverage * moves)
+            prices[name] = {"open": np.r_[1, closes[:-1]], "high": closes, "low": closes, "close": closes}
+        random = compare_daily(replace(whole, days=whole.days[:252], prices=prices))
+        shifts, lowest = random["assumptions"]["timing_shifts"], min(row["adjusted_p_value"] for row in random["timing_tests"])
+        require(shifts == 141 and lowest >= 4 / shifts, "The timing test claimed more shifts than the history has")
+        found += lowest < .05
+    require(3 <= found <= 16, f"Random prices showed timing skill in {found} of 200 files")
     require(report["recommendation"] == "cash" and report["live_approved"] is False, "Daily research claimed live approval")
 
     flat = {name: [100.0] * 54 for name in ("open", "high", "low", "close")}
@@ -1287,6 +1322,9 @@ def check_daily_research(directory: Path) -> None:
     require(run_cli(directory, *arguments)[0] == 2, "Daily report overwrote an existing file")
     require(run_cli(directory, "research", "daily", "state", "--dataset", str(directory / "whole.json"))[0] == 0,
             "Daily state command failed")
+    for command in ("state", "compare"):
+        code, text = run_cli(directory, "research", "daily", command, "--dataset", str(supply(frames)))
+        require(code == 0 and "Source: User-supplied CSV" in text, f"Daily {command} refused a user price CSV")
 
 
 def check_decisions(directory: Path) -> None:
@@ -1344,6 +1382,8 @@ def check_decisions(directory: Path) -> None:
         require(report["finished_without_score"] == 2 and report["authority_granted"] is False
                 and report["live_approved"] is False and not any(row["minimum_sample_met"] for row in report["rows"]),
                 "Decision report hid missing scores or overstated its evidence")
+        require(any("Avoid" in item and "cost" in item for item in report["limitations"]),
+                "Decision report did not say that avoid rows are credited with the cost")
         for statement in ("UPDATE decisions SET stance='avoid'", "DELETE FROM decision_scores",
                           "INSERT OR REPLACE INTO decision_scores SELECT * FROM decision_scores"):
             rejected(lambda sql=statement: store.db.execute(sql), (sqlite3.IntegrityError,))
@@ -1554,6 +1594,7 @@ async def _check_earnings(directory: Path) -> None:
 
 async def _check_replay(directory: Path) -> None:
     import math
+    from dataclasses import replace
     from datetime import timedelta
 
     import httpx
@@ -1593,6 +1634,21 @@ async def _check_replay(directory: Path) -> None:
         trend_threshold_bps=1, rejection_rate_pct=100, order_type="limit", latency_bars=2, initial_cash=5000,
         order_notional=1000, time_in_force=time_in_force)).run(bundle).execution_events) for time_in_force in ("gfd", "gtc")]
     require(0 < attempts[0] < attempts[1], "A daily good-for-day order was carried into later sessions")
+    # A steady signal enters at every open; a session that hits the loss pause schedules nothing for the next.
+    def climb(crash=None):
+        prices, rows = (100.0, 100.0, 100.0), []
+        for index, frame in enumerate(frames):
+            changes = (-.05, -.15, .15) if index == crash else (.004, .012, -.012)
+            rows.append(ReplayFrame(frame.start, *(bar(symbol, frame.start, price, change) for symbol, price, change
+                                                   in zip(("QQQ", "TQQQ", "SQQQ"), prices, changes, strict=True))))
+            prices = [price * (1 + change) for price, change in zip(prices, changes, strict=True)]
+        run = SandboxReplayEngine(SandboxConfig(trend_threshold_bps=1, initial_cash=1000, order_notional=500)).run(replace(bundle, frames=rows))
+        bought = {fill.timestamp for fill in run.fills if fill.side == "buy"}
+        return [index for index, frame in enumerate(frames) if frame.start in bought]
+
+    entries = climb()
+    require(entries == list(range(entries[0], len(frames))) and entries[0] < 60, "Daily replay skipped sessions of a steady signal")
+    require(150 in climb(crash=150) and 151 not in climb(crash=150), "Daily replay entered straight after a loss pause")
     ratio = SandboxReplayEngine._risk_adjusted
     require(math.isclose(ratio([0.002, -0.001] * 50, 1, True), math.sqrt(0.5), rel_tol=1e-9)
             and math.isclose(ratio([-0.001] * 50, 1, True), -1), "Sortino does not use standard downside deviation")

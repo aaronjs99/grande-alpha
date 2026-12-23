@@ -24,7 +24,7 @@ def add_daily_commands(commands) -> None:
     state = daily_commands.add_parser("state", help="Trend, volatility and drawdown at the last completed session")
     compare = daily_commands.add_parser("compare", help="Fixed trend rules against cash, buy-and-hold and same-exposure controls")
     for parser, handler in ((state, command_daily_state), (compare, command_daily_compare)):
-        parser.add_argument("--dataset", type=Path, required=True, help="Saved 1d history JSON")
+        parser.add_argument("--dataset", type=Path, required=True, help="Saved 1d history JSON, or your own date,symbol,open,high,low,close .csv")
         output_options(parser)
         parser.set_defaults(func=handler)
     compare.add_argument("--output", type=Path, help="Also save the JSON report to this new file")

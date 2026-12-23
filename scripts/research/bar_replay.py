@@ -102,6 +102,32 @@ class SandboxReplayEngine:
         def exit_window_allowed(frame: ReplayFrame) -> bool:
             return bundle.interval == "1d" or self.policy.exit_window_allowed(frame.start)
 
+        def flatten_at_close(frame: ReplayFrame, index: int) -> None:
+            nonlocal cash, unsettled_cash, position, scheduled
+            _opened, closed = session_bounds(frame.start, self.contract.market_hours)
+            reaches_close = frame.start < closed <= frame.start + timedelta(minutes=bar_minutes)
+            if position is not None and self.contract.force_flat_at_end and reaches_close:
+                cash, unsettled_cash, position, new_fills, new_events, _ = execution_model.transition(
+                    frame,
+                    index,
+                    cash,
+                    unsettled_cash,
+                    position,
+                    None,
+                    "Session-end forced virtual flatten",
+                    entries_by_day,
+                    paused_days,
+                    recent_returns,
+                    previous_range_bps,
+                    previous_volume,
+                    use_close=True,
+                    bypass_execution_failures=False,
+                )
+                fills.extend(new_fills)
+                events.extend(new_events)
+                record_exits(new_fills, position)
+                scheduled = None
+
         previous_session: str | None = None
         for index, frame in enumerate(bundle.frames):
             day = session_key(frame.start, self.contract.market_hours)
@@ -177,6 +203,10 @@ class SandboxReplayEngine:
                     due = min(due, scheduled[0])
                 scheduled = (due, None, "Daily loss pause")
 
+            if bundle.interval == "1d":
+                # The close ends a daily bar, so sell first and let the decision schedule the next open.
+                flatten_at_close(frame, index)
+
             signal = strategy.on_bar(frame.qqq)
             policy_position = None
             if position is not None:
@@ -213,29 +243,8 @@ class SandboxReplayEngine:
                             decision.reason,
                         )
 
-            _opened, closed = session_bounds(frame.start, self.contract.market_hours)
-            reaches_close = frame.start < closed <= frame.start + timedelta(minutes=bar_minutes)
-            if position is not None and self.contract.force_flat_at_end and reaches_close:
-                cash, unsettled_cash, position, new_fills, new_events, _ = execution_model.transition(
-                    frame,
-                    index,
-                    cash,
-                    unsettled_cash,
-                    position,
-                    None,
-                    "Session-end forced virtual flatten",
-                    entries_by_day,
-                    paused_days,
-                    recent_returns,
-                    previous_range_bps,
-                    previous_volume,
-                    use_close=True,
-                    bypass_execution_failures=False,
-                )
-                fills.extend(new_fills)
-                events.extend(new_events)
-                record_exits(new_fills, position)
-                scheduled = None
+            if bundle.interval != "1d":
+                flatten_at_close(frame, index)
 
             # Opening fills may use only observations from a previously completed frame.
             for alias in ("TQQQS", "SQQQS"):

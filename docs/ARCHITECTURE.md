@@ -21,9 +21,10 @@ development launcher; the command line and desktop entrypoints are `grande-alpha
 | Interfaces | `cli.py`, `interfaces/cli/`, `app.py`, `ui/session_window.py`, `ui/session_panels.py`, `ui/session_setup.py`, `ui/session_status.py`, `ui/session_lifecycle.py` | CLI prompts and output stay in interface adapters; the desktop composes focused setup, status, panel, and exit components |
 
 Daily research is CLI-only and never imports broker or execution code. `research/daily_prices.py`
-downloads and validates daily prices for both `research/daily_regime.py` (state and fixed-rule
-comparison) and `research/decision_outcomes.py` (an append-only log in its own database). Their
-commands live in `interfaces/cli/daily_commands.py` and `interfaces/cli/decision_commands.py`.
+downloads daily prices, reads saved or user-supplied files and validates both for
+`research/daily_regime.py` (state and fixed-rule comparison) and `research/decision_outcomes.py`
+(an append-only log in its own database). Their commands live in `interfaces/cli/daily_commands.py`
+and `interfaces/cli/decision_commands.py`.
 
 Runtime-trace input qualification lives in `data/runtime_trace_readiness.py` and
 accepts a recorded `HistoricalBundle`, row count, requested date range, and optional
