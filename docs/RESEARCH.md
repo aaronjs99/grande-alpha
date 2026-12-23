@@ -116,6 +116,58 @@ horizons and implementations differ; they do not validate these intraday rules. 
 searches and disclosure of repeated tests address the concern described in
 [The Probability of Backtest Overfitting](https://www.davidhbailey.com/dhbpapers/backtest-prob.pdf).
 
+## Daily trend research
+
+Three rules apply to every daily result: a decision may use only prices known at that time, it
+is compared with simple baselines, and it is judged after costs. These commands are CLI-only,
+place no orders and feed no live or paper strategy. They always report cash and
+`live_approved=false`.
+
+`research daily download` makes three requests to Yahoo's unsupported chart endpoint, for QQQ,
+TQQQ and SQQQ daily bars since 2010, and saves one validated file. It prints the path that the
+other commands need. Yahoo may refuse requests with HTTP 429; nothing is saved in that case and
+no other daily source is included. A session counts as complete 16 minutes after its close,
+judged by the download time. Missing, duplicated or unsorted sessions, invalid prices and
+split-sized disagreements between the three symbols are rejected. Four past unscheduled market
+closures are known to the loader; a future one is reported as a missing session.
+
+`research daily state` describes the last completed session: QQQ's 20-day mean against its
+50-day mean, the distance from each, and TQQQ volatility and drawdown. It says when later
+sessions have completed since the file was saved.
+
+`research daily compare` runs seven fixed rules: cash, holding QQQ or TQQQ, and four trend rules.
+Each decides at a close, trades at the next open and pays 5 basis points per traded dollar. A
+trend rule passes the screen only if it beats a constant holding of the same average size at 3x
+cost and in three of four periods, and beats the same decisions moved to other dates (adjusted
+p below 0.05). Passing describes past dates only. Failing is worded "not demonstrated" because
+the test can miss a real effect. The report also counts how often TQQQ first touched +5% or -5%
+within five sessions, or neither. Those windows overlap, and a session touching both counts as
+down.
+
+Prices exclude dividends, which understates holding returns. Yahoo is expected to adjust for
+splits, but this has not been checked against a real download. Fills at the exact open are
+assumed, cash earns nothing and taxes are ignored.
+
+## Decision outcomes
+
+`research decisions` records a `long` or `avoid` view when it is made and scores it later. The
+computer clock sets the time and there is no backdating. Entry is the first regular open after
+the decision; exits are the closes of the 1st, 3rd, 5th and 10th sessions. Both prices come from
+the file given to `score`, so a later split adjustment does not distort the result. A missing
+session is reported, never replaced by a neighbour. Saved rows cannot be changed; if a later file
+disagrees by more than 5 basis points, the difference is listed and the first score is kept.
+
+`score` reads a saved QQQ/TQQQ/SQQQ history with `--dataset`, or your own
+`date,symbol,open,close` file with `--csv`. The CSV needs ISO dates, the benchmark's rows and one
+price adjustment throughout. No command downloads daily stock prices. `record-plan` logs each
+positive target of a portfolio plan that is at most 120 seconds old; exclusions are not logged as
+`avoid`, because they often mean missing data.
+
+The report shows results after an assumed 20 basis point round trip, against cash and against the
+benchmark, and counts finished windows that still have no score. Fewer than 30 non-overlapping
+windows is marked too small; reaching 30 is not proof of an edge. The log grants no authority and
+does not feed qualification certificates.
+
 ## Agent research prompts and local MCP
 
 The optional worker-hosted research service has concurrent, bounded **Equities** and **Crypto**
