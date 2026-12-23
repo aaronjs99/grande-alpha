@@ -125,7 +125,7 @@ class AlpacaHistoricalDataProvider:
         if interval not in {"1m", "5m"} or market_hours != "regular_hours":
             raise ValueError("Alpaca history supports regular-session 1m or 5m bars")
         start, end = history_window(days)
-        self.cache_path = self.cache_dir / f"alpaca_sip_regular_hours_{interval}_{days}d_{end.date().isoformat()}.json"
+        self.cache_path = self.cache_dir / f"alpaca_sip_split_regular_hours_{interval}_{days}d_{end.date().isoformat()}.json"
         if use_cache and self.cache_path.exists():
             if self.cache_path.stat().st_size > 32 * 1024 * 1024:
                 raise RuntimeError("Saved history exceeds the memory limit; choose a smaller local dataset")
@@ -136,7 +136,7 @@ class AlpacaHistoricalDataProvider:
             return bundle
         credentials = self._credentials or await asyncio.to_thread(load_alpaca_credentials)
         params = {"symbols": ",".join(SYMBOLS), "timeframe": "1Min" if interval == "1m" else "5Min",
-                  "start": start.isoformat(), "end": end.isoformat(), "feed": "sip", "adjustment": "raw",
+                  "start": start.isoformat(), "end": end.isoformat(), "feed": "sip", "adjustment": "split",
                   "sort": "asc", "limit": str(PAGE_LIMIT)}
         headers = {"APCA-API-KEY-ID": credentials[0], "APCA-API-SECRET-KEY": credentials[1]}
         series: dict[str, list[Bar]] = {symbol: [] for symbol in SYMBOLS}
@@ -177,11 +177,11 @@ class AlpacaHistoricalDataProvider:
             raise RuntimeError("The ETF histories do not align; incomplete history was not saved")
         quality = assess_quality(frames, interval, market_hours)
         bundle = HistoricalBundle(
-            source=f"Alpaca SIP stock bars ({interval}, raw prices, completed regular sessions)",
+            source=f"Alpaca SIP stock bars ({interval}, split-adjusted prices, completed regular sessions)",
             downloaded_at=utc_now(), frames=frames, interval=interval, dataset_hash=quality.dataset_hash,
             quality=quality, market_hours=market_hours,
             provenance=DataProvenance(
-                source_kind="provider_api_observation", provider="Alpaca", provider_product="SIP stock bars (raw)",
+                source_kind="provider_api_observation", provider="Alpaca", provider_product="SIP stock bars (split-adjusted)",
                 acquisition_method="Alpaca historical bars REST API; delayed completed sessions; paginated",
                 observed_data=True, synthetic_or_interpolated=False, construction_method="provider_native",
                 source_resolution_seconds=60 if interval == "1m" else 300, bar_interval=interval,

@@ -282,7 +282,11 @@ class RuntimeObservationReplayEngine:
             ),
             total_execution_cost=sum(fill.execution_cost for fill in converted_fills),
             ending_position=ending_position,
-            daily_pnl=SandboxReplayEngine._daily_pnl(curve, self.config.market_hours),
+            daily_pnl=SandboxReplayEngine._daily_pnl(
+                curve,
+                state.starting_cash,
+                self.config.market_hours,
+            ),
             daily_returns=SandboxReplayEngine._daily_returns(
                 curve,
                 state.starting_cash,

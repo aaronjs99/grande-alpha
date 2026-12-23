@@ -16,7 +16,7 @@ from grande_alpha import __version__
 from grande_alpha.configuration.config import data_dir
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_models import Bar
-from grande_alpha.domain.policy import EASTERN
+from grande_alpha.domain.policy import EASTERN, session_bounds
 from grande_alpha.research.historical import (
     INTERVAL_LIMITS,
     SHARED_LEVERAGED_HISTORY_START,
@@ -31,6 +31,16 @@ from grande_alpha.research.historical_models import (
     HistoricalBundle,
     ReplayFrame,
 )
+
+
+def _session_closed_between(start: datetime, end: datetime, market_hours: str) -> bool:
+    day = start.astimezone(EASTERN).replace(hour=12)
+    while day.date() <= end.astimezone(EASTERN).date():
+        opened, closed = session_bounds(day, market_hours)
+        if opened < closed and start < closed <= end:
+            return True
+        day += timedelta(days=1)
+    return False
 
 
 class HistoricalDataProvider:
@@ -87,7 +97,10 @@ class HistoricalDataProvider:
         if use_cache and cache_path.exists():
             from grande_alpha.research.historical_storage import load_bundle
 
-            return load_bundle(cache_path)
+            cached = load_bundle(cache_path)
+            # A file saved during the session ends mid-day; replace it once that session has closed.
+            if not _session_closed_between(cached.downloaded_at, utc_now(), market_hours):
+                return cached
         headers = {"User-Agent": f"GRANDE-Alpha/{__version__} research client"}
         async with httpx.AsyncClient(timeout=self.timeout_seconds, headers=headers) as client:
             qqq, tqqq, sqqq = await asyncio.gather(
@@ -141,8 +154,13 @@ def load_csv_history_bytes(
     raw_csv: bytes,
     source_name: str,
     interval: str = "1m",
+    *,
+    require_offset: bool = True,
 ) -> HistoricalBundle:
-    """Load one immutable CSV byte snapshot into an aligned historical bundle."""
+    """Load one immutable CSV byte snapshot into an aligned historical bundle.
+
+    Only the read-only audit passes ``require_offset=False``, so it can report such a file.
+    """
 
     required = {"timestamp", "symbol", "open", "high", "low", "close"}
     series: dict[str, list[Bar]] = {"QQQ": [], "TQQQ": [], "SQQQ": []}
@@ -160,11 +178,14 @@ def load_csv_history_bytes(
             if symbol not in series:
                 continue
             raw_time = str(normalized["timestamp"])
-            timestamp = (
-                datetime.fromtimestamp(float(raw_time), tz=UTC)
-                if raw_time.replace(".", "", 1).isdigit()
-                else datetime.fromisoformat(raw_time.replace("Z", "+00:00")).astimezone(UTC)
-            )
+            if raw_time.replace(".", "", 1).isdigit():
+                timestamp = datetime.fromtimestamp(float(raw_time), tz=UTC)
+            else:
+                timestamp = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+                if require_offset and timestamp.utcoffset() is None:
+                    # Local time would give different bars on different computers.
+                    raise ValueError("CSV timestamps must include a UTC offset, e.g. 2026-01-06T14:30:00Z")
+                timestamp = timestamp.astimezone(UTC)
             values = [float(normalized[name]) for name in ("open", "high", "low", "close")]
             if any(not math.isfinite(value) or value <= 0 for value in values):
                 continue

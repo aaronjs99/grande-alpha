@@ -124,6 +124,8 @@ class SandboxReplayEngine:
                 previous_session is not None
                 and day != previous_session
                 and self.contract.time_in_force == "gfd"
+                # A daily bar is a whole session, so an order for the next open is not yet due.
+                and not (bundle.interval == "1d" and scheduled and scheduled[0] >= index)
             ):
                 scheduled = None
             previous_session = day
@@ -160,7 +162,8 @@ class SandboxReplayEngine:
                     # Closing a losing trade may pause entries before a rotation's buy.
                     if not complete or day in paused_days:
                         break
-                scheduled = None if complete else (index + 1, scheduled[1], scheduled[2])
+                expired = bundle.interval == "1d" and self.contract.time_in_force == "gfd"
+                scheduled = None if complete or expired else (index + 1, scheduled[1], scheduled[2])
 
             # Risk and signals consume this completed bar only after its open fills.
             marked_equity = self._equity(cash, unsettled_cash, position, frame)
@@ -280,7 +283,7 @@ class SandboxReplayEngine:
         sortino = self._risk_adjusted(returns, annualization, downside_only=True)
         turnover_dollars = sum(fill.quantity * fill.price for fill in fills)
         execution_cost = sum(fill.execution_cost for fill in fills)
-        daily_pnl = self._daily_pnl(curve, self.contract.market_hours)
+        daily_pnl = self._daily_pnl(curve, self.contract.initial_cash, self.contract.market_hours)
         daily_returns = self._daily_returns(
             curve,
             self.contract.initial_cash,
@@ -362,16 +365,25 @@ class SandboxReplayEngine:
     def _risk_adjusted(returns: list[float], annualization: float, downside_only: bool) -> float:
         if len(returns) < 2:
             return 0.0
-        sample = [min(0.0, value) for value in returns] if downside_only else returns
-        deviation = statistics.pstdev(sample)
+        deviation = (math.sqrt(statistics.fmean(min(0.0, value) ** 2 for value in returns))
+                     if downside_only else statistics.pstdev(returns))
         return statistics.fmean(returns) / deviation * annualization if deviation > 1e-12 else 0.0
 
     @staticmethod
-    def _daily_pnl(curve: list[EquityPoint], market_hours: str) -> dict[str, float]:
-        grouped: dict[str, list[float]] = {}
+    def _daily_pnl(
+        curve: list[EquityPoint],
+        initial_equity: float,
+        market_hours: str,
+    ) -> dict[str, float]:
+        ending_equity: dict[str, float] = {}
         for point in curve:
-            grouped.setdefault(session_key(point.timestamp, market_hours), []).append(point.equity)
-        return {day: values[-1] - values[0] for day, values in grouped.items() if values}
+            ending_equity[session_key(point.timestamp, market_hours)] = point.equity
+        previous = initial_equity
+        changes = {}
+        for day, equity in ending_equity.items():
+            changes[day] = equity - previous
+            previous = equity
+        return changes
 
     @staticmethod
     def _daily_returns(

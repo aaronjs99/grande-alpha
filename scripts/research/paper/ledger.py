@@ -1,8 +1,9 @@
 """Virtual portfolios only: no broker, account, authority, or order callbacks.
 
 Signals fill on the next distinct eligible quote, at ask/bid plus adverse
-slippage. Fractional quantities, immediate settlement, no fees or liquidity
-model: this is a software simulation, not an execution forecast.
+slippage. An unusable quote cancels a pending buy; a pending exit waits up to
+600 seconds for a usable one. Fractional quantities, immediate settlement, no
+fees or liquidity model: this is a software simulation, not an execution forecast.
 """
 from __future__ import annotations
 
@@ -166,11 +167,19 @@ class PaperLedger:
             return
         state = deepcopy(self.state)
         positions, pending = state["positions"], state["pending"]
+
+        def cancel_buy(key: str) -> None:
+            # A pending exit survives a data gap; its 600s expiry still applies.
+            if key in pending and pending[key]["side"] == "buy":
+                del pending[key]
+
         for item in decisions:
             key, quote = item.instrument.key, item.quote
+            if item.risk_status == "Waiting":
+                continue  # A repeated quote is no new evidence for or against a pending order.
             # Blocked decisions cannot create orders, fills, or fresh valuations.
             if quote is None or item.risk_status not in {"Data checks passed", "Warming up"}:
-                pending.pop(key, None)
+                cancel_buy(key)
                 continue
             try:
                 quote.validate()
@@ -180,7 +189,7 @@ class PaperLedger:
                         or (now - timestamp).total_seconds() > max_age or (newest - now).total_seconds() > 2):
                     raise ValueError("Invalid paper quote")
             except (ValueError, TypeError, OverflowError):
-                pending.pop(key, None)
+                cancel_buy(key)
                 continue
             previous = state["last_quotes"].get(key)
             if previous and timestamp <= datetime.fromisoformat(previous):
@@ -190,7 +199,9 @@ class PaperLedger:
                 positions[key]["peak_bid"] = str(max(money(positions[key].get("peak_bid", positions[key]["bid"])), money(quote.bid)))
                 positions[key].update(bid=str(quote.bid), marked_at=timestamp.isoformat())
             intent = pending.pop(key, None)
-            if intent and item.risk_status == "Data checks passed" and (intent["side"] == "sell" or item.buy_allowed):
+            # An exit already decided needs a valid quote, not a new signal warm-up.
+            if intent and (intent["side"] == "sell"
+                           or (item.risk_status == "Data checks passed" and item.buy_allowed)):
                 signal_at = datetime.fromisoformat(intent["signal_at"])
                 if signal_at < timestamp and (now - signal_at).total_seconds() <= 600:
                     self._fill(state, item, intent["side"], timestamp, intent.get("source_ids", []))

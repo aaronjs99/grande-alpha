@@ -384,6 +384,7 @@ def audit_csv_dataset(
         target_interval=target_interval,
         manifest_path=manifest_path,
         now=now,
+        require_offset=False,
     )
     return report
 
@@ -395,10 +396,11 @@ def load_audited_csv_dataset(
     target_interval: str = "5s",
     manifest_path: Path | None = None,
     now: datetime | None = None,
+    require_offset: bool = True,
 ) -> tuple[HistoricalBundle, DatasetReadinessReport]:
     raw_csv = csv_path.read_bytes()
     inspection = inspect_csv_bytes(raw_csv)
-    bundle = load_csv_history_bytes(raw_csv, csv_path.name, interval)
+    bundle = load_csv_history_bytes(raw_csv, csv_path.name, interval, require_offset=require_offset)
     final_file_hash = file_sha256(csv_path)
     if final_file_hash != inspection.file_sha256:
         raise ValueError(

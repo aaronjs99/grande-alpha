@@ -23,7 +23,9 @@ never grant live limits; existing saved values remain readable but are not execu
 The desktop edits a chosen candidate copy and requires review before Start.
 Never store an API key, OAuth token, or account password in configuration or the repository.
 Settings reads, saves and explicit upgrades reject duplicate JSON fields and nonfinite values;
-UTF-8 files with a byte-order mark are accepted. Ambiguous existing files remain untouched.
+UTF-8 files with or without a byte-order mark, and UTF-16 files with one (as written by Windows
+PowerShell's `>`), are accepted. Candidate, research-input and manifest files follow the same rules.
+Ambiguous existing files remain untouched.
 
 The Alpha Vantage key can be stored with a hidden prompt:
 
@@ -34,9 +36,10 @@ The Alpha Vantage key can be stored with a hidden prompt:
 
 `data earnings fetch` caches successful raw responses and reserves one local quota unit *before*
 each external request. The default is at most 25 attempts in a rolling 24-hour window, with a
-12-hour cache. A failed request still consumes its reservation. This is a local safeguard, not a
-provider guarantee. Exact future earnings consensus must be captured before the announcement;
-old post-event estimates cannot be relabeled as pre-event evidence.
+12-hour cache. A failed request still consumes its reservation. The live worker waits an hour
+before repeating a failed request and asks for the least recently requested data first, so later
+symbols also get a turn. This is a local safeguard, not a provider guarantee. Exact future earnings
+consensus must be captured before the announcement; old post-event estimates cannot be relabeled as pre-event evidence.
 
 ## Research and records
 
@@ -54,6 +57,10 @@ Research targets and replay fills are not broker orders. Saved activity and
 notifications remain local. `records notifications --unread` reads the on-device inbox;
 `--ack <id>` acknowledges one entry. GRANDE Alpha sends no notification email. See
 [research](RESEARCH.md) for data provenance and cost assumptions.
+
+CSV timestamps need a UTC offset, such as `2026-01-06T14:30:00Z`, or epoch seconds. Replay rejects
+times and dates without one; `data audit` reports such a file as not ready.
+
 Records lists, status and evidence inspection open existing databases read-only. Missing records
 stay absent, and incompatible databases report an error instead of being initialized or migrated.
 Acknowledging a notification and saving research remain explicit writes.

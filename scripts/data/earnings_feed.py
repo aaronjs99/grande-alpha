@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -20,6 +21,10 @@ from grande_alpha.execution.equity_execution import symbol_valid
 
 KEYRING_SERVICE = "GRANDE Alpha"
 KEYRING_ACCOUNT = "alpha_vantage_api_key"
+FAILED_REQUEST_BACKOFF = timedelta(hours=1)
+
+# The provider takes its key in the URL, and httpx logs every URL at INFO.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def load_api_key() -> tuple[str, str]:
@@ -69,9 +74,15 @@ class AlphaVantageEarningsClient:
         if not symbol_valid(symbol) or dataset not in {"EARNINGS", "EARNINGS_ESTIMATES"}:
             raise ValueError("Exact symbol and supported earnings dataset are required")
         async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-            response = await client.get(self.URL, params={"function": dataset, "symbol": symbol,
-                                                          "apikey": self.api_key})
-            response.raise_for_status()
+            # httpx errors can quote the request URL, which contains the key.
+            try:
+                response = await client.get(self.URL, params={"function": dataset, "symbol": symbol,
+                                                              "apikey": self.api_key})
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise RuntimeError(f"Earnings provider returned HTTP {exc.response.status_code}") from None
+            except httpx.HTTPError:
+                raise RuntimeError("Earnings provider request timed out or could not connect") from None
             if len(response.content) > 16_000_000:
                 raise RuntimeError("Earnings provider response exceeded the bounded size")
             payload = response.json()
@@ -126,22 +137,27 @@ class EarningsObservationStore:
     def cached_observation(self, symbol: str, dataset: str, *, now: datetime,
                            max_age: timedelta) -> dict | None:
         """Return a recent raw observation without manufacturing a new availability time."""
+        # A response can revert to earlier content, so the latest check decides, not the latest content.
         row = self.db.execute(
-            "SELECT * FROM earnings_observations WHERE symbol=? AND dataset=? "
-            "AND observed_at<=? ORDER BY observed_at DESC LIMIT 1",
+            "SELECT *, MAX(observed_at, COALESCE((SELECT MAX(checked_at) FROM earnings_response_checks "
+            "WHERE sha256=earnings_observations.sha256), '')) AS freshest "
+            "FROM earnings_observations WHERE symbol=? AND dataset=? "
+            "AND observed_at<=? ORDER BY freshest DESC LIMIT 1",
             (symbol, dataset, now.astimezone(UTC).isoformat()),
         ).fetchone()
-        if row is None:
-            return None
-        checked = self.db.execute("SELECT MAX(checked_at) FROM earnings_response_checks WHERE sha256=?",
-                                  (row["sha256"],)).fetchone()[0]
-        freshest = max(datetime.fromisoformat(row["observed_at"]),
-                       datetime.fromisoformat(checked) if checked else datetime.min.replace(tzinfo=UTC))
-        if now.astimezone(UTC) - freshest > max_age:
+        if row is None or now.astimezone(UTC) - datetime.fromisoformat(row["freshest"]) > max_age:
             return None
         return {"provider": row["provider"], "dataset": row["dataset"], "symbol": row["symbol"],
                 "observed_at": row["observed_at"], "sha256": row["sha256"],
                 "payload": json.loads(row["payload"])}
+
+    def _last_request(self, symbol: str, dataset: str, *, now: datetime) -> datetime | None:
+        requested = self.db.execute(
+            "SELECT MAX(requested_at) FROM earnings_provider_requests "
+            "WHERE symbol=? AND dataset=? AND requested_at<=?",
+            (symbol, dataset, now.astimezone(UTC).isoformat()),
+        ).fetchone()[0]
+        return datetime.fromisoformat(requested) if requested else None
 
     def reserve_request(self, symbol: str, dataset: str, *, now: datetime,
                         max_requests_per_24h: int = 25) -> int:
@@ -204,56 +220,69 @@ class EarningsObservationStore:
 
         A normalized fact retains its first provider-observation availability. Neither
         a fiscal date nor a later response establishes an announcement timestamp.
+        The least recently requested datasets go first so a small budget reaches every
+        symbol, and a failed request is not repeated within the backoff.
         """
         if len(symbols) > 100 or any(not symbol_valid(symbol) for symbol in symbols):
             raise ValueError("A bounded set of exact symbols is required")
-        results: dict[str, dict[str, dict]] = {}
-        for symbol in sorted(symbols):
-            results[symbol] = {}
-            for dataset, kind in (("EARNINGS", "actual"), ("EARNINGS_ESTIMATES", "consensus")):
+        observed = now or datetime.now(UTC)
+        backoff = min(FAILED_REQUEST_BACKOFF, cache_age)
+        results: dict[str, dict[str, dict]] = {symbol: {} for symbol in sorted(symbols)}
+        requested = {(symbol, dataset): self._last_request(symbol, dataset, now=observed)
+                     for symbol in results for dataset in ("EARNINGS", "EARNINGS_ESTIMATES")}
+        never = datetime.min.replace(tzinfo=UTC)
+        for symbol, dataset in sorted(requested, key=lambda pair: (requested[pair] or never, pair)):
+            kind = "actual" if dataset == "EARNINGS" else "consensus"
+            last = requested[symbol, dataset]
+            # A successful request leaves a cached response, so this one failed.
+            if (last is not None and observed - last < backoff
+                    and self.cached_observation(symbol, dataset, now=observed, max_age=cache_age) is None):
+                results[symbol][dataset] = {"status": "retry_later", "quarterly_facts": 0,
+                                            "reason": "The last earnings request failed; waiting before another"}
+                continue
+            try:
+                raw, cached, remaining = await self.fetch_cached(
+                    client, symbol, dataset, now=now, cache_age=cache_age,
+                    max_requests_per_24h=max_requests_per_24h)
+            except RuntimeError as exc:
+                status = ("budget_exhausted" if "budget is exhausted" in str(exc)
+                          else "provider_error")
+                results[symbol][dataset] = {"status": status, "quarterly_facts": 0,
+                                            "reason": str(exc)}
+                continue
+            except (ConnectionError, TimeoutError, httpx.HTTPError, ValueError) as exc:
+                results[symbol][dataset] = {"status": "provider_error", "quarterly_facts": 0,
+                                            "reason": str(exc)}
+                continue
+            payload = raw["payload"]
+            rows = payload.get("quarterlyEarnings" if kind == "actual" else "estimates")
+            if not isinstance(rows, list):
+                results[symbol][dataset] = {"status": "missing_quarterly_rows",
+                                            "quarterly_facts": 0, "sha256": raw["sha256"],
+                                            "observed_at": raw["observed_at"]}
+                continue
+            periods = set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                if kind == "consensus" and row.get("horizon") != "fiscal quarter":
+                    continue
+                period = row.get("fiscalDateEnding" if kind == "actual" else "date")
+                if isinstance(period, str) and period:
+                    periods.add(period)
+            count = 0
+            for period in sorted(periods):
                 try:
-                    raw, cached, remaining = await self.fetch_cached(
-                        client, symbol, dataset, now=now, cache_age=cache_age,
-                        max_requests_per_24h=max_requests_per_24h)
-                except RuntimeError as exc:
-                    status = ("budget_exhausted" if "budget is exhausted" in str(exc)
-                              else "provider_error")
-                    results[symbol][dataset] = {"status": status, "quarterly_facts": 0,
-                                                "reason": str(exc)}
+                    self.normalize_fact(raw["sha256"], kind=kind, fiscal_period=period,
+                                        basis="alpha_vantage_eps_unspecified", currency="USD")
+                except ValueError:
                     continue
-                except (ConnectionError, TimeoutError, httpx.HTTPError, ValueError) as exc:
-                    results[symbol][dataset] = {"status": "provider_error", "quarterly_facts": 0,
-                                                "reason": str(exc)}
-                    continue
-                payload = raw["payload"]
-                rows = payload.get("quarterlyEarnings" if kind == "actual" else "estimates")
-                if not isinstance(rows, list):
-                    results[symbol][dataset] = {"status": "missing_quarterly_rows",
-                                                "quarterly_facts": 0, "sha256": raw["sha256"],
-                                                "observed_at": raw["observed_at"]}
-                    continue
-                periods = set()
-                for row in rows:
-                    if not isinstance(row, dict):
-                        continue
-                    if kind == "consensus" and row.get("horizon") != "fiscal quarter":
-                        continue
-                    period = row.get("fiscalDateEnding" if kind == "actual" else "date")
-                    if isinstance(period, str) and period:
-                        periods.add(period)
-                count = 0
-                for period in sorted(periods):
-                    try:
-                        self.normalize_fact(raw["sha256"], kind=kind, fiscal_period=period,
-                                            basis="alpha_vantage_eps_unspecified", currency="USD")
-                    except ValueError:
-                        continue
-                    count += 1
-                results[symbol][dataset] = {
-                    "status": "cached" if cached else "observed", "quarterly_facts": count,
-                    "sha256": raw["sha256"], "observed_at": raw["observed_at"],
-                    "remaining_requests_24h": remaining,
-                }
+                count += 1
+            results[symbol][dataset] = {
+                "status": "cached" if cached else "observed", "quarterly_facts": count,
+                "sha256": raw["sha256"], "observed_at": raw["observed_at"],
+                "remaining_requests_24h": remaining,
+            }
         return results
 
     def record(self, observation: dict) -> None:

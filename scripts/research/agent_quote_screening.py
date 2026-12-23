@@ -139,10 +139,11 @@ class AgentQuoteScreening:
                 reason = str(exc)
         if reason:
             # Invalid observations break the contiguous evidence window. Repeats don't add samples.
-            if reason != "Waiting for a newer broker quote":
+            status = "Waiting" if reason == "Waiting for a newer broker quote" else "Blocked"
+            if status == "Blocked":
                 history.clear()
             return AgentDecision(
-                instrument, quote, "hold", reason, "Blocked", len(history), analyst=self.snapshot.analyst
+                instrument, quote, "hold", reason, status, len(history), analyst=self.snapshot.analyst
             )
         if len(history) < 4 or (history[-1][0] - history[0][0]).total_seconds() < 60:
             return AgentDecision(

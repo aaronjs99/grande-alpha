@@ -39,8 +39,8 @@ stock/ETF execution route.
 Open **Research → Compare strategies**. Use **Download history** for Alpaca's free delayed
 SIP history, or **Open file** for an existing JSON cache, then **Compare**. Alpaca downloads
 native 1m or 5m QQQ/TQQQ/SQQQ bars for up to 60 calendar days of completed regular sessions.
-It requests raw prices explicitly, follows every pagination token, bounds response sizes and
-retained data, and streams cache writes to an atomic replacement. A failed or cancelled write
+It requests split-adjusted prices (not dividend-adjusted), follows every pagination token,
+bounds response sizes and retained data, and streams cache writes to an atomic replacement. A failed or cancelled write
 does not publish partial history. Sparse/misaligned symbols are rejected; gaps and zero-volume
 rows remain visible to the existing quality checks rather than being interpolated.
 
@@ -107,8 +107,10 @@ Generic replay executes scheduled opening actions before evaluating the current 
 A cash exit completes before new direction changes; daily pauses do not keep moving its deadline.
 A losing rotation updates loss admission before a replacement buy. Partial sells count as one
 trade only upon full closure. Calendar-close attempts obey configured execution constraints;
-the end of a truncated recording is not the session close. Residual holdings stay valued and
-fail the screen. OHLCV cannot establish executable historical quotes, actual latency, tax or fills.
+the end of a truncated recording is not the session close.
+In daily replay an order fills at the next session's open; with the default `gfd` order and
+end-of-session flattening, the position then exits at that same day's close.
+Residual holdings stay valued and fail the screen. OHLCV cannot establish executable historical quotes, actual latency, tax or fills.
 
 The rationale draws on [time-series momentum](https://www.aqr.com/Insights/Research/Journal-Article/Time-Series-Momentum)
 and [volatility-managed portfolios](https://www.nber.org/papers/w22208). Their instruments,
@@ -182,7 +184,9 @@ The demo uses the existing legacy rules. A fresh broker-quote paper worker defau
 `adaptive-trend-v1`, retaining saved worker settings: it requires distinct-quote warm-up, a rising fast trend,
 a breakout, and estimated movement above spread, slippage and observed-noise costs. Paper exits
 include modeled loss, trailing, target, trend-reversal and time rules. These are not broker-held
-stops. Fills require a later valid quote and apply 5 basis points of adverse slippage. The model
+stops. Fills require a later valid quote. A repeated quote leaves a pending virtual order waiting;
+a stale, wide or invalid quote cancels a pending buy, while a pending exit waits up to 10 minutes
+for a usable quote. Fills apply 5 basis points of adverse slippage. The model
 omits commissions, market impact, partial fills and settlement constraints, so it can overstate
 execution quality. P&L is not evidence of a profitable live strategy.
 

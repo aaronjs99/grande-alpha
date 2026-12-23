@@ -67,7 +67,7 @@ def source_options(
         help="Research dataset source; demo is deterministic and never promotion-eligible",
     )
     parser.add_argument("--days", type=int, help="Calendar lookback")
-    parser.add_argument("--csv", type=Path, help="Aligned QQQ/TQQQ/SQQQ CSV")
+    parser.add_argument("--csv", type=Path, help="Aligned QQQ/TQQQ/SQQQ CSV; timestamps need a UTC offset (or Z) or epoch seconds")
     if allow_runtime_trace:
         parser.add_argument("--database", type=Path, help="SQLite quote ledger for --source runtime-trace")
         parser.add_argument("--bar-seconds", type=int, choices=range(1, 301), default=5)
