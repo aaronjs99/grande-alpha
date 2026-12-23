@@ -981,7 +981,13 @@ async def check_trades(directory: Path) -> None:
                 f"A reformatted overlap changed the results: {new!r}")
     # Each file has a row the other lacks, so a repeated fill and a separate one look the same.
     second.write_text(text.replace("1,000.00", "1,000.02"), encoding="utf-8")
-    unclear = {"ACME": (first, second)}
+    # A later export repeats every earlier row in the dates they share, so a missing one is a conflict too.
+    buys = [row(f"5/{day}/2024", "GONE", "Buy", "1", "$10.00", "($10.00)") for day in (1, 2, 3)]
+    sale = row("5/6/2024", "GONE", "Sell", "1", "$12.00", "$12.00")
+    earlier, later = export("earlier.csv", *buys[:2]), export("later.csv", buys[0], sale)
+    unclear = {"ACME": (first, second), "GONE": (later, earlier)}
+    require(json.loads(trades(earlier, export("whole.csv", *buys, sale), "--json"))["complete"],
+            "An older export of the same dates made a full history unknown")
     buy = ("Buy", "100", "$10.00", "($1,000.00)"), ("Sell", "5", "$10.00", "$50.00")
     for symbol, *event in (("CASH", "MRGS", "10S", "", "$1,500.00"), ("BLANK", "SPL", ""), ("ZERO", "ACATI", "0"),
                            ("ADDED", "SPR", "5"), ("REMOVED", "SPR", "100S")):
@@ -991,6 +997,9 @@ async def check_trades(directory: Path) -> None:
         report = json.loads(trades(*paths, "--json"))
         require(not report["groups"] and not report["complete"] and symbol in report["excluded"]["symbols"]
                 and symbol in str(report["problems"]), f"An undecidable history was reported as known: {symbol}")
+    odd = export("odd.csv", row("3/1/2024", "ODD", "", "5", "", "$9.00"))
+    require("code (blank) with a share quantity is not recognised" in trades(odd, "--json"),
+            "An unknown code was described as a share movement")
     lots = directory / "none.csv"
     require("REMOVED" in trades(*paths, "--lots-csv", lots, code=2) and not lots.exists()
             and "+$100.00" in trades(first, "--lots-csv", target, code=2) and target.read_bytes() == saved,

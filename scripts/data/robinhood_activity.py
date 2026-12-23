@@ -132,6 +132,8 @@ def _trade(day: date, symbol: str, code: str, quantity: str, price: str, amount:
 
 
 def _share_event(day: date, symbol: str, code: str, quantity: str, amount: str) -> Activity:
+    if code not in SHARE_CODES | SPLIT_CODES:
+        raise ValueError(f"code {code or '(blank)'} with a share quantity is not recognised")
     if not quantity:
         raise ValueError(f"{code} row has no share quantity")
     if amount and _money(amount):
@@ -144,9 +146,7 @@ def _share_event(day: date, symbol: str, code: str, quantity: str, amount: str) 
         return Activity(day, symbol, "reverse_split", -shares if leaving else shares)
     if code == "SPL" and not leaving:
         return Activity(day, symbol, "split", shares)
-    if code in SHARE_CODES or code == "SPL":
-        return Activity(day, symbol, "shares_out" if leaving else "shares_in", shares)
-    raise ValueError(f"code {code or '(blank)'} with a share quantity is not recognised")
+    return Activity(day, symbol, "shares_out" if leaving else "shares_in", shares)
 
 
 def _activity(fields: tuple[str, ...]) -> Activity | None:
@@ -183,17 +183,17 @@ def _disagreements(exports: list[tuple[str, set]]):
     """Yield (problem, symbols) for every two files that contradict each other.
 
     An export lists everything in its dates, so of two exports the later one repeats every row the
-    earlier one has in the dates they share. If each has a row the other lacks, a repeated row
-    cannot be told from a separate one on those days.
+    earlier one has in the dates they share. If it lacks one, a repeated row cannot be told from a
+    separate one on those days. When both end on the same day either may be the later one, so they
+    conflict only if each has a row the other lacks.
     """
-    for (first, left), (second, right) in combinations(exports, 2):
-        if not left or not right:
-            continue
-        days = [{key[0] for key, _copy in rows} for rows in (left, right)]
-        start, end = max(map(min, days)), min(map(max, days))
+    dated = [(name, rows, {key[0] for key, _copy in rows}) for name, rows in exports if rows]
+    for pair in combinations(dated, 2):
+        (first, left, left_days), (second, right, right_days) = sorted(pair, key=lambda export: max(export[2]))
+        start, end = max(min(left_days), min(right_days)), max(left_days)
         only_left, only_right = ({row for row in rows if start <= row[0][0] <= end}
                                  for rows in (left - right, right - left))
-        if only_left and only_right:
+        if only_left and (only_right or max(right_days) > end):
             unclear = {key[0] for key, _copy in only_left | only_right}
             symbols = {key[1] for key, _copy in left | right if key[0] in unclear}
             when = f"{len(unclear)} dates from {min(unclear)} to {max(unclear)}" if len(unclear) > 1 else min(unclear)
