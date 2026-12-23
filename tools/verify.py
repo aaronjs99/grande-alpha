@@ -296,7 +296,7 @@ async def check_transport(directory: Path) -> None:
     from grande_alpha.execution.read_retry import read_with_backoff
     from grande_alpha.execution.standing import REQUIRED_TOOL_ARGUMENTS
 
-    logging.getLogger("mcp").setLevel(logging.CRITICAL)  # As in the worker.
+    logging.getLogger("mcp").setLevel(logging.CRITICAL)  # Its sign-in tracebacks are expected here.
     vault: dict[tuple[str, str], str] = {}
 
     def save(service, username, value):
@@ -371,8 +371,8 @@ async def check_transport(directory: Path) -> None:
         def log_message(self, *_args):
             return
 
-    browser = []
-    callback = SimpleNamespace(start=lambda: None, stop=lambda: None, wait=lambda _timeout: (
+    browser, port_held = [], []
+    callback = SimpleNamespace(start=lambda: port_held.append(True), stop=port_held.clear, wait=lambda _timeout: (
         "CODE", parse_qs(urlparse(browser[-1]).query)["state"][0]))
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.handle_error = lambda *_args: None  # The timed-out request below drops its connection.
@@ -385,6 +385,7 @@ async def check_transport(directory: Path) -> None:
         brokers.append(RobinhoodMCPBroker(f"http://127.0.0.1:{server.server_port}/mcp",
                                           allow_interactive_auth=interactive))
         await brokers[-1].connect()
+        require(not port_held, "A connected broker kept the sign-in port from other programs")
         return brokers[-1]
 
     try:
@@ -461,10 +462,13 @@ async def check_transport(directory: Path) -> None:
                         await asyncio.sleep(.1)
                         if case == "cancel":
                             placement.cancel()
+                            await asyncio.sleep(0)
+                            placement.cancel()  # Stop and the engine's own check can both cancel.
                         try:
                             await placement
                         except (BrokerError, asyncio.CancelledError) as error:
                             message = str(error)
+                            require(not broker.connected, f"{tool} after {case} returned with its connection open")
                         else:
                             raise AssertionError(f"{tool} after {case} was sent")
                         require(case == "cancel" or "outcome is unknown" in message, f"{tool} after {case}: {message}")
@@ -516,6 +520,9 @@ async def check_control(directory: Path) -> None:
     """Failures explain themselves without private text; only resume recovers live intent."""
     import logging
     import signal
+
+    import mcp.client.auth.oauth2
+    import mcp.shared.session
 
     from grande_alpha.broker.base import BrokerError, LocalBrokerError
     from grande_alpha.broker.robinhood_contract import _required_number
@@ -693,7 +700,10 @@ async def check_control(directory: Path) -> None:
     root = logging.getLogger()
     with patch.object(root, "handlers", []), patch.object(root, "level", root.level):
         async def leak(*_args, **_kwargs):
-            logging.getLogger("mcp.client.auth.oauth2").error("PRIVATE_TOKEN")
+            # The library also logs on the root logger, where only the source file tells the two apart.
+            for name, source in (("mcp.client.auth.oauth2", mcp.client.auth.oauth2), ("root", mcp.shared.session)):
+                logger = logging.getLogger(name)
+                logger.handle(logger.makeRecord(name, logging.ERROR, source.__file__, 1, "PRIVATE_TOKEN", (), None))
             logging.error("GRANDE failure")
             return 0
 

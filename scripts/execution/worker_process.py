@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -123,8 +124,10 @@ def main(argv: list[str] | None = None) -> int:
         filename=args.data_dir / "worker.log", level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    # The MCP library logs provider replies and token errors in full; GRANDE logs its own failures.
-    logging.getLogger("mcp").setLevel(logging.CRITICAL)
+    # The MCP library logs provider replies and token errors in full, partly on the root logger;
+    # GRANDE logs its own failures.
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(lambda record: re.search(r"(^|[\\/])mcp[\\/](client|shared)[\\/]", record.pathname) is None)
     try:
         return asyncio.run(serve(args.data_dir, recover_existing=not args.no_recovery))
     except Exception:

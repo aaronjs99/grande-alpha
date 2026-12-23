@@ -199,8 +199,9 @@ broker's own order history shows the order never arrived, stop trading, connect 
 command checks broker orders and holdings again and refuses if any could be that order. It never
 cancels or resends anything, and the attempt still counts toward daily limits.
 
-A browser sign-in opens only when you connect. If the sign-in can no longer be renewed during a
-session, the session ends and asks you to connect again.
+A browser sign-in opens only while GRANDE is connecting, including when a review or Start has to
+connect first. If the sign-in can no longer be renewed during a session, the session ends and asks
+you to connect again.
 
 If market data goes missing, the session keeps existing holdings and opens nothing new. After 45
 minutes of regular-session time without usable data for a holding, it sells that holding as soon

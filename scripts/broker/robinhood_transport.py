@@ -228,6 +228,8 @@ class RobinhoodTransport:
                     raise BrokerError(f"Robinhood MCP is missing required tools: {', '.join(missing)}")
 
                 async with auth.context.lock:  # Finish any sign-in that has already started.
+                    if self.allow_interactive_auth:
+                        callback.stop()  # No later sign-in is accepted; free its port.
                     self._connected = True
                     self._accepting_calls = True
                     ready.set_result(None)
@@ -376,7 +378,15 @@ class RobinhoodTransport:
                 # Close it before returning, so the order cannot be sent afterwards. It may also
                 # have been sent already: the outcome stays unknown.
                 worker.cancel()
-                await asyncio.wait({worker}, timeout=DISCONNECT_CANCEL_SECONDS)
+                closing = asyncio.ensure_future(asyncio.wait({worker}, timeout=DISCONNECT_CANCEL_SECONDS))
+                repeated = None
+                while not closing.done():
+                    try:
+                        await asyncio.shield(closing)
+                    except asyncio.CancelledError as exc:
+                        repeated = exc  # Report it, but only once the connection has closed.
+                if repeated is not None:
+                    raise repeated from None
             raise
         if getattr(result, "isError", False):
             message = "Robinhood tool error"
