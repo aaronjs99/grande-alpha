@@ -19,9 +19,10 @@ SESSIONS_PER_YEAR = 252
 WARM_UP = 50
 COST_BPS = 5.0
 STRESS_MULTIPLE = 3
-SEED = 7
-SHIFTS = 1000
-MINIMUM_SHIFT = 60
+# Longer than any rule's look-back. Moving weights up to this many sessions earlier would line a signal
+# up with the returns that created it, so the timing test leaves those shifts out.
+LOOK_AHEAD_SHIFTS = 60
+SHIFT_BATCH = 250
 BLOCKS = 4
 TARGET_VOLATILITY = .30
 EXTENDED_20, EXTENDED_50 = .05, .10
@@ -40,7 +41,8 @@ RULES = {
 TIMING_RULES = ("qqq_trend", "tqqq_trend", "tqqq_trend_capped", "tqqq_trend_vol")
 
 LIMITATIONS = [
-    "Prices exclude dividends. Yahoo is expected to adjust them for splits; split-sized jumps are rejected.",
+    "Yahoo prices exclude dividends and are expected to be split-adjusted; a user CSV is used as supplied. "
+    "Split-sized jumps are rejected.",
     "Trades are assumed to fill exactly at the next regular open; cash earns nothing; taxes are ignored.",
     "The accuracy and usage rights of the price data are unverified.",
     "The rules come from common practice on this same history, so these dates are not an unseen test.",
@@ -138,7 +140,16 @@ def _performance(weights: np.ndarray, returns: np.ndarray, cost_bps: float) -> d
     }
 
 
-def _timing_test(weights: np.ndarray, returns: np.ndarray, cost_bps: float, shifted: np.ndarray) -> dict[str, Any]:
+def _moved_growth(weights: np.ndarray, returns: np.ndarray, cost_bps: float) -> np.ndarray:
+    """Growth with the weights moved later by 0, 1, 2 ... sessions, wrapping round; each shift is used once."""
+    count = len(weights)
+    offsets, sessions = np.arange(count - LOOK_AHEAD_SHIFTS), np.arange(count)
+    return np.concatenate([
+        _net_log(weights[(sessions - offsets[first:first + SHIFT_BATCH, None]) % count], returns[None], cost_bps).sum(axis=1)
+        for first in range(0, len(offsets), SHIFT_BATCH)])
+
+
+def _timing_test(weights: np.ndarray, returns: np.ndarray, cost_bps: float) -> dict[str, Any]:
     """Ask whether the rule's dates beat a constant holding, and the same dates moved in time."""
     control = np.full(len(weights), weights.mean())
 
@@ -146,9 +157,9 @@ def _timing_test(weights: np.ndarray, returns: np.ndarray, cost_bps: float, shif
         return _net_log(weights, returns, cost_bps * multiple) - _net_log(control, returns, cost_bps * multiple)
 
     growth = float(_net_log(weights, returns, cost_bps).sum())
-    moved = _net_log(weights[shifted], returns[None], cost_bps).sum(axis=1)
-    # The tolerance keeps summation order from making an always-invested rule look special.
-    p_value = (1 + int((moved >= growth - 1e-9).sum())) / (len(shifted) + 1)
+    # The unmoved dates are included, so p is never below 1/shifts. The tolerance keeps summation
+    # order from making an always-invested rule look special.
+    p_value = float((_moved_growth(weights, returns, cost_bps) >= growth - 1e-9).mean())
     base, stressed = excess(1), excess(STRESS_MULTIPLE)
     result = {
         "annual_log_excess_pct": 100 * float(base.mean()) * SESSIONS_PER_YEAR,
@@ -193,17 +204,15 @@ def barrier_outcomes(history: DailyHistory, *, horizon: int = BARRIER_HORIZON, u
             "excluded_latest_decisions": horizon, "rows": rows}
 
 
-def compare_daily(history: DailyHistory, *, cost_bps: float = COST_BPS, seed: int = SEED) -> dict[str, Any]:
+def compare_daily(history: DailyHistory, *, cost_bps: float = COST_BPS) -> dict[str, Any]:
     """Run the frozen rules: decide at a close, trade at the next open, hold to the following open."""
     if not math.isfinite(cost_bps) or not 0 <= cost_bps <= 1000:
         raise ValueError("Cost must be between 0 and 1000 basis points")
     decisions = np.arange(WARM_UP - 1, len(history.days) - 2)
     count = len(decisions)
-    if count <= 2 * MINIMUM_SHIFT:
+    if count <= 2 * LOOK_AHEAD_SHIFTS:
         raise ValueError("Not enough completed sessions to compare daily rules")
     features = _features(history)
-    offsets = np.random.default_rng(seed).integers(MINIMUM_SHIFT, count - MINIMUM_SHIFT, SHIFTS)
-    shifted = (np.arange(count)[None] - offsets[:, None]) % count
     rules, tests = [], []
     for name, (symbol, description) in RULES.items():
         opened = np.array(history.prices[symbol]["open"])
@@ -211,14 +220,15 @@ def compare_daily(history: DailyHistory, *, cost_bps: float = COST_BPS, seed: in
         weights = _target(features, name)[decisions]
         rules.append({"rule": name, "description": description, **_performance(weights, returns, cost_bps)})
         if name in TIMING_RULES:
-            tests.append({"rule": name, **_timing_test(weights, returns, cost_bps, shifted)})
+            tests.append({"rule": name, **_timing_test(weights, returns, cost_bps)})
     return {
         "schema_version": SCHEMA_VERSION, "operation": "research_daily_compare", "dataset": history.summary(),
         "assumptions": {
             "first_trade_session": history.days[decisions[0] + 1].isoformat(),
             "final_valuation_session": history.days[-1].isoformat(), "valuation": "regular open",
-            "cost_bps_per_trade": cost_bps, "stress_cost_multiple": STRESS_MULTIPLE, "timing_shifts": SHIFTS,
-            "minimum_shift_sessions": MINIMUM_SHIFT, "rules_tested": len(TIMING_RULES), "seed": seed,
+            "cost_bps_per_trade": cost_bps, "stress_cost_multiple": STRESS_MULTIPLE,
+            "timing_shifts": count - LOOK_AHEAD_SHIFTS, "excluded_look_ahead_shifts": LOOK_AHEAD_SHIFTS,
+            "rules_tested": len(TIMING_RULES),
         },
         "rules": rules, "timing_tests": tests, "outcomes": barrier_outcomes(history), "limitations": LIMITATIONS,
         "blockers": ["No unseen forward evidence", "Data source is unverified", "Not connected to any order route"],

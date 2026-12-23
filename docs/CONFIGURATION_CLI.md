@@ -67,6 +67,7 @@ Daily research and the decision log (see [research](RESEARCH.md#daily-trend-rese
 .\grande.ps1 cli research daily download --allow-market-data --acknowledge-community-data
 .\grande.ps1 cli research daily state --dataset C:\path\printed\by\download.json
 .\grande.ps1 cli research daily compare --dataset C:\path\printed\by\download.json --output C:\private\daily-report.json
+.\grande.ps1 cli research daily compare --dataset C:\private\daily-prices.csv
 .\grande.ps1 cli research decisions record --symbol TQQQ --stance long --note "Reason"
 .\grande.ps1 cli research decisions record-plan --input C:\private\plan.json
 .\grande.ps1 cli research decisions score --csv C:\private\prices.csv
@@ -75,7 +76,10 @@ Daily research and the decision log (see [research](RESEARCH.md#daily-trend-rese
 ```
 
 Only `daily download` uses the network, and both of its flags are required each time. `--output`
-never overwrites a file. Decisions are kept in `decision-outcomes.db` in the local data folder;
+never overwrites a file. `daily state` and `daily compare` read a saved download or your own `.csv`
+with `date,symbol,open,high,low,close` columns and a QQQ, TQQQ and SQQQ row for every session, for
+example `2025-01-02,QQQ,100.00,101.00,99.00,100.50`; [research](RESEARCH.md#daily-trend-research)
+lists its rules. Decisions are kept in `decision-outcomes.db` in the local data folder;
 `report` and `list` open it read-only.
 
 Research targets and replay fills are not broker orders. Saved activity and

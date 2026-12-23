@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS decision_scores(
     for table in ("decisions", "decision_scores") for action in ("UPDATE", "DELETE")
 )
 LIMITATIONS = [
+    "Avoid rows are compared with buying the stock, so the assumed cost counts in their favor; a flat price scores as right",
     "Entry is the first regular open after the decision and exit is a later regular close; neither is a real fill",
     "Returns exclude dividends unless the supplied prices include them",
     "Overlapping windows and related symbols are not independent evidence",
