@@ -99,7 +99,8 @@ count as flat.
 
 A cycle sends at most one order, and due exits come first. An exit that is blocked by its own
 quote, eligibility or sellable shares gives way to the next due exit, never to a buy, and
-`RISK_BLOCKED` names each blocked symbol. Quote age and spread are checked for the symbol being
+`RISK_BLOCKED` names each blocked symbol. The exit sent most recently goes last, so one that the
+broker keeps rejecting cannot take every turn. Quote age and spread are checked for the symbol being
 sold; a buy needs them for every holding, because its exposure limit depends on them.
 
 The broker adapter leaves out a symbol whose own quote row is unusable, for example untraded,

@@ -1657,7 +1657,7 @@ class _EngineBroker:
         self.prices = {"TQQQ": (79.99, 80.01), "SQQQ": (19.995, 20.005), "QQQ": (600.0, 600.02), "AAPL": (99.99, 100.01)}
         self.lags, self.latency, self.fills, self.leave = {}, 0.0, True, 0.0
         self.failures, self.place_error, self.reported = {}, None, None
-        self.unquoted, self.halted, self.locked, self.behind = set(), set(), set(), timedelta(0)
+        self.unquoted, self.halted, self.locked, self.refused, self.behind = set(), set(), set(), set(), timedelta(0)
 
     def _fail(self, name: str) -> None:
         if self.failures.get(name):
@@ -1700,9 +1700,10 @@ class _EngineBroker:
         if self.place_error is not None:
             raise self.place_error
         raw = {"ref_id": intent.ref_id, "type": "market", "time_in_force": "gfd", "market_hours": "regular_hours"}
-        self.orders.append(BrokerOrder(f"order-{len(self.orders)}", intent.symbol, intent.side, "queued", intent.quantity,
+        self.orders.append(BrokerOrder(f"order-{len(self.orders)}", intent.symbol, intent.side,
+                                       "rejected" if intent.symbol in self.refused else "queued", intent.quantity,
                                        intent.dollar_amount, None, self.clock[0] - self.behind, raw, (), 0.0, None))
-        if self.fills:
+        if self.fills and intent.symbol not in self.refused:
             self.fill()
         return self.orders[-1]
 
@@ -2032,6 +2033,7 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
         ("halted", lambda broker: broker.halted.add("AAPL"), True, "RISK_BLOCKED"),
         ("locked", lambda broker: broker.locked.add("AAPL"), True, "RISK_BLOCKED"),
         ("unquoted", lambda broker: broker.unquoted.add("AAPL"), False, "WAITING_ON_DATA"),
+        ("refused", lambda broker: broker.refused.add("AAPL"), True, None),
     ):
         desk = _EngineFixture(directory / name, clock, symbols=("TQQQ", "SQQQ", "AAPL"), events=(event,))
         broker = desk.broker
@@ -2048,8 +2050,12 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
             disrupt(broker)
             if ended:
                 desk.earnings.events_for_symbols = lambda _symbols: []
+            if name == "refused":
+                await desk.cycle("RESPONSE_RECORDED", "The exit that the broker refuses was not sent")
             await desk.cycle("RESPONSE_RECORDED", f"A {name} stock blocked another exit")
             require((broker.orders[-1].symbol, broker.orders[-1].side) == ("TQQQ", "sell"), "The wrong holding was sold")
+            if status is None:
+                continue
             result = await desk.cycle(status, f"A {name} stock was not reported")
             require(all(reason.startswith("AAPL") for reason in result["reasons"]) and len(broker.orders) == 3,
                     f"The blocked stock was not named: {result}")

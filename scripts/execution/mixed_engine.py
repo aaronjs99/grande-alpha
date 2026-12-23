@@ -15,7 +15,7 @@ import math
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
 from grande_alpha.broker.base import order_is_terminal
@@ -157,6 +157,7 @@ class MixedExecutionEngine:
         self._digest = self.digest()
         self._data_checked_at: dict[str, datetime] = {}
         self._reported_open: set[str] = set()
+        self._exit_sent_at: dict[str, datetime] = {}
 
     def digest(self):
         return mixed_candidate_digest(self.scope, self.policy, self.thresholds)
@@ -542,6 +543,9 @@ class MixedExecutionEngine:
                     reviews = [r for r in allocation["rebalance_reviews"] if r["review_rebalance"] and abs(r["delta_usd"]) > RESIDUE_USD]
                     reviews.sort(key=lambda r: r["symbol"])
                     sells = [r for r in reviews if r["delta_usd"] < 0]
+                    # The latest sent goes last, so an exit the broker keeps refusing cannot use every turn.
+                    never = datetime.min.replace(tzinfo=UTC)
+                    sells.sort(key=lambda r: self._exit_sent_at.get(r["symbol"], never))
                     blocked = [f"{symbol}: no usable quote" for symbol in _without_quote(positions, quotes)]
                     if blocked and not sells:
                         return {"status": "WAITING_ON_DATA", "submitted": False, "reasons": blocked}
@@ -570,6 +574,8 @@ class MixedExecutionEngine:
                     self._check()
                     self.ledger.mark_submitting(ref, submitted_at=now, notional=notional)
                     attempted = True
+                    if intent.side == "sell":
+                        self._exit_sent_at[intent.symbol] = now
                     self._check()
                     order = await self.broker.place_order(account.account_number, intent)
                     self._observe(ref, order)
