@@ -61,6 +61,23 @@ is running and does not revoke access at Robinhood; remove that in your Robinhoo
 .\grande.ps1 cli records upgrade-execution-store --audit C:\private\GRANDEAlpha\grande_alpha.db --legacy-equity C:\private\GRANDEAlpha\equity_v1.db --backup-dir C:\private\GRANDEAlpha\upgrade-backups
 ```
 
+Daily research and the decision log (see [research](RESEARCH.md#daily-trend-research)):
+
+```powershell
+.\grande.ps1 cli research daily download --allow-market-data --acknowledge-community-data
+.\grande.ps1 cli research daily state --dataset C:\path\printed\by\download.json
+.\grande.ps1 cli research daily compare --dataset C:\path\printed\by\download.json --output C:\private\daily-report.json
+.\grande.ps1 cli research decisions record --symbol TQQQ --stance long --note "Reason"
+.\grande.ps1 cli research decisions record-plan --input C:\private\plan.json
+.\grande.ps1 cli research decisions score --csv C:\private\prices.csv
+.\grande.ps1 cli research decisions report
+.\grande.ps1 cli research decisions list
+```
+
+Only `daily download` uses the network, and both of its flags are required each time. `--output`
+never overwrites a file. Decisions are kept in `decision-outcomes.db` in the local data folder;
+`report` and `list` open it read-only.
+
 Research targets and replay fills are not broker orders. Saved activity and
 notifications remain local. `records notifications --unread` reads the on-device inbox;
 `--ack <id>` acknowledges one entry. GRANDE Alpha sends no notification email. See

@@ -33,6 +33,8 @@ from grande_alpha.research.sandbox_models import SandboxConfig
 
 
 def add_research_commands(root_commands) -> None:
+    from grande_alpha.interfaces.cli.daily_commands import add_daily_commands
+    from grande_alpha.interfaces.cli.decision_commands import add_decision_commands
     from grande_alpha.interfaces.cli.worker_cli import add_research_mcp_command
     from grande_alpha.research.portfolio_replay import command_replay as command_portfolio_replay
     from grande_alpha.research.qualification import command_qualification_check
@@ -47,6 +49,8 @@ def add_research_commands(root_commands) -> None:
     research = root_commands.add_parser("research", help="Replay and evidence tools; no broker orders")
     commands = research.add_subparsers(dest="research_command", required=True)
     add_research_mcp_command(commands)
+    add_daily_commands(commands)
+    add_decision_commands(commands)
 
     from grande_alpha.research.strategy_selection import command_compare
     strategies = commands.add_parser("strategies", help="Fixed, cost-stressed shortlist; never enables trading")

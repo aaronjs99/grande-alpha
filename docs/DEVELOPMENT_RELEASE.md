@@ -19,25 +19,35 @@ run `python tools/verify.py`. `grande.ps1 doctor` checks readiness; add `-Full` 
 verification too, or `-Broker` for an explicit read-only broker sign-in and data check.
 The checklist covers:
 
-1. Offscreen desktop startup, narrow setup and empty journal without starting a worker.
-2. Strict JSON inputs in the accepted encodings, incomplete candidate rejection and source-preserving edits.
-3. Read-only records that neither initialize missing databases nor change saved files.
-4. Durable Stop, stale-start rejection and stopped state across restart.
-5. Broker catalog/record compatibility, private-error handling, visible storage-failure guidance,
-   rejected/concurrent Start fencing and quote-only paper that leaves live authority unchanged,
-   using local fixtures.
-   A fixture sign-in server on the local machine covers token refresh, slow reads, uncertain
-   placements and cancelled sign-in. Local control covers safe error text, approval after
-   revocation, typed resume, `broker forget` and leftover sockets on non-Windows hosts.
-6. Quiet paper-only exit while uncertain broker context still warns.
-7. Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
-   cancelled-save protection, using fake HTTP responses and a fixed clock.
-8. The live allocation engine against a synthetic broker: capped build-up and exit, open-order
-   and read-failure waits, uncertain placement, missing data and order resolution.
-9. A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
-   complete journal pagination, exact CSV export, interrupted-save protection, failure status,
-   cleared error banners, cancelled comparisons, unavailable-cache recovery, local
-   history-download controls and Stop.
+- Offscreen desktop startup, narrow setup and empty journal without starting a worker.
+- Strict JSON inputs in the accepted encodings, incomplete candidate rejection and source-preserving edits.
+- Read-only records that neither initialize missing databases nor change saved files, and that
+  treat a database holding only worker control as empty. A missing `config show --path` is refused.
+- Durable Stop, stale-start rejection and stopped state across restart.
+- Broker catalog/record compatibility, private-error handling, visible storage-failure guidance,
+  rejected/concurrent Start fencing and quote-only paper that leaves live authority unchanged,
+  using local fixtures.
+- Broker transport against a sign-in server on the local machine: token refresh, slow reads,
+  uncertain placements and cancelled sign-in.
+- Local worker control: safe error text, approval after revocation, typed resume, `broker forget`
+  and leftover sockets on non-Windows hosts.
+- The live allocation engine against a synthetic broker: capped build-up and exit, open-order
+  and read-failure waits, uncertain placement, missing data and order resolution.
+- Quiet paper-only exit while uncertain broker context still warns until acknowledged.
+- Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
+  cancelled-save protection, using fake HTTP responses and a fixed clock. Community history needs
+  both of its options.
+- Research accuracy: paper fills and exits on slow quotes, earnings key privacy, retry limits and
+  rotation, daily replay trades and totals, Sortino, CSV time offsets and end-of-day cache refresh,
+  using fake responses and fixed clocks.
+- Daily trend research and the decision log: no use of future prices, next-session fills, costs,
+  incomplete data, append-only records and later scoring.
+- Trade history from synthetic Robinhood exports: splits, fees, overlapping files, unknown costs
+  kept out of totals, unchanged source files, no overwritten export and malformed files.
+- A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
+  complete journal pagination, exact CSV export, interrupted-save protection, failure status,
+  cleared error banners, cancelled comparisons, unavailable-cache recovery, local
+  history-download controls and Stop.
 
 All data is disposable. These checks never read the operator's profile, connect a broker,
 submit an order or load an AI model. Add a regression only when it protects an important

@@ -90,6 +90,8 @@ source code, not verified live broker behavior.
 | Desktop mixed-worker control, status, responsive layout, and Stop | Implemented | Installed Windows and provider-observed acceptance |
 | Optional equity/crypto research and local MCP | Implemented; research only | Client-specific setup; no live order authority or model-performance claim |
 | Trade history from Robinhood CSV exports | Implemented; read-only | Check against a real export, including splits and transfers |
+| Daily trend state and fixed-rule comparison (CLI) | Implemented; research only | Successful real Yahoo download; no edge demonstrated |
+| Decision log and later scoring (CLI) | Implemented; research only | User-supplied daily stock prices and enough forward decisions |
 | Mixed earnings-stock and TQQQ/SQQQ allocation | Implemented | Current point-in-time earnings coverage and strategy evaluation |
 | Mixed background autonomous runner | Implemented in source | Exact provider behavior and deployment acceptance |
 | Named saved settings and backed-up flat-file upgrade | Implemented | Existing users must run the explicit upgrade |
