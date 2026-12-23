@@ -39,7 +39,8 @@ a network request. Failed requests and interrupted saves preserve prior history.
 The free feed's most recent 15 minutes are restricted, so GRANDE requests only completed
 regular sessions and leaves a 16-minute margin. It downloads consolidated SIP bars for
 QQQ/TQQQ/SQQQ in small sequential pages, capped at 60 calendar days. It needs no additional
-SDK or Ollama model. Prices are raw/unadjusted OHLCV, not historical executable bid/ask.
+SDK or Ollama model. Prices are OHLCV adjusted for splits but not dividends, not
+historical executable bid/ask. History saved by earlier versions keeps its raw prices.
 Independent source-rights review and the existing research limits remain in effect.
 See [Alpaca's historical-data FAQ](https://docs.alpaca.markets/us/docs/market-data-faq).
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from grande_alpha.configuration.json_inputs import load_json
@@ -115,24 +115,6 @@ class ForwardFrameStore:
             "max_drawdown_usd": _drawdown(result["curve"]),
             "last_observed_at": rows[-1]["observed_at"],
         }
-
-
-def make_certificate(candidate_digest: str, historical: dict, forward: dict,
-                     failure_recovery: dict, *, issued_at: datetime, valid_for: timedelta) -> dict:
-    if issued_at.tzinfo is None or issued_at.utcoffset() is None or not timedelta(0) < valid_for <= timedelta(days=30):
-        raise ValueError("Certificate time must be aware and valid for at most 30 days")
-    from grande_alpha.execution.standing import ROBINHOOD_CONTRACT_SHA256
-
-    return {
-        "schema_version": 1,
-        "candidate_digest": candidate_digest,
-        "broker_contract_sha256": ROBINHOOD_CONTRACT_SHA256,
-        "issued_at": issued_at.isoformat(),
-        "expires_at": (issued_at + valid_for).isoformat(),
-        "historical": historical,
-        "forward": forward,
-        "failure_recovery": failure_recovery,
-    }
 
 
 def command_replay_report(args) -> int:

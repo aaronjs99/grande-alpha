@@ -13,7 +13,7 @@ from grande_alpha.execution.candidate_execution import (
 from grande_alpha.research.sandbox_models import INTERVAL_MINUTES, SandboxConfig
 from grande_alpha.strategy.core import StrategyConfig
 
-EVIDENCE_POLICY_VERSION = 16
+EVIDENCE_POLICY_VERSION = 17
 # This value is derived from the machine-readable mechanics assessment below. It must not
 # become true merely because entry sizing shares a helper: exact observations, fill economics,
 # exit lifecycle, and the provider order-confirmation contract must all align as well.

@@ -18,7 +18,7 @@ There is no pytest suite, coverage service or GitHub Actions workflow. For accep
 run `python tools/verify.py`. The checklist covers:
 
 1. Offscreen desktop startup, narrow setup and empty journal without starting a worker.
-2. Strict JSON inputs, incomplete candidate rejection and source-preserving edits.
+2. Strict JSON inputs in the accepted encodings, incomplete candidate rejection and source-preserving edits.
 3. Read-only records that neither initialize missing databases nor change saved files.
 4. Durable Stop, stale-start rejection and stopped state across restart.
 5. Broker catalog/record compatibility, private-error handling, visible storage-failure guidance,

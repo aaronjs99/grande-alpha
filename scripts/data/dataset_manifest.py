@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.research.historical_models import (
     INTERVAL_SECONDS,
     RUNTIME_REQUIRED_SYMBOLS,
@@ -102,7 +103,7 @@ def manifest_template(target_interval: str = "5s") -> dict[str, Any]:
 
 
 def load_manifest(path: Path) -> dict[str, Any]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload = load_json(path, max_bytes=1_000_000)
     if not isinstance(payload, dict):
         raise ValueError("Dataset manifest must be one JSON object")
     return payload
