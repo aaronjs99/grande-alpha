@@ -73,6 +73,25 @@ Records lists, status and evidence inspection open existing databases read-only.
 stay absent, and incompatible databases report an error instead of being initialized or migrated.
 Acknowledging a notification and saving research remain explicit writes.
 
+`records trades` reports realized results from your own Robinhood account-activity CSV exports:
+
+```powershell
+.\grande.ps1 cli records trades C:\private\2024.csv C:\private\2025.csv --by month
+.\grande.ps1 cli records trades C:\private\2025.csv --lots-csv C:\private\closed-lots.csv
+```
+
+Pass every export of **one** account, ideally from its opening; rows repeated in overlapping files
+are counted once. `--by` accepts `symbol`, `month`, `year` or `holding`, and `--json` prints the full
+report. Sales are matched first-in, first-out and use the net amount, so sale fees are included.
+A result is one symbol's sales on one day, because the export has no times. When the files do not
+prove the cost (transferred shares, sales larger than the recorded shares, unclear splits or
+unreadable rows), the sales are listed as excluded and stay out of every total. Shares bought before the
+first row are noticed only when a sale exceeds the recorded shares, so a partial history can still
+give wrong results. The command reads the files only: it contacts no broker, opens no GRANDE database and writes nothing except a new
+`--lots-csv` file, which never replaces an existing one. Options, dividends and wash sales are not
+included; this is not a tax record. Robinhood does not document the export's codes, so compare the
+open positions it lists with your account.
+
 `research sandbox run --no-save` skips the records database entirely. Missing sandbox settings
 use defaults; an existing invalid `sandbox_config.json` reports an error and keeps the file
 intact. Correct or explicitly replace that file before retrying; invalid input never silently

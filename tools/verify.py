@@ -881,6 +881,111 @@ async def check_paper(directory: Path) -> None:
             app.processEvents()
 
 
+async def check_trades(directory: Path) -> None:
+    import contextlib
+    import io
+
+    from PySide6.QtWidgets import QApplication
+
+    from grande_alpha.cli import main as cli
+    from grande_alpha.data.robinhood_activity import read_activity
+    from grande_alpha.research.trade_history import match_fifo, save_closed_lots
+    from grande_alpha.ui.session_window import SessionWindow
+
+    header = "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
+
+    def row(day, symbol, code, quantity, price="", amount=""):
+        return f'{day},{day},{day},{symbol},"{symbol}\nCUSIP: 0",{code},{quantity},"{price}","{amount}"\n'
+
+    def export(name, *oldest_first):  # real exports are newest first and end with a disclaimer row
+        path = directory / name
+        path.write_text(header + "".join(oldest_first[::-1]) + '\n"","","","","","","","","","Disclaimer"\n',
+                        encoding="utf-8-sig")
+        return path
+
+    path = export(
+        "activity.csv",
+        # A 10:1 split keeps its cost; a sale uses the net amount, not quantity times price.
+        row("6/3/2024", "NVDA", "Buy", "10", "$1,000.00", "($10,000.00)"),
+        row("6/10/2024", "NVDA", "SPL", "90"),
+        row("6/12/2024", "NVDA", "Sell", "100", "$120.00", "$12,000.00"),
+        row("7/1/2024", "FEE", "Buy", "10", "$9.00", "($90.00)"),
+        row("7/2/2024", "FEE", "Sell", "10", "$10.00", "$99.90"),
+        # Identical fills around a dearer one must stay in order: 10 + 20 is sold first.
+        row("7/1/2024", "SAME", "Buy", "1", "$10.00", "($10.00)"),
+        row("7/1/2024", "SAME", "Buy", "1", "$20.00", "($20.00)"),
+        row("7/1/2024", "SAME", "Buy", "1", "$10.00", "($10.00)"),
+        row("7/2/2024", "SAME", "Sell", "2", "$20.00", "$40.00"),
+        # Split rows are rounded to four decimals while shares keep six.
+        row("7/1/2024", "PART", "Buy", "12.345678", "$1.00", "($12.35)"),
+        row("7/2/2024", "PART", "SPR", "12.3457S"),
+        row("7/2/2024", "PART", "SPR", "1.2346"),
+        row("7/3/2024", "PART", "Sell", "1.234567", "$10.00", "$12.35"),
+        # Selling 8 of 3 recorded shares proves the earlier sale also used unrecorded shares.
+        row("8/1/2024", "OLD", "Buy", "5", "$10.00", "($50.00)"),
+        row("8/2/2024", "OLD", "Sell", "2", "$20.00", "$40.00"),
+        row("8/5/2024", "OLD", "Sell", "8", "$20.00", "$160.00"),
+        row("9/2/2024", "OLD", "Buy", "1", "$10.00", "($10.00)"),
+        row("9/3/2024", "OLD", "Sell", "1", "$12.00", "$12.00"),
+        row("8/1/2024", "MOVED", "ACATI", "5"),
+        row("8/2/2024", "MOVED", "Sell", "5", "$20.00", "$100.00"),
+        row("unknown", "DAMAGED", "Buy", "1", "$5.00", "($5.00)"),
+        row("8/1/2024", "DAMAGED", "Buy", "1", "$10.00", "($10.00)"),
+        row("8/2/2024", "DAMAGED", "Sell", "1", "$20.00", "$20.00"),
+    )
+    original, files = path.read_bytes(), sorted(directory.iterdir())
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        require(cli(["records", "trades", str(path), str(path), "--json"]) == 0, "Trade history command failed")
+    report = json.loads(output.getvalue())
+    results = {group["group"]: group["realized_pnl"] for group in report["groups"]}
+    require(results == {"NVDA": "2000.00", "SAME": "10.00", "FEE": "9.90", "OLD": "2.00", "PART": "0.00"},
+            f"Realized results are wrong: {results}")
+    require(report["totals"]["realized_pnl"] == "2021.90" and report["duplicate_rows"] == 23,
+            "Overlapping exports changed the results")
+    excluded = {symbol: entry["sale_days"] for symbol, entry in report["excluded"]["symbols"].items()}
+    require(excluded == {"OLD": 2, "MOVED": 1, "DAMAGED": 1} and not report["complete"],
+            f"Sales with an unknown cost were not excluded: {excluded}")
+    require(report["open"] == [{"symbol": "SAME", "quantity": "1", "cost": "10.00"}],
+            f"Remaining shares are wrong: {report['open']}")
+    require(report["assumed_flat"] == ["OLD"] and len(report["problems"]) == 1, "Uncertain history was not disclosed")
+    require(path.read_bytes() == original and sorted(directory.iterdir()) == files,
+            "Reading trade history changed or created files")
+
+    history = match_fifo(read_activity([path]))
+    target = directory / "lots.csv"
+    require(save_closed_lots(history, target) == 6, "Closed lots are missing from the export")
+    saved = target.read_bytes()
+    rejected(lambda: save_closed_lots(history, target))
+    require(target.read_bytes() == saved, "Closed-lot export replaced a file")
+    wrong, unclosed = directory / "wrong.csv", directory / "unclosed.csv"
+    wrong.write_text("Date,Symbol\n1,2\n", encoding="utf-8")
+    unclosed.write_text(header + '1/2/2024,"' + row("1/1/2024", "SPY", "Buy", "1", "$1.00", "($1.00)"), encoding="utf-8")
+    for damaged in (wrong, unclosed):
+        rejected(lambda path=damaged: read_activity([path]))
+
+    app = QApplication.instance() or QApplication([])
+    window = SessionWindow(directory, auto_probe=False)
+    window.status_timer.stop()
+    try:
+        window._show_trade_history()
+        dialog = window._trades_dialog
+        require(dialog._task is None and not dialog.export_button.isEnabled(), "Opening trade history loaded a file")
+        dialog.load([wrong])
+        await dialog._task
+        require("missing columns" in dialog.status.text() and dialog.choose_button.isEnabled(),
+                "A malformed export did not leave a usable dialog")
+        dialog.load([path])
+        await dialog._task
+        require(dialog.table.item(dialog.table.rowCount() - 1, 2).text() == "+$2,021.90"
+                and "MOVED" in dialog.notes.toPlainText(), "Trade history did not show results and exclusions")
+        dialog.reject()
+    finally:
+        window._closing = True
+        window.close()
+        app.processEvents()
+
+
 def check_worker(executable: Path | None) -> None:
     """Exercise only synthetic operations in an isolated child worker."""
     import keyring
@@ -1678,6 +1783,7 @@ CHECKS = (
     check_history,
     check_engine,
     check_research,
+    check_trades,
     check_paper,
 )
 
