@@ -74,7 +74,7 @@ def command_status(args: argparse.Namespace) -> int:
                 f"{passes} research checks; does not authorize trading",
             ],
             ["Local records", str(store.path) if store is not None else "Not initialized",
-             "Use session status for the active worker" if store is not None else "No local records database exists"],
+             "Use session status for the active worker" if store is not None else "No local records have been written"],
         ]
         if args.json:
             _json({row[0]: {"value": row[1], "explanation": row[2]} for row in rows})

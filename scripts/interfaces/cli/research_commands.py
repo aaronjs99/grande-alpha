@@ -197,8 +197,8 @@ async def _bundle_from_args(
 
         return await AlpacaHistoricalDataProvider().fetch(config.lookback_days, args.interval,
                                                         market_hours=config.market_hours)
-    if not app_config.data.remote_market_data_enabled:
-        raise RuntimeError("Community remote market data is disabled in Settings & Permissions")
+    if not app_config.data.remote_market_data_enabled and not args.allow_market_data:
+        raise RuntimeError("Use --allow-market-data to permit this community history download")
     if not args.acknowledge_community_data:
         raise RuntimeError(
             "Remote research requires --acknowledge-community-data; no broker or account data is sent"

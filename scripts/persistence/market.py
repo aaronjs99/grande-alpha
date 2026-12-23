@@ -159,29 +159,3 @@ class MarketRepository(Repository):
                 rows,
             )
         return batch_id
-
-    def prune_market_history(self, retention_days: int) -> dict[str, int]:
-        """Remove old derived market observations, never orders, receipts, or research records."""
-        if retention_days < 1:
-            raise ValueError("Market-history retention must be at least one day")
-        modifier = f"-{retention_days} days"
-        removed: dict[str, int] = {}
-        with self.transaction():
-            for table, time_column in (
-                ("quotes", "observed_at"),
-                ("bars", "start_at"),
-                ("signals", "created_at"),
-            ):
-                cursor = self._connection.execute(
-                    f"DELETE FROM {table} WHERE {time_column} < datetime('now', ?)",
-                    (modifier,),
-                )
-                removed[table] = max(0, cursor.rowcount)
-            cursor = self._connection.execute(
-                """DELETE FROM quote_batches
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM quotes WHERE quotes.batch_id=quote_batches.batch_id
-                )"""
-            )
-            removed["quote_batches"] = max(0, cursor.rowcount)
-        return removed

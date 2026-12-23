@@ -171,7 +171,7 @@ class StrategyComparisonDialog(QDialog):
             cancel.set()
             raise
         except Exception as error:
-            if not self._closed:
+            if not self._closed and not cancel.is_set():
                 self.status.setText(f"Comparison unavailable: {error}")
         finally:
             if not self._closed:
@@ -232,6 +232,8 @@ class StrategyComparisonDialog(QDialog):
     def reject(self):
         self._closed = True
         self._cancel.set()
+        if self._task is not None and not self._task.done():
+            self.status.setText("Comparison cancelled. Choose Compare to run it again.")
         if self._download_dialog is not None:
             self._download_dialog.reject()
         super().reject()

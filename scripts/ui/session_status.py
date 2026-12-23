@@ -177,7 +177,7 @@ class SessionStatus:
         else:
             self.monitor_summary.setText(
                 "The worker checks current data against the approved allocation and limits. "
-                "Use STOP TRADING to block further automatic submissions."
+                "Use STOP to block further automatic submissions."
             )
 
         cycle = status.get("last_cycle")

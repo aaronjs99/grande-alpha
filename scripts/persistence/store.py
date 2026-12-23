@@ -64,6 +64,12 @@ class AuditStore:
                 connection = sqlite3.connect(
                     f"{self.path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False,
                 )
+                tables = {name for (name,) in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                if tables == {"worker_control"}:
+                    # The worker has started but nothing has been recorded yet.
+                    connection.close()
+                    raise FileNotFoundError(f"No local records have been written at {self.path}")
                 for table, columns in self._RECORD_COLUMNS.items():
                     connection.execute(f"SELECT {columns} FROM {table} LIMIT 0")
             except sqlite3.Error as exc:
@@ -90,7 +96,7 @@ class AuditStore:
 
     @classmethod
     def read_existing(cls, path: Path | None = None) -> AuditStore | None:
-        """Open existing records read-only, returning None only when absent."""
+        """Open existing records read-only, returning None when nothing has been recorded."""
         try:
             return cls(path, read_only=True)
         except FileNotFoundError:
@@ -301,9 +307,6 @@ class AuditStore:
 
     def recent_receipts(self, limit: int = 200):
         return self.receipts.recent_receipts(limit)
-
-    def prune_market_history(self, retention_days: int):
-        return self.market.prune_market_history(retention_days)
 
     def plan_research_contribution(
         self,

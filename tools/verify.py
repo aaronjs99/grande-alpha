@@ -85,6 +85,23 @@ def check_records(directory: Path) -> None:
         reader.close()
     require(path.read_bytes() == original, "Read-only inspection changed records")
 
+    # A started worker creates only its control table; that is an empty journal, not a damaged one.
+    started = directory / "started.db"
+    WorkerControlStore(started).close()
+    original = started.read_bytes()
+    require(AuditStore.read_existing(started) is None, "A started worker made empty records unreadable")
+    require(started.read_bytes() == original, "Reading a control-only database changed it")
+    with sqlite3.connect(started) as unknown:
+        unknown.execute("CREATE TABLE receipts (unexpected TEXT)")
+    unknown.close()
+    rejected(lambda: AuditStore.read_existing(started))
+
+    from grande_alpha.interfaces.cli.config_cli import command_config_show
+
+    absent = directory / "absent.json"
+    rejected(lambda: command_config_show(SimpleNamespace(path=absent, json=True, width=None)))
+    require(not absent.exists(), "Inspecting a missing configuration created it")
+
 
 def check_stop(directory: Path) -> None:
     path = directory / "control.db"
@@ -251,7 +268,12 @@ async def check_broker(directory: Path) -> None:
 
 
 async def check_exit(directory: Path) -> None:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
     from grande_alpha.ui.session_window import SessionWindow
+
+    app = QApplication.instance() or QApplication([])
 
     def unavailable(_interactive):
         raise RuntimeError("Fixture broker unavailable")
@@ -272,6 +294,33 @@ async def check_exit(directory: Path) -> None:
         report = {**await runtime.cleanup_report(control.current()), "stopped": True, "process_exiting": True}
         require(bool(SessionWindow._cleanup_warning(report)), "Unverified broker context was silently dismissed")
         require(bool(SessionWindow._cleanup_warning({"stopped": True})), "Unknown shutdown was silently dismissed")
+
+        window = SessionWindow(directory, auto_probe=False, launcher=unavailable)
+        window.status_timer.stop()
+        window._worker_seen = True
+        requests, closed = [], []
+
+        async def shutdown(operation, _payload, **_options):
+            requests.append(operation)
+            return report
+
+        window._request = shutdown
+        window._complete_close = lambda: closed.append(True)
+        try:
+            with patch.object(QTimer, "singleShot", side_effect=AssertionError("Exit warning set a timer")):
+                await window._shutdown_then_close()
+            box = window._exit_warning_box
+            require(box.isVisible() and not closed, "Exit warning closed before it was acknowledged")
+            window._begin_stop_and_exit()
+            await asyncio.sleep(0)
+            require(requests == ["shutdown"] and window._exit_warning_box is box and not closed,
+                    "A second exit request ran behind the warning")
+            box.accept()
+            require(closed == [True], "Acknowledging the exit warning did not close the window")
+        finally:
+            window._closing = True
+            window.close()
+            app.processEvents()
     finally:
         await runtime.close()
         control.close()
@@ -360,6 +409,27 @@ async def check_history(directory: Path) -> None:
         with patch("grande_alpha.research.alpaca_history.AlpacaHistoricalDataProvider", return_value=provider):
             require((await _bundle_from_args(args, config)).dataset_hash == bundle.dataset_hash,
                     "CLI Alpaca source did not return the selected history")
+        remote = SimpleNamespace(source="remote", interval="5m", allow_market_data=False, acknowledge_community_data=True)
+        fetched = []
+
+        async def fetch(_provider, *_args, **_options):
+            fetched.append(True)
+            return bundle
+
+        with patch("grande_alpha.interfaces.cli.research_commands.HistoricalDataProvider.fetch", new=fetch):
+            for allowed, acknowledged in ((False, True), (True, False)):
+                remote.allow_market_data, remote.acknowledge_community_data = allowed, acknowledged
+                try:
+                    await _bundle_from_args(remote, config)
+                except RuntimeError as error:
+                    require(("--acknowledge-community-data" if allowed else "--allow-market-data") in str(error),
+                            "Community history refusal did not name the missing option")
+                else:
+                    raise AssertionError("Community history ignored a missing permission")
+            require(not fetched, "Refused community history was requested")
+            remote.acknowledge_community_data = True
+            require(await _bundle_from_args(remote, config) is bundle and fetched == [True],
+                    "Community history stayed unreachable with both options")
     require(permission.data.remote_market_data_enabled is False, "History enabled global network permissions")
 
 
@@ -410,7 +480,9 @@ async def check_paper(directory: Path) -> None:
             await server.start()
             window._client = LocalControlClient(directory)
             await window._refresh_status(show_errors=False)
+            window._show_error("Fixture failure from an earlier attempt")
             await window._start_paper()
+            require(window.banner.isHidden() and not window.banner.text(), "A new paper start kept an old error on screen")
             await asyncio.wait_for(runtime.research.agent._task, timeout=8)
             await window._refresh_status(show_errors=False)
             paper = window._status["research"]["paper"]
@@ -459,7 +531,19 @@ async def check_paper(directory: Path) -> None:
             require(comparison.path is not None and comparison.path.is_file() and comparison.run_button.isEnabled(),
                     "Downloaded history did not reach Compare")
             require(not download.key.text() and not download.secret.text(), "Completed download retained typed keys")
-            comparison.reject()
+            comparing = asyncio.Event()
+
+            async def compare(_function):
+                comparing.set()
+                await asyncio.Event().wait()
+
+            with patch("grande_alpha.ui.strategy_comparison.asyncio.to_thread", new=compare):
+                comparison.start()
+                await comparing.wait()
+                comparison.reject()
+                require("cancelled" in comparison.status.text().lower(), "Closed comparison still looked active")
+                comparison._task.cancel()
+                await asyncio.gather(comparison._task, return_exceptions=True)
             journal = check_journal(directory, paper)
             dialog = PaperJournalDialog(window)
             dialog._render(journal)

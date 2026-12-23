@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from PySide6.QtCore import QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
@@ -92,6 +91,9 @@ class SessionWindowLifecycle:
 
     def _begin_stop_and_exit(self) -> None:
         if self._closing or self._exit_in_flight:
+            if self._exit_warning_box is not None:
+                self._exit_warning_box.raise_()
+                self._exit_warning_box.activateWindow()
             return
         self.show()
         self.raise_()
@@ -133,12 +135,13 @@ class SessionWindowLifecycle:
                 )
 
         warning = warning or self._cleanup_warning(result)
+        if warning:
+            # Stay in the exiting state until the operator acknowledges the warning.
+            self._show_exit_warning_then_close(warning, stop_confirmed=result.get("stopped") is True)
+            return
         self._exit_in_flight = False
         self._refresh_controls()
-        if warning:
-            self._show_exit_warning_then_close(warning, stop_confirmed=result.get("stopped") is True)
-        else:
-            self._complete_close()
+        self._complete_close()
 
     @staticmethod
     def _cleanup_warning(result: dict[str, Any]) -> str:
@@ -174,13 +177,12 @@ class SessionWindowLifecycle:
         box.setWindowTitle("Local stop recorded — verify broker" if stop_confirmed else "Stop unconfirmed — verify broker")
         box.setText(message)
         box.setInformativeText(
-            "GRANDE Alpha will now exit. This warning does not claim cancellation or a flat account."
+            "GRANDE Alpha will exit when you close this message. This warning does not claim cancellation or a flat account."
         )
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
         box.finished.connect(lambda _result: self._complete_close())
         self._exit_warning_box = box
         box.open()
-        QTimer.singleShot(4000, box.accept)
 
     def _complete_close(self) -> None:
         if self._closing:
