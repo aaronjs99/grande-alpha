@@ -17,7 +17,7 @@ from mcp import ClientSession, McpError
 from mcp.client.streamable_http import streamablehttp_client
 from mcp.shared.auth import OAuthClientMetadata
 
-from grande_alpha.broker.base import BrokerError
+from grande_alpha.broker.base import BrokerError, LocalBrokerError
 from grande_alpha.broker.oauth import OAuthCallbackServer, StoredOAuthProvider
 from grande_alpha.broker.robinhood_contract import _exception_details, _tool_contract
 
@@ -37,6 +37,7 @@ TOOL_TIMEOUT_SECONDS = {
     "place_equity_order": 20.0,
     "review_equity_order": 15.0,
 }
+PLACEMENT_TOOLS = frozenset({"place_crypto_order", "place_equity_order"})
 DEFAULT_TOOL_TIMEOUT_SECONDS = 10.0
 DISCONNECT_GRACE_SECONDS = 3.0
 DISCONNECT_CANCEL_SECONDS = 2.0
@@ -125,10 +126,14 @@ class RobinhoodTransport:
         this owner through a queue instead of touching ClientSession directly.
         """
         callback = OAuthCallbackServer()
-        if self.allow_interactive_auth:
-            callback.start()
+
+        def require_connecting() -> None:
+            # The SDK holds the waiting request during a sign-in and replays it afterwards.
+            if ready.done():
+                raise BrokerError("The Robinhood sign-in ended; connect again")
 
         async def redirect_handler(url: str) -> None:
+            require_connecting()
             if not self.allow_interactive_auth:
                 raise BrokerError(
                     "This non-interactive connection requires cached OAuth credentials"
@@ -136,6 +141,7 @@ class RobinhoodTransport:
             await asyncio.to_thread(webbrowser.open, url, 2)
 
         async def callback_handler() -> tuple[str, str | None]:
+            require_connecting()
             if not self.allow_interactive_auth:
                 raise BrokerError(
                     "This non-interactive connection cannot receive a new OAuth callback"
@@ -160,6 +166,14 @@ class RobinhoodTransport:
             timeout=300.0,
         )
         try:
+            if self.allow_interactive_auth:
+                try:
+                    callback.start()
+                except OSError as exc:
+                    raise LocalBrokerError(
+                        f"The sign-in port {callback.port} on this computer is in use; close the other "
+                        "GRANDE Alpha window or program that is using it, then connect again"
+                    ) from exc
             async with AsyncExitStack() as stack:
                 streams = await stack.enter_async_context(
                     streamablehttp_client(
@@ -213,9 +227,12 @@ class RobinhoodTransport:
                 if missing:
                     raise BrokerError(f"Robinhood MCP is missing required tools: {', '.join(missing)}")
 
-                self._connected = True
-                self._accepting_calls = True
-                ready.set_result(None)
+                async with auth.context.lock:  # Finish any sign-in that has already started.
+                    if self.allow_interactive_auth:
+                        callback.stop()  # No later sign-in is accepted; free its port.
+                    self._connected = True
+                    self._accepting_calls = True
+                    ready.set_result(None)
                 await self._serve_requests(session)
         except BaseException as exc:
             if not ready.done():
@@ -254,7 +271,7 @@ class RobinhoodTransport:
                         request.future.set_exception(exc)
                 elif not request.future.done():
                     request.future.set_exception(
-                        BrokerError(
+                        LocalBrokerError(
                             f"Robinhood {request.name} timed out after "
                             f"{request.timeout_seconds:.0f}s; the remote outcome is unknown"
                         )
@@ -263,8 +280,8 @@ class RobinhoodTransport:
                 # The SDK quotes the provider's payload when it fails schema validation.
                 if not request.future.done():
                     request.future.set_exception(
-                        BrokerError(f"Robinhood {request.name} returned an invalid response; "
-                                    "the remote outcome is unknown")
+                        LocalBrokerError(f"Robinhood {request.name} returned an invalid response; "
+                                         "the remote outcome is unknown")
                     )
             except Exception as exc:
                 if not request.future.done():
@@ -275,8 +292,9 @@ class RobinhoodTransport:
             finally:
                 # A cancelled transport owner must also release the active caller.
                 if not request.future.done():
-                    request.future.set_exception(BrokerError(
-                        f"Robinhood {request.name} was interrupted; the remote outcome is unknown"
+                    request.future.set_exception(LocalBrokerError(
+                        f"Robinhood {request.name} was interrupted; the remote outcome is unknown. "
+                        "Check the connection, or sign in again with Connect"
                     ))
 
     def _fail_pending_requests(self, exc: Exception) -> None:
@@ -295,16 +313,16 @@ class RobinhoodTransport:
         if worker is not None and not worker.done():
             raise BrokerError("Previous Robinhood transport is still closing; retry disconnect shortly")
         self._worker = None
-        try:
-            if worker is not None and not worker.cancelled():
-                worker.result()
-        finally:
-            self._requests = None
-            self._connected = False
-            self._accepting_calls = False
-            self._tools.clear()
-            self._tool_contracts.clear()
-            self._agent_tool_contracts.clear()
+        if worker is not None and not worker.cancelled():
+            # Its callers were already told. An old failure must not make this disconnect,
+            # or the Connect that follows it, fail as well.
+            worker.exception()
+        self._requests = None
+        self._connected = False
+        self._accepting_calls = False
+        self._tools.clear()
+        self._tool_contracts.clear()
+        self._agent_tool_contracts.clear()
 
     async def _stop_worker(self) -> None:
         """Bound teardown while the original task still owns every MCP context."""
@@ -342,6 +360,7 @@ class RobinhoodTransport:
         if name not in self._tools:
             raise BrokerError(f"Robinhood tool is unavailable: {name}")
         future = asyncio.get_running_loop().create_future()
+        worker = self._worker
         timeout_seconds = TOOL_TIMEOUT_SECONDS.get(name, DEFAULT_TOOL_TIMEOUT_SECONDS)
         priority = TOOL_PRIORITIES.get(name, 10)
         await self._requests.put(
@@ -351,7 +370,24 @@ class RobinhoodTransport:
                 _ToolRequest(name, arguments, future, timeout_seconds),
             )
         )
-        result = await future
+        try:
+            result = await future
+        except (asyncio.CancelledError, BrokerError):
+            if name in PLACEMENT_TOOLS:
+                # The request may still wait inside the transport for a token or a connection.
+                # Close it before returning, so the order cannot be sent afterwards. It may also
+                # have been sent already: the outcome stays unknown.
+                worker.cancel()
+                closing = asyncio.ensure_future(asyncio.wait({worker}, timeout=DISCONNECT_CANCEL_SECONDS))
+                repeated = None
+                while not closing.done():
+                    try:
+                        await asyncio.shield(closing)
+                    except asyncio.CancelledError as exc:
+                        repeated = exc  # Report it, but only once the connection has closed.
+                if repeated is not None:
+                    raise repeated from None
+            raise
         if getattr(result, "isError", False):
             message = "Robinhood tool error"
             for item in getattr(result, "content", []):

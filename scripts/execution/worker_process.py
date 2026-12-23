@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -45,13 +46,18 @@ async def serve(runtime_data_dir: Path, *, recover_existing: bool = True) -> int
         await asyncio.sleep(0.1)
         return 0
     finally:
-        if server is not None:
-            await server.close()
-        if worker is not None:
-            await worker.close()
-        if control is not None:
-            control.close()
-        lock.release()
+        try:
+            # First end a pending sign-in: the server waits for the client that asked for it.
+            if worker is not None:
+                await worker.close()
+        finally:
+            try:
+                if server is not None:
+                    await server.close()
+            finally:
+                if control is not None:
+                    control.close()
+                lock.release()
 
 
 def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: float = 10,
@@ -118,6 +124,10 @@ def main(argv: list[str] | None = None) -> int:
         filename=args.data_dir / "worker.log", level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    # The MCP library logs provider replies and token errors in full, partly on the root logger;
+    # GRANDE logs its own failures.
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(lambda record: re.search(r"(^|[\\/])mcp[\\/](client|shared)[\\/]", record.pathname) is None)
     try:
         return asyncio.run(serve(args.data_dir, recover_existing=not args.no_recovery))
     except Exception:

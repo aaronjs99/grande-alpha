@@ -221,6 +221,8 @@ class SessionWorker:
         try:
             self.control.stop()
             task = self._task
+            if task is not None and not task.done():
+                task.cancel()  # First, so a waiting order cannot go out while research stops.
             if hasattr(self.runtime, "stop_research"):
                 with contextlib.suppress(Exception):
                     await self.runtime.stop_research()
@@ -229,7 +231,6 @@ class SessionWorker:
                     self.runtime.disable_research()
             self._phase = "Stopped"
             if task is not None and not task.done():
-                task.cancel()
                 try:
                     await asyncio.wait_for(task, timeout=5)
                 except (asyncio.CancelledError, TimeoutError):

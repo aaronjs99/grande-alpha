@@ -33,7 +33,14 @@ def order_is_terminal(order: BrokerOrder) -> bool:
 
 
 class BrokerError(RuntimeError):
-    pass
+    """A broker failure whose text may quote the provider; status and logs never repeat it."""
+
+
+class LocalBrokerError(BrokerError):
+    """A broker failure described only in GRANDE's own words, which status may show.
+
+    Never put provider text in it: at most a number or a ticker of valid form.
+    """
 
 
 class Broker(ABC):

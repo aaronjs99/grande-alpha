@@ -7,6 +7,7 @@ object capped at 64 KiB, and each connection carries exactly one request.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -24,11 +25,13 @@ import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from grande_alpha.broker.base import BrokerError
+from grande_alpha.broker.base import BrokerError, LocalBrokerError
+from grande_alpha.execution.equity_ledger import ExecutionLeaseBusy
 from grande_alpha.execution.standing import BrokerContractError
 
 PROTOCOL_VERSION = 1
 MAX_MESSAGE_BYTES = 64 * 1024
+CLOSE_SECONDS = 2.0
 _TOKEN_SERVICE = "GRANDE Alpha local control"
 
 
@@ -124,15 +127,20 @@ def _error(request_id: str | None, code: str, message: str) -> dict:
 def failure_text(operation: str, error: BaseException) -> str:
     """Describe a worker failure without repeating provider, credential or file text.
 
-    GRANDE raises its own guidance as exactly ValueError or RuntimeError. Subclasses such as
-    BrokerError or JSONDecodeError can quote private content, so only their type and the raising
-    line are logged.
+    GRANDE raises its own guidance as exactly ValueError, RuntimeError or LocalBrokerError. Other
+    types such as BrokerError or JSONDecodeError can quote private content, so only their type and
+    the raising line are logged.
     """
     if type(error) in (ValueError, RuntimeError, BrokerContractError):
         return str(error)[:500]
     frames = traceback.extract_tb(error.__traceback__)
     location = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "unknown location"
     logging.error("Worker operation %s failed: %s at %s", operation[:64], type(error).__name__, location)
+    if type(error) is LocalBrokerError:
+        return str(error)[:500]
+    if isinstance(error, ExecutionLeaseBusy):
+        return ("Another session, or a check of an uncertain order, still holds this account. "
+                "Wait 30 seconds and try again; it can take up to two minutes")
     if isinstance(error, BrokerError):
         return ("Broker connection or request failed; check the connection, or sign in again with Connect "
                 "(CLI: session connect --authenticate). See worker.log")
@@ -191,7 +199,8 @@ class LocalControlServer:
             return
         if self._unix_server is not None:
             self._unix_server.close()
-            await self._unix_server.wait_closed()
+            with contextlib.suppress(TimeoutError):  # An idle client may keep its connection open.
+                await asyncio.wait_for(self._unix_server.wait_closed(), CLOSE_SECONDS)
             Path(_address(self.data_dir)).unlink(missing_ok=True)
             self._unix_server = None
         if self._pipe_thread is not None:

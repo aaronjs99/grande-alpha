@@ -115,8 +115,8 @@ async def run_cycles(
                     snapshot = await source_task
             except BaseException as exc:
                 source_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await source_task
+                # Awaiting the failed task again would discard the lines that raised its error.
+                await asyncio.gather(source_task, return_exceptions=True)
                 if not is_transient_read_error(exc):
                     raise
                 engine.audit.receipt("mixed_data_wait", "Read-only market data unavailable; no order submitted",
@@ -602,7 +602,8 @@ class MixedExecutionEngine:
                         pending = self.ledger.unresolved(self.scope.account_number)
                         if any(r["ref"] == ref and r["state"] == "reserved" for r in pending):
                             self.ledger.abandon_reserved(ref)
-                self.audit.receipt("mixed_failure", "Mixed execution stopped; inspect unresolved orders", {"ref": ref}, "critical")
+                self.audit.receipt("mixed_failure", "Mixed execution stopped; inspect unresolved orders",
+                                   {"ref": ref, "error": type(exc).__name__}, "critical")
                 raise
             finally:
                 watcher.cancel()
