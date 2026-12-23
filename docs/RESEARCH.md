@@ -146,10 +146,11 @@ date,symbol,open,high,low,close
 ```
 
 Dates are ISO `YYYY-MM-DD`, and every date needs a QQQ, TQQQ and SQQQ row. At least 252 completed
-sessions are required. Rows may be in any order; other symbols and extra columns are not used. The
-sessions then pass the same checks as a saved download. The file's last-modified time stands in for
-the download time, so save it after the last session closed. Reports name the source as
-`User-supplied CSV`; where the prices came from and how they were adjusted is not checked.
+sessions are required. Rows may be in any order and extra columns are ignored. Rows for other symbols
+are not used, but an invalid one, such as a weekend date, still rejects the file. The sessions then
+pass the same checks as a saved download. The file's last-modified time stands in for the download
+time, so save it after the last session closed. Reports name the source as `User-supplied CSV`;
+where the prices came from and how they were adjusted is not checked.
 
 `research daily state` describes the last completed session: QQQ's 20-day mean against its
 50-day mean, the distance from each, and TQQQ volatility and drawdown. It says when later
