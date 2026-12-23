@@ -167,7 +167,8 @@ warning. This describes only this worker's session; it does not verify external 
 or uncertain broker state, unreadable execution records, open orders and holdings still warn.
 
 The mixed runner stores one approval for an exact account, candidate, symbol universe, and limits
-until revoked. A changed candidate needs a fresh approval. A restart may use the unchanged approval
+until revoked. A changed candidate needs a fresh approval. After a crash or restart, only
+`session resume` in the command line continues the saved session. It may use the unchanged approval
 only after checking the durable ledger and account lease; it must not blindly repeat an uncertain
 order. Manual loss-stop recovery requires an explicit acknowledgement. A timed delay makes recovery
 eligible only after its stored deadline, and never resets the same day's loss latch. A loss stop can

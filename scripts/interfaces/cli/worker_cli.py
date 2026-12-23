@@ -10,7 +10,11 @@ from grande_alpha.configuration.config import data_dir
 from grande_alpha.execution.candidate_profile import candidate_template
 from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError
 from grande_alpha.execution.worker_process import launch_worker
-from grande_alpha.execution.worker_status import disconnected_worker_status, stop_existing_worker
+from grande_alpha.execution.worker_status import (
+    disconnected_worker_status,
+    saved_live_session,
+    stop_existing_worker,
+)
 
 
 def add_session_commands(root_commands) -> None:
@@ -33,6 +37,11 @@ def add_session_commands(root_commands) -> None:
     connect = commands.add_parser("connect", help="Start the hidden worker and connect its broker session")
     connect.add_argument("--authenticate", action="store_true", help="Permit interactive broker login")
     connect.set_defaults(func=command_worker_control)
+
+    resume = commands.add_parser(
+        "resume", help="Interactively restart the worker and continue its saved live trading session"
+    )
+    resume.set_defaults(func=command_worker_resume)
 
     review = commands.add_parser("review", help="Review exact autonomous candidate and broker account")
     review.add_argument("--candidate", required=True)
@@ -75,8 +84,9 @@ def add_research_mcp_command(research_commands) -> None:
 
 
 def _client(*, launch: bool) -> LocalControlClient:
+    """Launching never recovers a saved live session; only `session resume` may."""
     target = data_dir()
-    return launch_worker(target) if launch else LocalControlClient(target)
+    return launch_worker(target, recover_existing=False) if launch else LocalControlClient(target)
 
 
 def _show(value: dict) -> None:
@@ -122,6 +132,28 @@ def command_worker_run(args) -> int:
     _show(client.request("start", {"scope_digest": review["scope_digest"],
                                    "expected_generation": review["generation"]}))
     return 0
+
+
+def command_worker_resume(_args) -> int:
+    """Recover a saved running session after a crash or restart, or report a live worker."""
+    target = data_dir()
+    try:
+        status = LocalControlClient(target).request("status", {}, timeout_seconds=3)
+    except (LocalControlError, OSError, TimeoutError):
+        saved = saved_live_session(target)
+        if not saved["running"]:
+            raise RuntimeError("No saved live session is marked running; use session run") from None
+        phrase = f"RESUME {saved['scope_digest']}"
+        _approval(
+            f"The saved session for account {saved['account']} continues real-money autonomous orders within "
+            "its approved scope, after the permit, account lease and unresolved orders are checked.",
+            phrase,
+        )
+        if saved_live_session(target) != saved:
+            raise RuntimeError("The saved session changed during approval; check session status") from None
+        status = launch_worker(target, recover_existing=True).request("status", {})
+    _show({**status, "worker_reachable": True, "status_source": "worker"})
+    return 0 if status["running"] else 1
 
 
 def command_worker_control(args) -> int:

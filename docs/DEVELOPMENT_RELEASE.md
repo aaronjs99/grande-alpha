@@ -13,7 +13,7 @@ From the repository root:
 .\grande.ps1 verify
 ```
 
-This runs lint, compilation and nine local acceptance scenarios in `tools/verify.py`.
+This runs lint, compilation and the local acceptance scenarios in `tools/verify.py`.
 There is no pytest suite, coverage service or GitHub Actions workflow. For acceptance alone,
 run `python tools/verify.py`. The checklist covers:
 
@@ -24,6 +24,9 @@ run `python tools/verify.py`. The checklist covers:
 5. Broker catalog/record compatibility, private-error handling, visible storage-failure guidance,
    rejected/concurrent Start fencing and quote-only paper that leaves live authority unchanged,
    using local fixtures.
+   A fixture sign-in server on the local machine covers token refresh, slow reads, uncertain
+   placements and cancelled sign-in. Local control covers safe error text, approval after
+   revocation, typed resume, `broker forget` and leftover sockets on non-Windows hosts.
 6. Quiet paper-only exit while uncertain broker context still warns.
 7. Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
    cancelled-save protection, using fake HTTP responses and a fixed clock.

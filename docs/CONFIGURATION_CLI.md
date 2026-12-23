@@ -38,6 +38,9 @@ each external request. The default is at most 25 attempts in a rolling 24-hour w
 provider guarantee. Exact future earnings consensus must be captured before the announcement;
 old post-event estimates cannot be relabeled as pre-event evidence.
 
+`broker forget` removes the stored Robinhood sign-in from this computer. It refuses while the worker
+is running and does not revoke access at Robinhood; remove that in your Robinhood account settings.
+
 ## Research and records
 
 ```powershell
@@ -113,6 +116,16 @@ manual recovery pause; it does not reset that trading day's loss.
 uncertain order as never received by the broker, after trading is stopped, a typed phrase in an
 interactive terminal, and a fresh check of broker orders and holdings. Exit `1` means the broker
 evidence did not allow it; the reasons are printed and nothing changes.
+
+`session connect`, `session review` and `session run` never continue a live session left running by
+a crash or restart: they refuse to start the worker until you use `session stop` or `session resume`.
+`session resume` shows the saved account and scope, requires a typed phrase in an interactive
+terminal, then starts the worker with recovery. If a worker is already reachable it only reports
+status. Exit `0` means a live session is marked running; follow it with `session status`, because the
+permit, account lease and unresolved orders are still checked after the worker starts.
+
+Worker errors show GRANDE Alpha's own guidance. A failure that could quote broker, credential or file
+text is reported by type only; `worker.log` in the data directory records its operation and location.
 
 ## Command migration
 

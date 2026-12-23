@@ -90,10 +90,16 @@ def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: floa
             client.request("status", {}, timeout_seconds=0.5)
             return client
         except (LocalControlError, OSError):
-            if process.poll() not in {None, 2}:
+            exit_code = process.poll()
+            if exit_code == 3:
                 raise RuntimeError(
-                    "The local worker refused startup; record Stop if a saved session is active, "
-                    f"then inspect {target / 'worker-startup.log'}"
+                    "A saved live session is still marked running, so nothing was started. End it with STOP "
+                    "in the desktop or `session stop`, or continue it with `session resume`"
+                ) from None
+            if exit_code not in {None, 2}:
+                raise RuntimeError(
+                    f"The local worker refused startup; inspect {target / 'worker.log'} "
+                    f"and {target / 'worker-startup.log'}"
                 ) from None
             time.sleep(0.05)
     raise RuntimeError(

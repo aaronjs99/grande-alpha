@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import secrets
@@ -18,10 +19,12 @@ import stat
 import struct
 import threading
 import time
+import traceback
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from grande_alpha.broker.base import BrokerError
 from grande_alpha.execution.standing import BrokerContractError
 
 PROTOCOL_VERSION = 1
@@ -118,6 +121,24 @@ def _error(request_id: str | None, code: str, message: str) -> dict:
             "error": {"code": code, "message": message}}
 
 
+def failure_text(operation: str, error: BaseException) -> str:
+    """Describe a worker failure without repeating provider, credential or file text.
+
+    GRANDE raises its own guidance as exactly ValueError or RuntimeError. Subclasses such as
+    BrokerError or JSONDecodeError can quote private content, so only their type and the raising
+    line are logged.
+    """
+    if type(error) in (ValueError, RuntimeError, BrokerContractError):
+        return str(error)[:500]
+    frames = traceback.extract_tb(error.__traceback__)
+    location = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "unknown location"
+    logging.error("Worker operation %s failed: %s at %s", operation[:64], type(error).__name__, location)
+    if isinstance(error, BrokerError):
+        return ("Broker connection or request failed; check the connection, or sign in again with Connect "
+                "(CLI: session connect --authenticate). See worker.log")
+    return f"{operation[:64]} failed ({type(error).__name__}); see worker.log"
+
+
 class LocalControlServer:
     def __init__(self, data_dir: Path, async_handler: Callable[[str, dict], Awaitable[dict]]) -> None:
         self.data_dir = Path(data_dir)
@@ -146,9 +167,24 @@ class LocalControlServer:
         else:
             address = Path(_address(self.data_dir))
             if address.exists():
-                raise LocalControlError("Local control socket already exists")
+                self._remove_stale_socket(address)
             self._unix_server = await asyncio.start_unix_server(self._serve_unix, path=str(address))
             address.chmod(0o600)
+
+    @staticmethod
+    def _remove_stale_socket(address: Path) -> None:
+        """Remove only a socket that a killed worker left behind; never one that still answers."""
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(1)
+            try:
+                probe.connect(str(address))
+            except ConnectionRefusedError:
+                if address.is_socket():
+                    address.unlink(missing_ok=True)
+                    return
+            except OSError:
+                pass
+        raise LocalControlError("Local control socket already exists and is not a stale worker socket")
 
     async def close(self) -> None:
         if self._loop is None:
@@ -198,12 +234,13 @@ class LocalControlServer:
             response = {"version": PROTOCOL_VERSION, "id": request_id, "ok": True, "result": result}
             _encode(response)
             return response
-        except TimeoutError:
-            return _error(request_id, "deadline", "Request deadline expired")
         except BrokerContractError as error:
             return _error(request_id, "broker_contract", str(error))
-        except Exception:
-            return _error(request_id, "handler", "Control operation failed")
+        except Exception as error:
+            # Allow for coarse clocks when telling this deadline from a shorter broker timeout.
+            if isinstance(error, TimeoutError) and time.time() >= request["deadline"] - .1:
+                return _error(request_id, "deadline", "Request deadline expired")
+            return _error(request_id, "handler", failure_text(operation, error))
 
     async def _serve_unix(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -366,7 +403,10 @@ class LocalControlClient:
     def _request_unix(self, encoded: bytes, timeout_seconds: float) -> dict:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(timeout_seconds)
-            connection.connect(_address(self.data_dir))
+            try:
+                connection.connect(_address(self.data_dir))
+            except OSError as error:
+                raise LocalControlError("Local control socket is unavailable") from error
             connection.sendall(encoded)
 
             def read_exact(count: int) -> bytes:

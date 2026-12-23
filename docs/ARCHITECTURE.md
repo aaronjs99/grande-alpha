@@ -42,9 +42,11 @@ and twelve handoff events across IPC. The complete virtual journal remains in th
 Offline views freeze and mark prior data as last reported. `research/agent_chat.py` and
 `ui/desk_chat.py` provide read-only loopback conversation with no control or order callback.
 
-Desktop worker startup passes `--no-recovery`. Under the process lock, this mode refuses saved
+Desktop and CLI worker startup passes `--no-recovery`; only the CLI's `session resume`, after a typed
+confirmation, starts a worker that may recover saved live intent. Under the process lock, this mode refuses saved
 live intent before creating a runtime or IPC server, and skips live recovery entirely. This
-prevents an intent changed after a stale desktop probe from being recovered by a demo click.
+prevents an intent changed after a stale desktop probe from being recovered by a demo click or a
+CLI connect.
 An already-running worker keeps its own state; paper start is still rejected during live activity.
 
 The offline replay executor is `strategy/quote_simulation.py`. It creates virtual fills and has no

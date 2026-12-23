@@ -53,8 +53,8 @@ def _disconnected_status(
     else:
         phase = "Unknown — worker unreachable"
         guidance = (
-            "The worker may still be active. Refresh status to retry, or use STOP TRADING to "
-            "record a local stop fence. Verify orders and holdings at the broker."
+            "The worker may still be active. Refresh status to retry, or press STOP in the desktop or "
+            "run `session stop` to record a local stop fence. Verify orders and holdings at the broker."
         )
     return {
         "worker_reachable": False,
@@ -87,6 +87,22 @@ def disconnected_worker_status(data_dir: Path) -> dict[str, Any]:
     except (OSError, sqlite3.Error, RuntimeError) as error:
         return _disconnected_status("unavailable", error=str(error))
     return _disconnected_status("available", intent)
+
+
+def saved_live_session(data_dir: Path) -> dict[str, Any]:
+    """Read the saved account, scope and running intent that `session resume` would recover."""
+    try:
+        path = _existing_database(data_dir)
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)) as connection:
+            _generation, running = _recorded_intent(connection)
+            account, scope_digest = connection.execute(
+                "SELECT account,scope_digest FROM worker_control WHERE id=1"
+            ).fetchone()
+    except FileNotFoundError:
+        return {"running": False, "account": "", "scope_digest": ""}
+    except (OSError, sqlite3.Error) as error:
+        raise RuntimeError("The saved worker control record could not be read") from error
+    return {"running": running, "account": account, "scope_digest": scope_digest}
 
 
 def stop_existing_worker(data_dir: Path) -> dict[str, Any]:

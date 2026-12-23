@@ -7,6 +7,7 @@ import contextlib
 from typing import Any
 
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerState
+from grande_alpha.execution.worker_ipc import failure_text
 
 
 class SessionWorker:
@@ -192,7 +193,7 @@ class SessionWorker:
             # Stop or a newer review/start already superseded this runner.
             return
         if error is not None:
-            self._last_error = f"{type(error).__name__}: {error}"
+            self._last_error = f"{type(error).__name__}: {failure_text('live session', error)}"
             self._phase = "Error"
         else:
             self._phase = "Stopped"
