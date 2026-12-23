@@ -12,8 +12,13 @@ complete option list. The six top-level groups are `broker`, `data`, `research`,
 .\grande.ps1 cli config upgrade
 ```
 
-Reading a configuration path does not create or upgrade it. Settings are saved in named `broker`,
-`data`, `strategy`, `execution`, `risk`, `storage`, and `desktop` sections. An existing flat file
+Reading a configuration path does not create or upgrade it, and a `--path` that does not exist is
+an error. `config show` lists saved preferences. Only `data.remote_market_data_enabled` currently
+changes behavior; `broker.broker_connection_enabled` and `broker.live_trading_enabled` are legacy
+and unused. Use `session status` for live connection and trading state.
+
+Settings are saved in named `broker`, `data`, `strategy`, `execution`, `risk`, `storage`, and
+`desktop` sections. An existing flat file
 requires the explicit `config upgrade` command, which validates it and retains a timestamped
 backup before replacing it. Unknown sections and settings are rejected. Mixed execution
 limits live in a separately approved candidate file and require an explicit account, universe,

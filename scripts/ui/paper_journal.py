@@ -159,6 +159,8 @@ class PaperJournalDialog(QDialog):
                 item = QTableWidgetItem(value)
                 item.setToolTip(fill['filled_at'] if column == 1 else value)
                 self.table.setItem(row, column, item)
+        for column in (4, 5, 6):  # Saved decimals keep full precision; show them whole.
+            self.table.setColumnWidth(column, max(self.table.columnWidth(column), self.table.sizeHintForColumn(column)))
         equity = selected.get('equity')
         value = f'${Decimal(equity):,.2f}' if equity is not None else 'unavailable'
         self.summary.setText(f"Saved equity {value} · {result['fill_count']} simulated fills")

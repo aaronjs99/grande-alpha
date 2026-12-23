@@ -15,7 +15,9 @@ From the repository root:
 
 This runs lint, compilation and the local acceptance scenarios in `tools/verify.py`.
 There is no pytest suite, coverage service or GitHub Actions workflow. For acceptance alone,
-run `python tools/verify.py`. The checklist covers:
+run `python tools/verify.py`. `grande.ps1 doctor` checks readiness; add `-Full` to run this
+verification too, or `-Broker` for an explicit read-only broker sign-in and data check.
+The checklist covers:
 
 1. Offscreen desktop startup, narrow setup and empty journal without starting a worker.
 2. Strict JSON inputs in the accepted encodings, incomplete candidate rejection and source-preserving edits.
@@ -34,7 +36,8 @@ run `python tools/verify.py`. The checklist covers:
    and read-failure waits, uncertain placement, missing data and order resolution.
 9. A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
    complete journal pagination, exact CSV export, interrupted-save protection, failure status,
-   unavailable-cache recovery, local history-download controls and Stop.
+   cleared error banners, cancelled comparisons, unavailable-cache recovery, local
+   history-download controls and Stop.
 
 All data is disposable. These checks never read the operator's profile, connect a broker,
 submit an order or load an AI model. Add a regression only when it protects an important

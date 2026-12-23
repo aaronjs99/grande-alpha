@@ -19,6 +19,13 @@ from grande_alpha.interfaces.cli.cli_table import format_table
 from grande_alpha.interfaces.cli.parser_common import output_options
 from grande_alpha.persistence.store import upgrade_execution_store
 
+# Retained so existing files stay readable; neither one connects a broker nor permits an order.
+UNUSED_SETTINGS = ("broker.broker_connection_enabled", "broker.live_trading_enabled")
+SETTINGS_NOTE = (
+    "These are saved preferences. Only data.remote_market_data_enabled currently changes behavior; "
+    "use `session status` for live connection and trading state."
+)
+
 
 def add_config_commands(root_commands) -> None:
     config = root_commands.add_parser("config", help="Inspect or explicitly upgrade local configuration")
@@ -57,21 +64,28 @@ def add_config_commands(root_commands) -> None:
 def command_config_show(args: argparse.Namespace) -> int:
     """Print validated settings without creating, upgrading, or changing them."""
     path = Path(args.path) if args.path else None
+    if path is not None and not path.is_file():
+        raise ValueError(f"No configuration file exists at {path}")
     config = load_config(path)
     resolved_path = path or config_path()
     document = config_document(config)
-    payload = {"path": str(resolved_path), "settings": document}
+    saved = resolved_path.is_file()
+    payload = {"path": str(resolved_path), "saved": saved, "settings": document,
+               "unused_settings": list(UNUSED_SETTINGS), "note": SETTINGS_NOTE}
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
     rows = [["schema_version", document["schema_version"]]]
     rows.extend(
-        [f"{section}.{name}", value]
+        [f"{section}.{name}", f"{value} (legacy, unused)" if f"{section}.{name}" in UNUSED_SETTINGS else value]
         for section, values in document.items() if isinstance(values, dict)
         for name, value in values.items()
     )
     print(format_table(["Setting", "Value"], rows, args.width))
     print(f"Path: {payload['path']}")
+    if not saved:
+        print("No saved configuration; showing defaults.")
+    print(SETTINGS_NOTE)
     return 0
 
 

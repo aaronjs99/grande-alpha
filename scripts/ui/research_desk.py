@@ -139,7 +139,7 @@ class ResearchDesk(QWidget):
         self.activity.setItemDelegateForColumn(1, ActivityDelegate(self.activity))
         self.activity.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.activity.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.activity.setColumnWidth(0, 70)
+        self.activity.setColumnWidth(0, 84)
         self.activity.setMinimumSize(0, 220)
         self.activity.setFixedHeight(220)
         self.activity.setAccessibleName("Research handoffs and local controls")

@@ -80,6 +80,10 @@ def main() -> int:
     instance_lock = ProcessLock(runtime_data_dir / "desktop.lock")
     if not instance_lock.acquire(timeout_seconds=0.1):
         logging.warning("A second GRANDE Alpha instance was rejected")
+        QMessageBox.information(
+            None, "GRANDE Alpha",
+            "GRANDE Alpha is already open. Check the taskbar or the system tray icon.",
+        )
         return 2
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)

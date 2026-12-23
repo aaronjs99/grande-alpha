@@ -53,7 +53,9 @@ For exploratory command-line replay, credentials can come from the local form or
 
 Never put secrets into command arguments or configuration JSON. This option permits one
 market-history download; it does not enable any trading session. The demo remains the CLI
-default. Legacy Yahoo/CSV options remain available explicitly.
+default. `--source csv` reads a local file. The unsupported Yahoo source (`--source remote` or
+`full-daily`) needs both `--allow-market-data` and `--acknowledge-community-data`; a saved
+`data.remote_market_data_enabled` preference can replace the first.
 
 For a first session, use the sequence **Connect account → Set limits → Review → Start**. Choose
 your own account, allowed symbols, order and exposure caps, daily loss amount, and recovery policy.
@@ -84,7 +86,7 @@ This is the authoritative capability matrix for the current checkout. “Impleme
 source code, not verified live broker behavior.
 
 | Capability | Source status | Remaining before public/live claim |
-|---|---|---|---|
+|---|---|---|
 | Desktop mixed-worker control, status, responsive layout, and Stop | Implemented | Installed Windows and provider-observed acceptance |
 | Optional equity/crypto research and local MCP | Implemented; research only | Client-specific setup; no live order authority or model-performance claim |
 | Mixed earnings-stock and TQQQ/SQQQ allocation | Implemented | Current point-in-time earnings coverage and strategy evaluation |
@@ -162,7 +164,8 @@ broker directly after a disconnection, unresolved placement, or shutdown.
 When closing the desktop, choose **Keep running in tray**, **Stop and exit**,
 or **Cancel**. The tray choice leaves the already-started worker running; it is not a Windows
 scheduler or startup service. Stop-and-exit completes even when broker cleanup cannot be verified,
-and retains local records for later reconciliation.
+and retains local records for later reconciliation. When it has a warning to show, the app stays
+open until you close that message.
 A confirmed shutdown with no reviewed broker scope or attempted broker connection exits without a broker
 warning. This describes only this worker's session; it does not verify external accounts. Reviewed
 or uncertain broker state, unreadable execution records, open orders and holdings still warn.
@@ -211,7 +214,8 @@ directory. Preserve the databases when upgrading: they contain order identities,
 history, and research evidence. Alpha Vantage access keys use credential storage or a process
 environment variable; never paste them into issues or examples. Warning and error notifications
 are kept in the local inbox; view them with `grande-alpha-cli records notifications --unread`.
-They are not sent by email.
+They are not sent by email. `broker forget` removes the stored Robinhood sign-in once no worker is
+running; see [privacy](../PRIVACY.md) for each service contacted and how to remove its credentials.
 The free Community product has no checkout or entitlement service. Pro is a roadmap, not a paid
 feature in this release.
 

@@ -12,8 +12,8 @@ Do not open a public issue for a vulnerability.
 
 Begin with a minimal, redacted description that includes the affected version, impact, and safe
 reproduction conditions. Do **not** include working credentials, OAuth tokens, account identifiers,
-balances, positions, order details, broker receipts, tax records, licensed market data, or an
-unreviewed diagnostic export. Coordinate additional evidence only if a maintainer requests it.
+balances, positions, order details, broker receipts, tax records, licensed market data, or
+unreviewed command output or logs. Coordinate additional evidence only if a maintainer requests it.
 
 If broker safety may be affected:
 
@@ -28,9 +28,9 @@ This community project does not guarantee a response time, embargo period, bount
 
 - Research works without broker authority.
 - Broker reads and real-order capabilities are separate permissions.
-- Attended desktop grants remain bounded and in memory. The separate mixed-engine permit can persist
-  until revoked, but it remains bound to one account, strategy and approved limits; restart requires
-  the unchanged permit, durable order reconciliation and the account execution lease.
+- Desktop and CLI approvals create the same on-disk permit, bound to one account, strategy and
+  approved limits. It persists until revoked; a restart also requires durable order reconciliation
+  and the account execution lease.
 - Credentials are stored through the Windows credential vault.
 - Order requests use idempotency references and local audit receipts.
 - Unknown account, quote, order, or provider state fails closed. Research evidence does not itself

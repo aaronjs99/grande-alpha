@@ -4,32 +4,39 @@ GRANDE Alpha is local-first. The project does not operate a telemetry, analytics
 
 ## Data stored locally
 
-Application configuration, receipts, research runs, sandbox fills, and optional personal-ledger entries are stored under `%LOCALAPPDATA%\GRANDEAlpha`. OAuth credentials are stored through the Windows credential vault via `keyring`. They are not included in the SQLite database or configuration JSON.
+Configuration, receipts, research runs, paper fills, market observations, downloaded history and logs are stored under `%LOCALAPPDATA%\GRANDEAlpha`. The desktop theme is stored in the current user's application settings.
 
-Quotes, bars, and derived signals are pruned according to the retention setting. Order records, receipts, sandbox evidence, and optional ledger records are not automatically deleted because they may be needed for audit or tax records. Users control the local directory and should apply their own retention and backup policy.
+Credentials are kept outside those files, in the system credential store (Windows Credential Manager): the Robinhood sign-in, optional Alpaca and Alpha Vantage keys, and a token that authenticates the desktop to its local worker. Alpaca and Alpha Vantage keys can come from environment variables instead.
+
+Nothing is pruned automatically. Quotes, records and downloaded history stay until you remove them. Records may be needed for audit or tax purposes, so apply your own retention and backup policy.
 
 ## Data sent to third parties
 
-Nothing is sent merely by launching the app or using deterministic/CSV research.
+Opening the desktop or using the synthetic demo or a local file sends nothing. Each service below is contacted only after the action shown.
 
-- Enabling **Broker connection** permits the app to exchange authentication and account/trading data with the configured broker MCP. The provider may expose data from multiple accounts even though writes are restricted to the Agentic account.
-- Enabling **Community remote market data** permits symbol, interval, and time-range requests to an unsupported Yahoo chart endpoint. No broker or account data is included.
-- Starting **Agent · Stocks + Crypto** reads equity watchlists/saved scans and supported crypto
-  quotes through the existing consented broker connection. Cycle observations and proposals are
-  stored in local receipts. The workspace does not read positions across crypto accounts.
-- The separately optional **local Ollama analyst** sends research briefs, symbols, and numeric market observations
-  to the loopback Ollama service only while an analysis run is active. GRANDE does not send account
+| Service | When | What is sent |
+|---|---|---|
+| Robinhood (`agent.robinhood.com`) | **Connect**, broker commands, and any session or paper run that uses broker quotes | Sign-in, account and market-data requests; orders only from an approved live session. The provider may expose several accounts even though writes are restricted to the Agentic account. |
+| Alpaca (`data.alpaca.markets`) | A history download you permit in **Download history** or with `--source alpaca` | QQQ/TQQQ/SQQQ, interval and date range, with your Alpaca key and secret |
+| Yahoo chart data (`query1.finance.yahoo.com`, unsupported) | `--source remote` or `--source full-daily` with `--acknowledge-community-data` and `--allow-market-data` (or the saved `data.remote_market_data_enabled` preference) | Symbol, interval and date range |
+| Alpha Vantage (`www.alphavantage.co`) | `data earnings fetch`, and live mixed sessions when a key is configured | Stock symbol, dataset name and your key |
+| BBC, CNBC, CoinDesk and Federal Reserve feeds | Broker-quote paper with **Include public news headlines**, or the same option through research MCP | An ordinary feed request without symbols or account data |
+| Bluesky public search | Broker-quote paper with **Include unverified public Bluesky posts**, or the same option through research MCP | Up to eight research symbols |
+
+These services also see your IP address, as with any web request. Account identifiers and balances go only to Robinhood.
+
+- The separately optional **local Ollama analyst** sends research briefs, symbols, numeric market observations and enabled news or social excerpts
+  to the loopback Ollama service only while a run on broker quotes is active. GRANDE does not send account
   balances, account IDs, positions, or credentials to the model. Ollama's configuration controls
   further processing. GRANDE checks installed-model metadata and rejects cloud-routed and
   embedding-only models before sending prompts. A conservative RAM check may leave AI unavailable.
-  Stop the agent to revoke
-  these requests. Neither broker nor model requests begin just by opening the Agent tab.
+  Stop the paper session to end these requests.
 - The optional **research MCP connection** shares research prompts, symbols, timestamped
   numeric observations, worker status, and proposal labels with a compatible local AI client.
   That client's provider may process data it receives. The bridge does not expose account
   identifiers, balances, positions, orders, credentials, or broker-write tools. The client may
   change research prompts/universes and start or stop analysis; it cannot grant trading authority.
-  Access starts off each app session and must be explicitly enabled again after revocation.
+  Access starts off on every worker launch and must be explicitly enabled again after revocation.
   Already shared data cannot be recalled. Applied prompts appear in local research receipts;
   do not include secrets. See [research MCP controls](docs/RESEARCH.md#agent-research-prompts-and-local-mcp).
 - **AI chat** sends up to four trimmed conversation messages and a bounded virtual-paper snapshot to
@@ -41,12 +48,18 @@ Nothing is sent merely by launching the app or using deterministic/CSV research.
   a model. No model downloads or cloud fallback are performed.
 - Opening external documentation uses the system browser and is governed by the destination's privacy policy.
 
-## Diagnostics
+## Sharing output
 
-Diagnostic export is user-initiated. Known account, authorization, token, order, reference, and long identifier fields are redacted. Review the JSON before sharing it; free-form text can still contain information the software cannot recognize.
+There is no diagnostic export, and command output and logs are not redacted for sharing. `session status` output includes the full account number of a reviewed session, and logs can contain account or order details. Review and redact any output before sharing it.
 
 ## Revocation and deletion
 
-Disable a capability in **Settings & Permissions** to revoke it. The app disconnects the broker when broker permission is removed, stops order activity when real-order permission is removed, and can forget stored OAuth credentials. To delete all local application data, close the app, back up any records you need, and remove `%LOCALAPPDATA%\GRANDEAlpha`.
+- **Stop** ends new submissions and paper research. `session revoke` also removes the approval for the reviewed account.
+- `research mcp disable` closes the research connection.
+- `broker forget` removes the stored Robinhood sign-in from this computer. It refuses while a worker is running, so stop and exit first. It does not revoke access at Robinhood; do that in your Robinhood account.
+- `data earnings key-delete` removes the stored Alpha Vantage key.
+- Remove saved Alpaca keys by deleting `GRANDEAlpha.AlpacaMarketData` in Windows Credential Manager.
 
-Privacy questions should use the channel described in [SUPPORT.md](SUPPORT.md). Do not include credentials, full account numbers, tax documents, or unredacted diagnostics in a public issue.
+To delete local application data, stop the worker and close the app, back up any records you need, and remove `%LOCALAPPDATA%\GRANDEAlpha`. This does not remove stored credentials, or files you saved elsewhere.
+
+Privacy questions should use the channel described in [SUPPORT.md](SUPPORT.md). Do not include credentials, full account numbers, tax documents, or unredacted command output in a public issue.

@@ -576,6 +576,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             self._show_error("Enter virtual starting cash and virtual cash per entry.")
             return
         self._paper_busy = True
+        self._clear_banner()
         self._refresh_controls()
         try:
             if self._status.get("worker_reachable") is not True:
@@ -623,6 +624,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             return
         self._paper_busy = True
         self._status_epoch += 1
+        self._clear_banner()
         self._refresh_controls()
         try:
             result = await self._request("research_paper_stop", {}, timeout_seconds=10)
