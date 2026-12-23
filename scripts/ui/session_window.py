@@ -94,6 +94,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._candidate_editor: QDialog | None = None
         self._strategy_dialog: QDialog | None = None
         self._journal_dialog: QDialog | None = None
+        self._trades_dialog: QDialog | None = None
         self._exit_warning_box: QMessageBox | None = None
         self._tasks: set[asyncio.Task] = set()
 
@@ -298,6 +299,8 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         strategies = menu_bar.addMenu("Research")
         journal = strategies.addAction("Paper journal…")
         journal.triggered.connect(self._show_paper_journal)
+        trades = strategies.addAction("Trade history…")
+        trades.triggered.connect(self._show_trade_history)
         compare = strategies.addAction("Compare strategies…")
         compare.triggered.connect(self._show_strategy_comparison)
         help_menu = menu_bar.addMenu("Help")
@@ -320,6 +323,14 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             self._journal_dialog = PaperJournalDialog(self)
         self._journal_dialog.show()
         self._journal_dialog.raise_()
+
+    def _show_trade_history(self) -> None:
+        from grande_alpha.ui.trade_history import TradeHistoryDialog
+
+        if self._trades_dialog is None:
+            self._trades_dialog = TradeHistoryDialog(self)
+        self._trades_dialog.show()
+        self._trades_dialog.raise_()
 
     def _show_strategy_comparison(self) -> None:
         from grande_alpha.ui.strategy_comparison import StrategyComparisonDialog

@@ -13,7 +13,7 @@ From the repository root:
 .\grande.ps1 verify
 ```
 
-This runs lint, compilation and eight local acceptance scenarios in `tools/verify.py`.
+This runs lint, compilation and nine local acceptance scenarios in `tools/verify.py`.
 There is no pytest suite, coverage service or GitHub Actions workflow. For acceptance alone,
 run `python tools/verify.py`. The checklist covers:
 
@@ -27,7 +27,9 @@ run `python tools/verify.py`. The checklist covers:
 6. Quiet paper-only exit while uncertain broker context still warns.
 7. Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
    cancelled-save protection, using fake HTTP responses and a fixed clock.
-8. A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
+8. Trade history from synthetic Robinhood exports: splits, fees, overlapping files, unknown costs
+   kept out of totals, unchanged source files, no overwritten export and malformed files.
+9. A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
    complete journal pagination, exact CSV export, interrupted-save protection, failure status,
    unavailable-cache recovery, local history-download controls and Stop.
 

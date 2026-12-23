@@ -86,6 +86,7 @@ source code, not verified live broker behavior.
 |---|---|---|---|
 | Desktop mixed-worker control, status, responsive layout, and Stop | Implemented | Installed Windows and provider-observed acceptance |
 | Optional equity/crypto research and local MCP | Implemented; research only | Client-specific setup; no live order authority or model-performance claim |
+| Trade history from Robinhood CSV exports | Implemented; read-only | Check against a real export, including splits and transfers |
 | Mixed earnings-stock and TQQQ/SQQQ allocation | Implemented | Current point-in-time earnings coverage and strategy evaluation |
 | Mixed background autonomous runner | Implemented in source | Exact provider behavior and deployment acceptance |
 | Named saved settings and backed-up flat-file upgrade | Implemented | Existing users must run the explicit upgrade |
@@ -117,6 +118,16 @@ continues through the complete journal, and **Refresh** returns to that session'
 Replacing an existing export requires confirmation. The viewer never initializes or resumes a
 paper session, and malformed journals produce an error. Saved equity uses saved virtual marks,
 which may be stale; virtual fills omit fees and liquidity and do not establish a trading edge.
+
+**Research → Trade history** shows realized results of your real share trades from Robinhood
+account-activity CSV exports. **Choose CSV files** selects every export of one account together,
+ideally from its opening, because missing earlier purchases cannot always be detected. Overlapping
+dates are counted once. Results can be grouped by symbol, month, year or holding time.
+Sales whose cost the files do not prove are excluded and listed with the reason, below the table.
+**Export closed lots** saves a new CSV and never replaces a file. Opening the window loads nothing,
+the exports stay unchanged on this PC, and no broker is contacted. Options, dividends and wash
+sales are not included. Use Robinhood's own forms for tax. The same report is available as
+[`records trades`](CONFIGURATION_CLI.md#research-and-records).
 
 Broker setup is under **Session → Broker session setup**. It retains the exact review and approval
 flow. Desktop Connect and paper startup never recover saved live intent automatically; unresolved
