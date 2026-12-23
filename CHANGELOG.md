@@ -34,8 +34,8 @@
   for a browser sign-in. An interrupted placement closes the broker connection and stays marked as
   unknown; connect again to continue. Browser sign-in happens only while connecting.
 - Missing market data no longer sells holdings straight away. They are kept and nothing new is
-  opened; after 45 minutes of regular-session time without data, or 90 while price history is being rebuilt,
-  the holding is sold once a fresh quote allows it. Closed hours do not count.
+  opened; after 45 minutes of regular-session time without data, or 90 while price history is being
+  rebuilt, the holding is sold once a fresh quote allows it. Closed hours do not count.
 - One unusable quote no longer ends a session, and a holding that cannot be sold no longer blocks
   the exit of another. Nothing is bought while a due exit is blocked.
 - The decision cadence (`--poll-seconds`) is limited to 360 seconds, because price history needs six
@@ -63,7 +63,8 @@
 - Fixed paper trading on slow quotes: a repeated quote no longer cancels a pending virtual order,
   and a pending exit waits up to 10 minutes for a usable quote.
 - Fixed daily replay, which could not trade with the default order settings, and daily profit and
-  loss, which did not add up to the replay total. A lasting signal now enters every session. Corrected the overstated Sortino ratio.
+  loss, which did not add up to the replay total. A lasting signal now enters every session.
+- Corrected the overstated Sortino ratio.
 - Kept the Alpha Vantage key out of error messages and logs. Earnings refresh waits an hour after a
   failed request and takes symbols in turn.
 - CSV replay rejects timestamps without a UTC offset instead of assuming the local time zone.
