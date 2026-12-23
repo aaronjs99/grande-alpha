@@ -10,10 +10,11 @@ from __future__ import annotations
 import csv
 import io
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from itertools import combinations
 from pathlib import Path
 
 MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -23,6 +24,7 @@ OPTION_CODES = frozenset({"BTO", "STO", "BTC", "STC", "OEXP", "OASGN", "OEXCS", 
 CASH_CODES = frozenset({"CDIV", "MDIV", "INT", "SLIP", "DFEE", "DTAX"})
 # Shares that arrive or leave without a price: account transfers, receipts, mergers, conversions.
 SHARE_CODES = frozenset({"ACATI", "ACATO", "REC", "MRGS", "SXCH", "SOFF", "CONV"})
+SPLIT_CODES = frozenset({"SPL", "SPR"})
 _SYMBOL = re.compile(r"[A-Z][A-Z0-9.]{0,9}\Z")
 _NUMBER = re.compile(r"(?:[0-9]{1,3}(?:,[0-9]{3}){1,4}|[0-9]{1,15})(?:\.[0-9]{1,12})?\Z|\.[0-9]{1,12}\Z")
 
@@ -41,7 +43,7 @@ class Activity:
 @dataclass(frozen=True)
 class ActivityFile:
     rows: tuple[Activity, ...]  # oldest day first, export order within a day
-    unreadable: frozenset[str]  # symbols with a row that could not be understood
+    unreadable: frozenset[str]  # symbols named in a problem, whose results are unknown
     other: dict[str, tuple[int, Decimal]]  # code -> (rows, net cash) for rows outside share P/L
     problems: tuple[str, ...]
     first_day: date | None
@@ -129,7 +131,11 @@ def _trade(day: date, symbol: str, code: str, quantity: str, price: str, amount:
     return Activity(day, symbol, code.lower(), shares, abs(cash))
 
 
-def _share_event(day: date, symbol: str, code: str, quantity: str) -> Activity:
+def _share_event(day: date, symbol: str, code: str, quantity: str, amount: str) -> Activity:
+    if not quantity:
+        raise ValueError(f"{code} row has no share quantity")
+    if amount and _money(amount):
+        raise ValueError(f"{code} row moves shares for cash ({amount}), which this report cannot value")
     leaving = quantity.upper().endswith("S") or code == "ACATO"
     shares = _decimal(quantity.upper().removesuffix("S"))
     if shares <= 0:
@@ -150,13 +156,49 @@ def _activity(fields: tuple[str, ...]) -> Activity | None:
     if code == "CIL" and symbol:
         return Activity(_day(at), symbol, "cash_in_lieu", Decimal(0))
     trade = code in {"BUY", "SELL"}
-    if not trade and (code in OPTION_CODES or code in CASH_CODES or not quantity.strip("0.")):
+    moves_shares = quantity.strip("0.") or (symbol and code in SHARE_CODES | SPLIT_CODES)
+    if not trade and (code in OPTION_CODES or code in CASH_CODES or not moves_shares):
         return None
     if not _SYMBOL.match(symbol):
         raise ValueError(f"{code or 'share'} row has no usable instrument")
     if trade:
         return _trade(_day(at), symbol, code, quantity, price, amount)
-    return _share_event(_day(at), symbol, code, quantity)
+    return _share_event(_day(at), symbol, code, quantity, amount)
+
+
+def _row_key(fields: tuple[str, ...]) -> tuple:
+    """Identify a row by its values: descriptions and number formats can differ between exports."""
+    def value(parse, raw):
+        try:
+            return parse(raw)
+        except ValueError:
+            return raw
+
+    at, _process, _settle, instrument, _description, code, quantity, price, amount = fields
+    return (value(_day, at), instrument.upper(), code.upper(), value(_decimal, quantity.upper()),
+            value(_money, price), value(_money, amount))
+
+
+def _disagreements(exports: list[tuple[str, set]]):
+    """Yield (problem, symbols) for every two files that contradict each other.
+
+    An export lists everything in its dates, so of two exports the later one repeats every row the
+    earlier one has in the dates they share. If each has a row the other lacks, a repeated row
+    cannot be told from a separate one on those days.
+    """
+    for (first, left), (second, right) in combinations(exports, 2):
+        if not left or not right:
+            continue
+        days = [{key[0] for key, _copy in rows} for rows in (left, right)]
+        start, end = max(map(min, days)), min(map(max, days))
+        only_left, only_right = ({row for row in rows if start <= row[0][0] <= end}
+                                 for rows in (left - right, right - left))
+        if only_left and only_right:
+            unclear = {key[0] for key, _copy in only_left | only_right}
+            symbols = {key[1] for key, _copy in left | right if key[0] in unclear}
+            when = f"{len(unclear)} dates from {min(unclear)} to {max(unclear)}" if len(unclear) > 1 else min(unclear)
+            yield (f"{first} and {second}: {', '.join(sorted(symbols))}: different rows on {when}, "
+                   "so repeated and separate trades look the same"), symbols
 
 
 def read_activity(paths: list[Path]) -> ActivityFile:
@@ -165,7 +207,8 @@ def read_activity(paths: list[Path]) -> ActivityFile:
     Identical rows inside one file are separate fills. Across files, the nth copy of a row in one
     file is the same fill as the nth copy in another, so the highest count in any file wins.
     """
-    merged: dict[tuple[tuple[str, ...], int], str] = {}
+    merged: dict[tuple[tuple, int], tuple[str, tuple[str, ...]]] = {}
+    exports: list[tuple[str, set]] = []
     problems, unreadable, accounts, total = [], set(), set(), 0
     for path in map(Path, paths):
         records, damaged, types = _read_file(path)
@@ -178,11 +221,14 @@ def read_activity(paths: list[Path]) -> ActivityFile:
             unreadable |= {field for field in fields if _SYMBOL.match(field)}
         total += len(records)
         copies: Counter = Counter()
+        exports.append((path.name, set()))
         for place, fields in records:
-            copies[fields] += 1
-            merged.setdefault((fields, copies[fields]), place)
-    rows, other, days = [], {}, []
-    for (fields, _copy), place in merged.items():
+            key = _row_key(fields)
+            copies[key] += 1
+            merged.setdefault((key, copies[key]), (place, fields))
+            exports[-1][1].add((key, copies[key]))
+    rows, share_rows, other, days = [], set(), {}, []
+    for row, (place, fields) in merged.items():
         symbol, code = fields[3].upper(), fields[5].upper()
         try:
             item = _activity(fields)
@@ -197,6 +243,19 @@ def read_activity(paths: list[Path]) -> ActivityFile:
             continue
         if item is not None:
             rows.append(item)
+            share_rows.add(row)
+    legs = defaultdict(set)
+    for item in rows:
+        if item.kind == "reverse_split":
+            legs[item.day, item.symbol].add(item.quantity > 0)
+    for (day, symbol), added in legs.items():
+        if len(added) == 1:
+            problems.append(f"{symbol}: the reverse split on {day} lists only the shares "
+                            f"{'added' if added == {True} else 'removed'}")
+            unreadable.add(symbol)
+    for problem, symbols in _disagreements([(name, found & share_rows) for name, found in exports]):
+        problems.insert(0, problem)
+        unreadable |= symbols
     rows.sort(key=lambda item: item.day)  # stable, so export order survives within a day
     return ActivityFile(tuple(rows), frozenset(unreadable), other, tuple(problems),
                         min(days, default=None), max(days, default=None), total - len(merged))

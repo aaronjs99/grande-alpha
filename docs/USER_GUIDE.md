@@ -127,8 +127,10 @@ which may be stale; virtual fills omit fees and liquidity and do not establish a
 **Research → Trade history** shows realized results of your real share trades from Robinhood
 account-activity CSV exports. **Choose CSV files** selects every export of one account together,
 ideally from its opening, because missing earlier purchases cannot always be detected. Overlapping
-dates are counted once. Results can be grouped by symbol, month, year or holding time.
-Sales whose cost the files do not prove are excluded and listed with the reason, below the table.
+dates are counted once; if the files disagree about them, the affected symbols are left out.
+Results can be grouped by symbol, month, year or holding time.
+Sales whose cost the files do not prove, and symbols with a row that cannot be used, are excluded and
+listed with the reason, below the table.
 **Export closed lots** saves a new CSV and never replaces a file. Opening the window loads nothing,
 the exports stay unchanged on this PC, and no broker is contacted. Options, dividends and wash
 sales are not included. Use Robinhood's own forms for tax. The same report is available as

@@ -964,6 +964,38 @@ async def check_trades(directory: Path) -> None:
     for damaged in (wrong, unclosed):
         rejected(lambda path=damaged: read_activity([path]))
 
+    def trades(*arguments, code=0):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            require(cli(["records", "trades", *map(str, arguments)]) == code, "Trade history exit code is wrong")
+        return output.getvalue()
+
+    # A row whose text or number format changed between exports is still the same fill.
+    first = export("first.csv", row("3/1/2024", "ACME", "Buy", "10", "$100.00", "($1,000.00)"),
+                   row("3/4/2024", "ACME", "Sell", "10", "$110.00", "$1,100.00"))
+    text, second = first.read_text(encoding="utf-8-sig"), directory / "second.csv"
+    for old, new in (("\n", "\r\n"), ('"ACME\n', '"Acme Holdings\n'), ("3/1/2024", "03/01/2024"), ("1,000", "1000")):
+        second.write_bytes(text.replace(old, new).encode())
+        report = json.loads(trades(first, second, "--json"))
+        require(report["totals"]["realized_pnl"] == "100.00" and report["duplicate_rows"] == 2 and report["complete"],
+                f"A reformatted overlap changed the results: {new!r}")
+    # Each file has a row the other lacks, so a repeated fill and a separate one look the same.
+    second.write_text(text.replace("1,000.00", "1,000.02"), encoding="utf-8")
+    unclear = {"ACME": (first, second)}
+    buy = ("Buy", "100", "$10.00", "($1,000.00)"), ("Sell", "5", "$10.00", "$50.00")
+    for symbol, *event in (("CASH", "MRGS", "10S", "", "$1,500.00"), ("BLANK", "SPL", ""), ("ZERO", "ACATI", "0"),
+                           ("ADDED", "SPR", "5"), ("REMOVED", "SPR", "100S")):
+        unclear[symbol] = (export(f"{symbol}.csv", row("3/1/2024", symbol, *buy[0]), row("3/2/2024", symbol, *event),
+                                  row("3/3/2024", symbol, *buy[0]), row("3/4/2024", symbol, *buy[1])),)
+    for symbol, paths in unclear.items():
+        report = json.loads(trades(*paths, "--json"))
+        require(not report["groups"] and not report["complete"] and symbol in report["excluded"]["symbols"]
+                and symbol in str(report["problems"]), f"An undecidable history was reported as known: {symbol}")
+    lots = directory / "none.csv"
+    require("REMOVED" in trades(*paths, "--lots-csv", lots, code=2) and not lots.exists()
+            and "+$100.00" in trades(first, "--lots-csv", target, code=2) and target.read_bytes() == saved,
+            "A failed closed-lot export hid the report")
+
     app = QApplication.instance() or QApplication([])
     window = SessionWindow(directory, auto_probe=False)
     window.status_timer.stop()

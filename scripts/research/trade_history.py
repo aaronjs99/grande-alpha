@@ -36,7 +36,7 @@ NO_COST = "shares arrived without a recorded cost"
 PARTIAL_TRANSFER = "only part of the position was transferred out"
 MISSING_SHARES = "more shares left than the files show arriving"
 UNCLEAR_SPLIT = "a split does not match the recorded shares"
-UNREADABLE = "a row could not be read"
+LISTED_PROBLEM = "see the problems listed"
 
 
 @dataclass(frozen=True)
@@ -129,7 +129,7 @@ class _Position:
         self.lots: deque[_Lot] = deque()
         self.sales: dict[date, list[ClosedLot]] = {}
         self.proceeds: dict[date, Decimal] = defaultdict(Decimal)
-        self.permanent_doubt = UNREADABLE if unreadable else ""
+        self.permanent_doubt = LISTED_PROBLEM if unreadable else ""
         self.doubt = self.permanent_doubt
         self.cash_in_lieu = cash_in_lieu
         self.shortage_day: date | None = None
@@ -391,8 +391,8 @@ def report_notes(report: dict, *, max_problems: int = 20) -> list[str]:
     if report["duplicate_rows"]:
         notes.append(f"Ignored {_count(report['duplicate_rows'], 'row')} repeated across overlapping files.")
     if problems := report["problems"]:
-        notes.append(f"{_count(len(problems), 'row')} could not be used. Results exclude any symbol named there; "
-                     "a row without one may affect other results.")
+        notes.append(f"{_count(len(problems), 'problem')} in these files. Results exclude any symbol named here; "
+                     "a problem without one may affect other results.")
         notes += [f"  {problem}" for problem in problems[:max_problems]]
         if len(problems) > max_problems:
             notes.append(f"  and {len(problems) - max_problems} more.")
