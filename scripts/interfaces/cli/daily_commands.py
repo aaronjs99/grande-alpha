@@ -7,6 +7,7 @@ import asyncio
 import json
 from pathlib import Path
 
+from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.interfaces.cli.cli_table import format_table
 from grande_alpha.interfaces.cli.parser_common import output_options
 from grande_alpha.interfaces.cli.render import print_json
@@ -96,8 +97,7 @@ def command_daily_compare(args: argparse.Namespace) -> int:
         raise FileExistsError(f"{args.output} already exists; choose a new file name")
     report = compare_daily(load_daily(args.dataset))
     if args.output is not None:
-        with args.output.open("x", encoding="utf-8") as target:
-            target.write(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        write_text_atomic(args.output, json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
     if args.json:
         print_json(report)
         return 0

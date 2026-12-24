@@ -118,6 +118,23 @@ def check_records(directory: Path) -> None:
     rejected(lambda: command_config_show(SimpleNamespace(path=absent, json=True, width=None)))
     require(not absent.exists(), "Inspecting a missing configuration created it")
 
+    from grande_alpha.configuration.config import AppConfig, config_document, load_config, upgrade_config
+
+    # Older files carry broker flags that never did anything: they still load, unchanged on disk.
+    saved, retired = directory / "config.json", {"broker_connection_enabled": False, "live_trading_enabled": True}
+    current = config_document(AppConfig())
+    saved.write_text(json.dumps({**current, "broker": retired}), encoding="utf-8")
+    original = saved.read_bytes()
+    require("broker" not in current and config_document(load_config(saved)) == current, "A retired setting is still in use")
+    require(upgrade_config(saved) is None and saved.read_bytes() == original, "Reading older settings rewrote them")
+    for damaged in ({"live_trading_enabled": "yes"}, {"other": True}, []):
+        saved.write_text(json.dumps({**current, "broker": damaged}), encoding="utf-8")
+        rejected(lambda: load_config(saved))
+    saved.write_text(json.dumps({"cadence_version": 6, "poll_seconds": 2.0, **retired}), encoding="utf-8")
+    original = saved.read_bytes()
+    require(upgrade_config(saved).read_bytes() == original and load_config(saved).data.poll_seconds == 2
+            and "broker" not in load_json(saved, max_bytes=65_536), "An old flat configuration did not upgrade")
+
 
 def check_stop(directory: Path) -> None:
     path = directory / "control.db"
@@ -1032,7 +1049,7 @@ def check_journal(directory: Path, paper: dict) -> dict:
     original = target.read_bytes()
     rejected(lambda: save_journal_csv(journal, target))
     rejected(lambda: save_journal_csv(journal, path, overwrite=True))
-    with patch("grande_alpha.research.paper.journal.os.replace", side_effect=OSError("Interrupted export")):
+    with patch("grande_alpha.configuration.atomic_files.os.replace", side_effect=OSError("Interrupted export")):
         rejected(lambda: save_journal_csv(journal, target, overwrite=True), (OSError,))
     require(target.read_bytes() == original, "Interrupted export destroyed the prior file")
     return read_journal(path, session_id=paper["session_id"])
@@ -1221,9 +1238,9 @@ async def check_trades(directory: Path) -> None:
     history = match_fifo(read_activity([path]))
     target = directory / "lots.csv"
     require(save_closed_lots(history, target) == 6, "Closed lots are missing from the export")
-    saved = target.read_bytes()
-    rejected(lambda: save_closed_lots(history, target))
-    require(target.read_bytes() == saved, "Closed-lot export replaced a file")
+    saved, files = target.read_bytes(), sorted(directory.iterdir())
+    rejected(lambda: save_closed_lots(history, target), (FileExistsError,))
+    require(target.read_bytes() == saved and sorted(directory.iterdir()) == files, "Closed-lot export replaced or left a file")
     wrong, unclosed = directory / "wrong.csv", directory / "unclosed.csv"
     wrong.write_text("Date,Symbol\n1,2\n", encoding="utf-8")
     unclosed.write_text(header + '1/2/2024,"' + row("1/1/2024", "SPY", "Buy", "1", "$1.00", "($1.00)"), encoding="utf-8")

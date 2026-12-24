@@ -14,6 +14,7 @@ from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
+from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.data.robinhood_activity import Activity, ActivityFile
 
 DUST = Decimal("0.000001")  # Robinhood keeps shares to six decimals
@@ -401,7 +402,6 @@ def report_notes(report: dict, *, max_problems: int = 20) -> list[str]:
 
 def save_closed_lots(history: TradeHistory, target: Path) -> int:
     """Write the known closed lots to a new CSV; an existing file is never replaced."""
-    target = Path(target)
     lots = [lot for sale in history.known for lot in sale.lots]
     if not lots:
         raise ValueError("There are no closed lots with a known cost to export")
@@ -411,14 +411,5 @@ def save_closed_lots(history: TradeHistory, target: Path) -> int:
     for lot in sorted(lots, key=lambda lot: (lot.closed, lot.symbol)):
         writer.writerow([lot.symbol, lot.opened, lot.closed, lot.days_held, plain(lot.quantity),
                          *(f"{value:.6f}" for value in (lot.proceeds, lot.cost, lot.pnl))])
-    try:
-        stream = target.open("x", encoding="utf-8", newline="")
-    except FileExistsError as error:
-        raise ValueError(f"{target.name} already exists; choose a new file name") from error
-    try:
-        with stream:
-            stream.write(output.getvalue())
-    except OSError:
-        target.unlink(missing_ok=True)
-        raise
+    write_text_atomic(target, output.getvalue())
     return len(lots)
