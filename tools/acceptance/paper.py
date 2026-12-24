@@ -35,8 +35,9 @@ def _check_themes(window, failure: str) -> None:
             banner = window.banner.grab().toImage()
             require(banner.pixelColor(5, banner.height() // 2) == QColor(warning), f"{theme} error banner lost its warning colour")
             row = window.paper_loop_demo.parentWidget()
-            corner = row.mapTo(window.setup_dialog, QPoint(row.width() - 2, 1))
-            require(window.setup_dialog.grab().toImage().pixelColor(corner) == QColor(card), f"{theme} setup checkbox sits on its own strip")
+            # The whole panel, not the window: without fonts, as in Qt's offscreen mode on Windows, it scrolls sideways.
+            corner = row.mapTo(window.paper_panel, QPoint(row.width() - 2, 1))
+            require(window.paper_panel.grab().toImage().pixelColor(corner) == QColor(card), f"{theme} setup checkbox sits on its own strip")
     window._show_setup("details")
     QApplication.processEvents()
     require(" ".join(window.activity.toPlainText().split()).find(failure.strip()) > 0
