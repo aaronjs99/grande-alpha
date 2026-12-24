@@ -11,7 +11,7 @@ import csv
 import io
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from itertools import combinations
@@ -35,7 +35,7 @@ class Activity:
 
     day: date
     symbol: str
-    kind: str  # buy, sell, split, reverse_split, shares_in, shares_out, cash_in_lieu
+    kind: str  # buy, cancelled_buy, sell, split, reverse_split, shares_in, shares_out, cash_in_lieu
     quantity: Decimal  # negative only for the shares a reverse split removes
     amount: Decimal = Decimal(0)  # cost of a buy or net proceeds of a sale, never negative
 
@@ -123,12 +123,12 @@ def _trade(day: date, symbol: str, code: str, quantity: str, price: str, amount:
     # The amount is net of fees and the price is rounded, so they agree only approximately.
     rounding = Decimal(1).scaleb(each.as_tuple().exponent) / 2
     allowed = max(Decimal(1), shares * each / 100) + shares * rounding
-    wrong_side = cash > 0 if code == "BUY" else cash < 0
+    wrong_side = cash > 0 if code == "BUY" else cash < 0  # a cancelled buy pays its cost back
     if shares <= 0 or each < 0 or wrong_side or abs(abs(cash) - shares * each) > allowed:
         raise ValueError("amount does not agree with side, quantity and price")
     if code == "BUY" and not cash and not each:  # shares received free of charge have no known cost
         return Activity(day, symbol, "shares_in", shares)
-    return Activity(day, symbol, code.lower(), shares, abs(cash))
+    return Activity(day, symbol, "cancelled_buy" if code == "BCXL" else code.lower(), shares, abs(cash))
 
 
 def _share_event(day: date, symbol: str, code: str, quantity: str, amount: str) -> Activity:
@@ -155,7 +155,7 @@ def _activity(fields: tuple[str, ...]) -> Activity | None:
     symbol, code = instrument.upper(), code.upper()
     if code == "CIL" and symbol:
         return Activity(_day(at), symbol, "cash_in_lieu", Decimal(0))
-    trade = code in {"BUY", "SELL"}
+    trade = code in {"BUY", "SELL", "BCXL"}
     moves_shares = quantity.strip("0.") or (symbol and code in SHARE_CODES | SPLIT_CODES)
     if not trade and (code in OPTION_CODES or code in CASH_CODES or not moves_shares):
         return None
@@ -201,6 +201,22 @@ def _disagreements(exports: list[tuple[str, set]]):
                    "so repeated and separate trades look the same"), symbols
 
 
+def _without_cancelled_buys(rows: list[Activity]) -> tuple[list[Activity], list[Activity]]:
+    """Drop each cancelled buy with the buy it cancels; also return cancellations that match none.
+
+    Robinhood corrects a fill by cancelling it and adding it again at the right price.
+    """
+    kept, unmatched = [row for row in rows if row.kind != "cancelled_buy"], []
+    for row in rows:
+        if row.kind == "cancelled_buy":
+            buy = replace(row, kind="buy")
+            if buy in kept:
+                kept.remove(buy)
+            else:
+                unmatched.append(row)
+    return kept, unmatched
+
+
 def read_activity(paths: list[Path]) -> ActivityFile:
     """Merge exports of ONE account; overlapping date ranges are counted once.
 
@@ -244,6 +260,10 @@ def read_activity(paths: list[Path]) -> ActivityFile:
         if item is not None:
             rows.append(item)
             share_rows.add(row)
+    rows, unmatched = _without_cancelled_buys(rows)
+    for item in unmatched:
+        problems.append(f"{item.symbol}: the buy cancelled on {item.day} is not in these files")
+        unreadable.add(item.symbol)
     legs = defaultdict(set)
     for item in rows:
         if item.kind == "reverse_split":

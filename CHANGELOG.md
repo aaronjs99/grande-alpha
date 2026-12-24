@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.1 - 2026-12-24
+
+- Trade history understands Robinhood's `BCXL` rows, which cancel a buy, usually to add it again at a
+  corrected price. One such row used to keep every sale of that symbol out of the results. A
+  cancellation that matches no buy in the files still does, and is listed.
+
 ## 0.24.0 - 2026-12-23
 
 **After updating**

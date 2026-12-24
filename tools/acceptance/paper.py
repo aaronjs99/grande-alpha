@@ -228,6 +228,11 @@ async def check_trades(directory: Path) -> None:
         row("9/3/2024", "OLD", "Sell", "1", "$12.00", "$12.00"),
         row("8/1/2024", "MOVED", "ACATI", "5"),
         row("8/2/2024", "MOVED", "Sell", "5", "$20.00", "$100.00"),
+        # Robinhood corrects a fill by cancelling it and adding it again at the right price.
+        row("7/1/2024", "FIXED", "Buy", "2", "$10.10", "($20.20)"),
+        row("7/1/2024", "FIXED", "BCXL", "2", "$10.10", "$20.20"),
+        row("7/1/2024", "FIXED", "Buy", "2", "$10.00", "($20.00)"),
+        row("7/2/2024", "FIXED", "Sell", "2", "$11.00", "$22.00"),
         row("unknown", "DAMAGED", "Buy", "1", "$5.00", "($5.00)"),
         row("8/1/2024", "DAMAGED", "Buy", "1", "$10.00", "($10.00)"),
         row("8/2/2024", "DAMAGED", "Sell", "1", "$20.00", "$20.00"),
@@ -238,9 +243,9 @@ async def check_trades(directory: Path) -> None:
         require(cli(["records", "trades", str(path), str(path), "--json"]) == 0, "Trade history command failed")
     report = json.loads(output.getvalue())
     results = {group["group"]: group["realized_pnl"] for group in report["groups"]}
-    require(results == {"NVDA": "2000.00", "SAME": "10.00", "FEE": "9.90", "OLD": "2.00", "PART": "0.00"},
+    require(results == {"NVDA": "2000.00", "SAME": "10.00", "FEE": "9.90", "OLD": "2.00", "PART": "0.00", "FIXED": "2.00"},
             f"Realized results are wrong: {results}")
-    require(report["totals"]["realized_pnl"] == "2021.90" and report["duplicate_rows"] == 23,
+    require(report["totals"]["realized_pnl"] == "2023.90" and report["duplicate_rows"] == 27,
             "Overlapping exports changed the results")
     excluded = {symbol: entry["sale_days"] for symbol, entry in report["excluded"]["symbols"].items()}
     require(excluded == {"OLD": 2, "MOVED": 1, "DAMAGED": 1} and not report["complete"],
@@ -253,7 +258,7 @@ async def check_trades(directory: Path) -> None:
 
     history = match_fifo(read_activity([path]))
     target = directory / "lots.csv"
-    require(save_closed_lots(history, target) == 6, "Closed lots are missing from the export")
+    require(save_closed_lots(history, target) == 7, "Closed lots are missing from the export")
     saved, files = target.read_bytes(), sorted(directory.iterdir())
     rejected(lambda: save_closed_lots(history, target), (FileExistsError,))
     require(target.read_bytes() == saved and sorted(directory.iterdir()) == files, "Closed-lot export replaced or left a file")
@@ -289,7 +294,7 @@ async def check_trades(directory: Path) -> None:
             "An older export of the same dates made a full history unknown")
     buy = ("Buy", "100", "$10.00", "($1,000.00)"), ("Sell", "5", "$10.00", "$50.00")
     for symbol, *event in (("CASH", "MRGS", "10S", "", "$1,500.00"), ("BLANK", "SPL", ""), ("ZERO", "ACATI", "0"),
-                           ("ADDED", "SPR", "5"), ("REMOVED", "SPR", "100S")):
+                           ("ADDED", "SPR", "5"), ("OTHER", "BCXL", "100", "$9.00", "$900.00"), ("REMOVED", "SPR", "100S")):
         unclear[symbol] = (export(f"{symbol}.csv", row("3/1/2024", symbol, *buy[0]), row("3/2/2024", symbol, *event),
                                   row("3/3/2024", symbol, *buy[0]), row("3/4/2024", symbol, *buy[1])),)
     for symbol, paths in unclear.items():
@@ -317,7 +322,7 @@ async def check_trades(directory: Path) -> None:
                 "A malformed export did not leave a usable dialog")
         dialog.load([path])
         await dialog._task
-        require(dialog.table.item(dialog.table.rowCount() - 1, 2).text() == "+$2,021.90"
+        require(dialog.table.item(dialog.table.rowCount() - 1, 2).text() == "+$2,023.90"
                 and "MOVED" in dialog.notes.toPlainText(), "Trade history did not show results and exclusions")
         dialog.reject()
     finally:
