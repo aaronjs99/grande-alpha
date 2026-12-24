@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -119,35 +118,3 @@ class UserAuthorizationGate:
             _aware(value["revoked_at"], "Authorization revocation time")
             raise RuntimeError("Authorization has been revoked")
         return True
-
-
-def authorization_template() -> dict:
-    return {"schema_version": 2, "scope_digest": None, "account_number": None,
-            "issued_at": None, "revoked_at": None, "terms": dict(PERSISTENT_TERMS)}
-
-
-def command_authorization_template(args) -> int:
-    print(json.dumps(authorization_template(), indent=2))
-    return 0
-
-
-def command_authorization_check(args) -> int:
-    passed = UserAuthorizationGate(Path(args.permit), args.account)(args.scope_digest)
-    print(json.dumps({"authorized": passed, "orders_submitted": False}, indent=2))
-    return 0
-
-
-def command_authorization_revoke(args) -> int:
-    path = Path(args.permit)
-    value = load_json(path, max_bytes=32_768)
-    if not isinstance(value, dict) or value.get("account_number") != args.account:
-        raise RuntimeError("Authorization does not belong to the exact requested account")
-    if not sys.stdin.isatty():
-        raise RuntimeError("Revocation requires an interactive terminal")
-    phrase = f"REVOKE {args.account}"
-    if input(f"Type {phrase!r} to revoke new-order authority: ").strip() != phrase:
-        raise RuntimeError("Revocation declined")
-    revoke_authorization(path)
-    print(json.dumps({"revoked": True, "orders_cancelled": False,
-                      "positions_closed": False}, indent=2))
-    return 0

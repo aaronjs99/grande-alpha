@@ -34,7 +34,6 @@ class PolicyPosition:
 class PolicyDecision:
     target_symbol: str | None
     reason: str
-    signal_regime: Regime
 
 
 def trading_date(timestamp: datetime, market_hours: str = "regular_hours") -> date:
@@ -129,7 +128,7 @@ class DecisionPolicy:
                     target, reason = None, f"Take-profit reached at {change:.2%}"
             if position.held_minutes is not None and position.held_minutes >= self.config.max_hold_minutes:
                 target, reason = None, f"Maximum hold reached at {position.held_minutes} minutes"
-        return PolicyDecision(target, reason, signal.regime)
+        return PolicyDecision(target, reason)
 
     def trading_window_allowed(self, timestamp: datetime) -> bool:
         return market_session_allowed(

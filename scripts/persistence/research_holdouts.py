@@ -181,27 +181,3 @@ class ResearchHoldoutMethods:
                 WHERE id=? AND status IN ('RESERVED','FROZEN','EVALUATING')""",
                 (holdout_id,),
             )
-
-    def research_holdout(self, holdout_id: int) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._connection.execute(
-                "SELECT * FROM research_holdouts WHERE id=?", (holdout_id,)
-            ).fetchone()
-        if row is None:
-            return None
-        result = dict(row)
-        try:
-            metrics = json.loads(result.pop("metrics_json"))
-        except (TypeError, json.JSONDecodeError):
-            metrics = {}
-        result["metrics"] = metrics if isinstance(metrics, dict) else {}
-        for stored_name, public_name in (
-            ("development_quality_json", "development_quality"),
-            ("holdout_quality_json", "holdout_quality"),
-        ):
-            try:
-                value = json.loads(result.pop(stored_name))
-            except (KeyError, TypeError, json.JSONDecodeError):
-                value = {}
-            result[public_name] = value if isinstance(value, dict) else {}
-        return result
