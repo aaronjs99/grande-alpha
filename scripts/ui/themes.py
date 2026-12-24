@@ -92,6 +92,7 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar:horizontal { background: #edf1f3; height: 8px; margin: 0; }
 QScrollBar::handle:horizontal { background: #bcc9cf; min-width: 30px; border-radius: 4px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 QWidget#chatMessages, QWidget#chatMessageRow, QScrollArea#chatTranscript { background: transparent; border: none; }
 QLabel#chatTitle { font-size: 16pt; font-weight: 750; letter-spacing: 1px; }

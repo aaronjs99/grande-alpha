@@ -86,8 +86,8 @@
 - The unverified-broker exit warning stays until you close it. Opening the app twice says it is
   already open. Old error banners clear, and cancelled comparisons say so.
 - The error banner and the desk's status line use a warning colour when something is wrong. Long
-  activity messages can be read in full, setup checkboxes no longer sit on a grey strip, and the
-  light or dark choice is remembered again.
+  activity messages can be read in full, setup checkboxes no longer sit on a grey strip, scrollbar
+  tracks have no dotted pattern on Windows, and the light or dark choice is remembered again.
 - The paper journal shows full prices and realized P/L.
 - Records commands work before anything has been recorded. `config show` reports a missing `--path`
   and no longer lists two broker settings that never did anything; existing files still load.
