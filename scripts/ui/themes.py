@@ -52,6 +52,7 @@ QLabel#cardTitle { color: #627580; font-size: 9pt; }
 QLabel#cardValue { font-weight: 650; }
 QLabel#settingsDescription { color: #526771; }
 QLabel#deskHeartbeat { color: #16845e; font-weight: 600; }
+QLabel#deskHeartbeat[attention="true"] { color: #825a12; }
 QLabel#validationWarning { color: #825a12; background: #fff5de; border: 1px solid #d8b87b; border-radius: 6px; padding: 8px; }
 
 QFrame#dashboardPanel, QFrame#card { background: #ffffff; border: 1px solid #e1e6e9; border-radius: 8px; }

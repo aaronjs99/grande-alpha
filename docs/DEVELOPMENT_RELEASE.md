@@ -13,7 +13,8 @@ From the repository root:
 .\grande.ps1 verify
 ```
 
-This runs lint, compilation and the local acceptance scenarios in `tools/verify.py`.
+This runs lint, compilation and the local acceptance scenarios. `tools/verify.py` runs them; they
+live by topic in `tools/acceptance/`.
 There is no pytest suite, coverage service or GitHub Actions workflow. For acceptance alone,
 run `python tools/verify.py`. `grande.ps1 doctor` checks readiness; add `-Full` to run this
 verification too, or `-Broker` for an explicit read-only broker sign-in and data check.
@@ -21,7 +22,7 @@ The checklist covers:
 
 - The PowerShell launcher passing named `build` and `install` options on and refusing unknown ones,
   with stand-in scripts. This step is skipped, and says so, when PowerShell is not installed.
-- Offscreen desktop startup, narrow setup and empty journal without starting a worker.
+- Offscreen desktop startup, narrow setup, empty journal and Trade history without starting a worker.
 - Strict JSON inputs in the accepted encodings, incomplete candidate rejection and source-preserving edits.
 - Read-only records that neither initialize missing databases nor change saved files, and that
   treat a database holding only worker control as empty. A missing `config show --path` is refused.

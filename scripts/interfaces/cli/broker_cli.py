@@ -44,9 +44,14 @@ def command_broker_forget(_args: Any) -> int:
     lock = ProcessLock(data_dir() / "app.lock")
     if not lock.acquire():
         raise RuntimeError("The local worker is running; use session shutdown, then forget the sign-in")
+    # A refresh in another command would save the sign-in again after it was removed.
+    sign_in = ProcessLock(data_dir() / "sign-in.lock")
     try:
+        if not sign_in.acquire():
+            raise RuntimeError("Another GRANDE Alpha command is renewing the sign-in; try again in a moment")
         removed = CredentialTokenStorage().clear()
     finally:
+        sign_in.release()
         lock.release()
     print(json.dumps({
         "stored_sign_in_removed": removed, "provider_access_revoked": False, "orders_cancelled": False,

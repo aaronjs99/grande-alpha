@@ -1,0 +1,325 @@
+"""Paper ledger, journal and trade history."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import json
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from grande_alpha.execution.session_runtime import BrokerSessionRuntime
+from grande_alpha.execution.session_worker import SessionWorker
+from grande_alpha.execution.worker_control import WorkerControlStore
+from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlServer
+from grande_alpha.research.paper.journal import read_journal, save_journal_csv
+
+from .common import rejected, require
+
+
+def _check_themes(window, failure: str) -> None:
+    """Switch to dark and back; the banner, setup rows and activity log must stay readable."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QApplication
+
+    saved = {}
+    window._show_setup("paper")
+    window.setup_dialog.resize(370, 660)
+    with patch("grande_alpha.ui.session_window.appearance_settings", return_value=SimpleNamespace(setValue=saved.__setitem__)):
+        for theme, warning, card in (("dark", "#2b2315", "#14212c"), ("light", "#fff5de", "#ffffff")):
+            window._toggle_theme()
+            require(saved == {"theme": theme}, "The chosen theme was not saved")
+            banner = window.banner.grab().toImage()
+            require(banner.pixelColor(5, banner.height() // 2) == QColor(warning), f"{theme} error banner lost its warning colour")
+            row = window.paper_loop_demo.parentWidget()
+            corner = row.mapTo(window.setup_dialog, QPoint(row.width() - 2, 1))
+            require(window.setup_dialog.grab().toImage().pixelColor(corner) == QColor(card), f"{theme} setup checkbox sits on its own strip")
+    window._show_setup("details")
+    QApplication.processEvents()
+    require(" ".join(window.activity.toPlainText().split()).find(failure.strip()) > 0
+            and window.activity.horizontalScrollBar().maximum() == 0, "A long activity line cannot be read in a narrow window")
+    window.setup_dialog.hide()
+
+
+def check_journal(directory: Path, paper: dict) -> dict:
+    path = directory / "agent-paper.db"
+    journal = read_journal(path, session_id=paper["session_id"], limit=2)
+    require(journal["fill_count"] == 4 and len(journal["fills"]) == 2, "Saved fill pagination failed")
+    older = read_journal(path, session_id=paper["session_id"], before=journal["next_before"], limit=2)
+    require(len(older["fills"]) == 2 and older["next_before"] is None, "Older fills are missing")
+    require(journal["session"]["equity"] == paper["equity"], "Saved equity differs from the desk")
+    target = directory / "fills.csv"
+    save_journal_csv(journal, target)
+    with target.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    require(len(rows) == 2, "Export included fills outside the loaded page")
+    for row, fill in zip(rows, journal["fills"], strict=True):
+        require(all(row[key] == fill[key] for key in ("quantity", "price", "realized_pnl")), "CSV rounded saved decimals")
+    original = target.read_bytes()
+    rejected(lambda: save_journal_csv(journal, target))
+    rejected(lambda: save_journal_csv(journal, path, overwrite=True))
+    with patch("grande_alpha.configuration.atomic_files.os.replace", side_effect=OSError("Interrupted export")):
+        rejected(lambda: save_journal_csv(journal, target, overwrite=True), (OSError,))
+    require(target.read_bytes() == original, "Interrupted export destroyed the prior file")
+    return read_journal(path, session_id=paper["session_id"])
+
+
+async def check_paper(directory: Path) -> None:
+    from PySide6.QtWidgets import QApplication
+
+    from grande_alpha.ui.paper_journal import PaperJournalDialog
+    from grande_alpha.ui.session_window import SessionWindow
+
+    app = QApplication.instance() or QApplication([])
+    control = WorkerControlStore(directory / "grande_alpha.db")
+
+    def no_external(*_args, **_kwargs):
+        raise AssertionError("Paper acceptance attempted another worker or broker connection")
+
+    runtime = BrokerSessionRuntime(directory, control=control, broker_factory=no_external)
+    worker = SessionWorker(control, runtime)
+    server = LocalControlServer(directory, worker.handle)
+    # The fixture server is owned here; a failed probe must not spawn another worker.
+    window = SessionWindow(directory, auto_probe=False, launcher=no_external)
+    window.status_timer.stop()
+    with patch("grande_alpha.execution.worker_ipc._token", return_value="d" * 64), \
+         patch("grande_alpha.research.agent_runtime.DEMO_INTERVAL_SECONDS", .005):
+        try:
+            await server.start()
+            window._client = LocalControlClient(directory)
+            await window._refresh_status(show_errors=False)
+            failure = "Fixture failure from an earlier attempt that is too long for one narrow line. " * 3
+            window._show_error(failure)
+            _check_themes(window, failure)
+            await window._start_paper()
+            require(window.banner.isHidden() and not window.banner.text(), "A new paper start kept an old error on screen")
+            await asyncio.wait_for(runtime.research.agent._task, timeout=8)
+            await window._refresh_status(show_errors=False)
+            paper = window._status["research"]["paper"]
+            require(paper["fill_count"] == 4 and paper["closed_trades"] == 2, "Demo did not complete its four-fill cycle")
+            require(len(window.desk.curve.getData()[0]) > 1, "Paper equity chart did not update")
+            require(not runtime.connected and not control.current().running, "Paper granted broker authority")
+            failed = {**window._status["research"], "phase": "Error", "error": "Could not save session results. Check disk space."}
+            window._render_research_status(failed)
+            require("error" in window.status_notice.text().lower() and "disk space" in window.research_status.text(),
+                    "Paper save failure looked like normal completion")
+            window._render_research_status({**failed, "phase": "Disconnected", "error": ""})
+            require("disconnected" in window.status_notice.text().lower()
+                    and window.status_notice.property("attention") is True, "Disconnected paper looked successfully saved")
+            from grande_alpha.ui.strategy_comparison import StrategyComparisonDialog
+
+            with patch("grande_alpha.ui.strategy_comparison.Path.glob", side_effect=PermissionError("Fixture cache unavailable")):
+                comparison = StrategyComparisonDialog(window)
+            require(comparison.path is None and comparison.choose.isEnabled(), "Unavailable cache blocked manual history choice")
+            comparison._open_download()
+            download = comparison._download_dialog
+            require(download.interval.currentData() == "5m" and download.days.value() == 60,
+                    "History download did not default to a bounded window")
+            require(not download.download_button.isEnabled() and not download.allow_download.isChecked(),
+                    "Opening history setup silently allowed a network request")
+            require(download.secret.echoMode().name == "Password", "History setup exposed its secret field")
+            import httpx
+
+            from grande_alpha.domain.policy import EASTERN
+            from grande_alpha.research.alpaca_history import AlpacaHistoricalDataProvider, history_window
+
+            day = history_window(60)[1].astimezone(EASTERN).date()
+            stamp = datetime(day.year, day.month, day.day, 9, 30, tzinfo=EASTERN)
+            rows = [{"t": stamp.isoformat(), "o": 100, "h": 101, "l": 99, "c": 100, "v": 500}]
+            transport = httpx.MockTransport(lambda _request: httpx.Response(
+                200, json={"bars": {symbol: rows for symbol in ("QQQ", "TQQQ", "SQQQ")}, "next_page_token": None}))
+
+            def provider(**kwargs):
+                return AlpacaHistoricalDataProvider(transport=transport, **kwargs)
+
+            download.key.setText("fixture")
+            download.secret.setText("PRIVATE_SECRET")
+            download.remember.setChecked(False)
+            download.allow_download.setChecked(True)
+            with patch("grande_alpha.ui.history_download.AlpacaHistoricalDataProvider", side_effect=provider):
+                download.download_button.click()
+                await download._task
+            require(comparison.path is not None and comparison.path.is_file() and comparison.run_button.isEnabled(),
+                    "Downloaded history did not reach Compare")
+            require(not download.key.text() and not download.secret.text(), "Completed download retained typed keys")
+            comparing = asyncio.Event()
+
+            async def compare(_function):
+                comparing.set()
+                await asyncio.Event().wait()
+
+            with patch("grande_alpha.ui.strategy_comparison.asyncio.to_thread", new=compare):
+                comparison.start()
+                await comparing.wait()
+                comparison.reject()
+                require("cancelled" in comparison.status.text().lower(), "Closed comparison still looked active")
+                comparison._task.cancel()
+                await asyncio.gather(comparison._task, return_exceptions=True)
+            journal = check_journal(directory, paper)
+            dialog = PaperJournalDialog(window)
+            dialog._render(journal)
+            dialog._set_busy(False)
+            require(dialog.table.rowCount() == 4 and dialog.export_button.isEnabled(), "Saved journal did not render")
+            require(dialog.table.horizontalHeaderItem(1).text() == "Demo time", "Demo time label regressed")
+            dialog.reject()
+            window.paper_loop_demo.setChecked(True)
+            await window._start_paper()
+            await asyncio.sleep(.025)
+            await window._stop()
+            require(not runtime.research.agent.snapshot.running and not control.current().running, "STOP left paper running")
+        finally:
+            await server.close()
+            await worker.close()
+            control.close()
+            window._closing = True
+            window.close()
+            app.processEvents()
+
+
+async def check_trades(directory: Path) -> None:
+    import contextlib
+    import io
+
+    from PySide6.QtWidgets import QApplication
+
+    from grande_alpha.cli import main as cli
+    from grande_alpha.data.robinhood_activity import read_activity
+    from grande_alpha.research.trade_history import match_fifo, save_closed_lots
+    from grande_alpha.ui.session_window import SessionWindow
+
+    header = "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
+
+    def row(day, symbol, code, quantity, price="", amount=""):
+        return f'{day},{day},{day},{symbol},"{symbol}\nCUSIP: 0",{code},{quantity},"{price}","{amount}"\n'
+
+    def export(name, *oldest_first):  # real exports are newest first and end with a disclaimer row
+        path = directory / name
+        path.write_text(header + "".join(oldest_first[::-1]) + '\n"","","","","","","","","","Disclaimer"\n',
+                        encoding="utf-8-sig")
+        return path
+
+    path = export(
+        "activity.csv",
+        # A 10:1 split keeps its cost; a sale uses the net amount, not quantity times price.
+        row("6/3/2024", "NVDA", "Buy", "10", "$1,000.00", "($10,000.00)"),
+        row("6/10/2024", "NVDA", "SPL", "90"),
+        row("6/12/2024", "NVDA", "Sell", "100", "$120.00", "$12,000.00"),
+        row("7/1/2024", "FEE", "Buy", "10", "$9.00", "($90.00)"),
+        row("7/2/2024", "FEE", "Sell", "10", "$10.00", "$99.90"),
+        # Identical fills around a dearer one must stay in order: 10 + 20 is sold first.
+        row("7/1/2024", "SAME", "Buy", "1", "$10.00", "($10.00)"),
+        row("7/1/2024", "SAME", "Buy", "1", "$20.00", "($20.00)"),
+        row("7/1/2024", "SAME", "Buy", "1", "$10.00", "($10.00)"),
+        row("7/2/2024", "SAME", "Sell", "2", "$20.00", "$40.00"),
+        # Split rows are rounded to four decimals while shares keep six.
+        row("7/1/2024", "PART", "Buy", "12.345678", "$1.00", "($12.35)"),
+        row("7/2/2024", "PART", "SPR", "12.3457S"),
+        row("7/2/2024", "PART", "SPR", "1.2346"),
+        row("7/3/2024", "PART", "Sell", "1.234567", "$10.00", "$12.35"),
+        # Selling 8 of 3 recorded shares proves the earlier sale also used unrecorded shares.
+        row("8/1/2024", "OLD", "Buy", "5", "$10.00", "($50.00)"),
+        row("8/2/2024", "OLD", "Sell", "2", "$20.00", "$40.00"),
+        row("8/5/2024", "OLD", "Sell", "8", "$20.00", "$160.00"),
+        row("9/2/2024", "OLD", "Buy", "1", "$10.00", "($10.00)"),
+        row("9/3/2024", "OLD", "Sell", "1", "$12.00", "$12.00"),
+        row("8/1/2024", "MOVED", "ACATI", "5"),
+        row("8/2/2024", "MOVED", "Sell", "5", "$20.00", "$100.00"),
+        row("unknown", "DAMAGED", "Buy", "1", "$5.00", "($5.00)"),
+        row("8/1/2024", "DAMAGED", "Buy", "1", "$10.00", "($10.00)"),
+        row("8/2/2024", "DAMAGED", "Sell", "1", "$20.00", "$20.00"),
+    )
+    original, files = path.read_bytes(), sorted(directory.iterdir())
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        require(cli(["records", "trades", str(path), str(path), "--json"]) == 0, "Trade history command failed")
+    report = json.loads(output.getvalue())
+    results = {group["group"]: group["realized_pnl"] for group in report["groups"]}
+    require(results == {"NVDA": "2000.00", "SAME": "10.00", "FEE": "9.90", "OLD": "2.00", "PART": "0.00"},
+            f"Realized results are wrong: {results}")
+    require(report["totals"]["realized_pnl"] == "2021.90" and report["duplicate_rows"] == 23,
+            "Overlapping exports changed the results")
+    excluded = {symbol: entry["sale_days"] for symbol, entry in report["excluded"]["symbols"].items()}
+    require(excluded == {"OLD": 2, "MOVED": 1, "DAMAGED": 1} and not report["complete"],
+            f"Sales with an unknown cost were not excluded: {excluded}")
+    require(report["open"] == [{"symbol": "SAME", "quantity": "1", "cost": "10.00"}],
+            f"Remaining shares are wrong: {report['open']}")
+    require(report["assumed_flat"] == ["OLD"] and len(report["problems"]) == 1, "Uncertain history was not disclosed")
+    require(path.read_bytes() == original and sorted(directory.iterdir()) == files,
+            "Reading trade history changed or created files")
+
+    history = match_fifo(read_activity([path]))
+    target = directory / "lots.csv"
+    require(save_closed_lots(history, target) == 6, "Closed lots are missing from the export")
+    saved, files = target.read_bytes(), sorted(directory.iterdir())
+    rejected(lambda: save_closed_lots(history, target), (FileExistsError,))
+    require(target.read_bytes() == saved and sorted(directory.iterdir()) == files, "Closed-lot export replaced or left a file")
+    wrong, unclosed = directory / "wrong.csv", directory / "unclosed.csv"
+    wrong.write_text("Date,Symbol\n1,2\n", encoding="utf-8")
+    unclosed.write_text(header + '1/2/2024,"' + row("1/1/2024", "SPY", "Buy", "1", "$1.00", "($1.00)"), encoding="utf-8")
+    for damaged in (wrong, unclosed):
+        rejected(lambda path=damaged: read_activity([path]))
+
+    def trades(*arguments, code=0):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            require(cli(["records", "trades", *map(str, arguments)]) == code, "Trade history exit code is wrong")
+        return output.getvalue()
+
+    # A row whose text or number format changed between exports is still the same fill.
+    first = export("first.csv", row("3/1/2024", "ACME", "Buy", "10", "$100.00", "($1,000.00)"),
+                   row("3/4/2024", "ACME", "Sell", "10", "$110.00", "$1,100.00"))
+    text, second = first.read_text(encoding="utf-8-sig"), directory / "second.csv"
+    for old, new in (("\n", "\r\n"), ('"ACME\n', '"Acme Holdings\n'), ("3/1/2024", "03/01/2024"), ("1,000", "1000")):
+        second.write_bytes(text.replace(old, new).encode())
+        report = json.loads(trades(first, second, "--json"))
+        require(report["totals"]["realized_pnl"] == "100.00" and report["duplicate_rows"] == 2 and report["complete"],
+                f"A reformatted overlap changed the results: {new!r}")
+    # Each file has a row the other lacks, so a repeated fill and a separate one look the same.
+    second.write_text(text.replace("1,000.00", "1,000.02"), encoding="utf-8")
+    # A later export repeats every earlier row in the dates they share, so a missing one is a conflict too.
+    buys = [row(f"5/{day}/2024", "GONE", "Buy", "1", "$10.00", "($10.00)") for day in (1, 2, 3)]
+    sale = row("5/6/2024", "GONE", "Sell", "1", "$12.00", "$12.00")
+    earlier, later = export("earlier.csv", *buys[:2]), export("later.csv", buys[0], sale)
+    unclear = {"ACME": (first, second), "GONE": (later, earlier)}
+    require(json.loads(trades(earlier, export("whole.csv", *buys, sale), "--json"))["complete"],
+            "An older export of the same dates made a full history unknown")
+    buy = ("Buy", "100", "$10.00", "($1,000.00)"), ("Sell", "5", "$10.00", "$50.00")
+    for symbol, *event in (("CASH", "MRGS", "10S", "", "$1,500.00"), ("BLANK", "SPL", ""), ("ZERO", "ACATI", "0"),
+                           ("ADDED", "SPR", "5"), ("REMOVED", "SPR", "100S")):
+        unclear[symbol] = (export(f"{symbol}.csv", row("3/1/2024", symbol, *buy[0]), row("3/2/2024", symbol, *event),
+                                  row("3/3/2024", symbol, *buy[0]), row("3/4/2024", symbol, *buy[1])),)
+    for symbol, paths in unclear.items():
+        report = json.loads(trades(*paths, "--json"))
+        require(not report["groups"] and not report["complete"] and symbol in report["excluded"]["symbols"]
+                and symbol in str(report["problems"]), f"An undecidable history was reported as known: {symbol}")
+    odd = export("odd.csv", row("3/1/2024", "ODD", "", "5", "", "$9.00"))
+    require("code (blank) with a share quantity is not recognised" in trades(odd, "--json"),
+            "An unknown code was described as a share movement")
+    lots = directory / "none.csv"
+    require("REMOVED" in trades(*paths, "--lots-csv", lots, code=2) and not lots.exists()
+            and "+$100.00" in trades(first, "--lots-csv", target, code=2) and target.read_bytes() == saved,
+            "A failed closed-lot export hid the report")
+
+    app = QApplication.instance() or QApplication([])
+    window = SessionWindow(directory, auto_probe=False)
+    window.status_timer.stop()
+    try:
+        window._show_trade_history()
+        dialog = window._trades_dialog
+        require(dialog._task is None and not dialog.export_button.isEnabled(), "Opening trade history loaded a file")
+        dialog.load([wrong])
+        await dialog._task
+        require("missing columns" in dialog.status.text() and dialog.choose_button.isEnabled(),
+                "A malformed export did not leave a usable dialog")
+        dialog.load([path])
+        await dialog._task
+        require(dialog.table.item(dialog.table.rowCount() - 1, 2).text() == "+$2,021.90"
+                and "MOVED" in dialog.notes.toPlainText(), "Trade history did not show results and exclusions")
+        dialog.reject()
+    finally:
+        window._closing = True
+        window.close()
+        app.processEvents()

@@ -71,9 +71,9 @@ class SessionStatus:
         age = self._age_text(self._last_status_at)
         previous = f"Last worker response {age}. " if age is not None else ""
         guidance = previous + status["guidance"]
-        self.status_notice.setText("Worker unavailable · " + (
+        self._set_status_notice("Worker unavailable · " + (
             "local stop saved" if status.get("local_stop_recorded") is True else "trading unverified"
-        ))
+        ), attention=True)
         self.status_notice.setToolTip(guidance)
         self.recovery_detail.setText(guidance)
         self.connect_detail.setText(status["guidance"])
@@ -87,6 +87,13 @@ class SessionStatus:
         if was_reachable:
             self._log("warning", "Worker is unreachable; trading and broker state are unverified.")
         self._refresh_controls()
+
+    def _set_status_notice(self, text: str, *, attention: bool = False) -> None:
+        self.status_notice.setText(text)
+        if self.status_notice.property("attention") != attention:
+            self.status_notice.setProperty("attention", attention)
+            self.status_notice.style().unpolish(self.status_notice)
+            self.status_notice.style().polish(self.status_notice)
 
     def _apply_status(self, status: dict[str, Any]) -> None:
         current_generation = self._status.get("generation")
@@ -314,15 +321,18 @@ class SessionStatus:
             report = research if isinstance(research, dict) else {}
             paper = report.get("paper") or {}
             mode = "Paper" if paper.get("active") is True else "Research"
-            self.status_notice.setText(
-                f"● Trading · {self._status.get('phase') or 'Running'}" if self._status.get("running") is True else
+            trading = self._status.get("running") is True
+            active = trading or report.get("running") is True
+            self._set_status_notice(
+                f"● Trading · {self._status.get('phase') or 'Running'}" if trading else
                 f"● {mode} · {report.get('phase') or 'Running'}" if report.get("running") is True else
                 "○ Paper error · check session details" if paper and report.get("phase") == "Error" else
                 "○ Paper disconnected · reconnect to resume" if paper and report.get("phase") == "Disconnected" else
                 "○ Demo complete · paper saved" if paper.get("source") == "demo" and report.get("phase") == "Demo complete" else
                 "○ Paper stopped · saved" if paper.get("session_id") else
                 "○ Connected · trading stopped" if self._status.get("connected") is True else
-                "○ Worker ready · broker not connected"
+                "○ Worker ready · broker not connected",
+                attention=not active and bool(paper) and report.get("phase") in {"Error", "Disconnected"},
             )
         if self._status.get("worker_reachable") is False:
             self.research_status.setText("Research and paper status unverified · worker unreachable")

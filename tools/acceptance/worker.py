@@ -1,0 +1,134 @@
+"""The packaged or source worker as a real child process, with synthetic paper only."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError
+from grande_alpha.research.paper.journal import read_journal
+
+from .common import PAPER, require
+from .paper import check_journal
+
+
+def check_worker(executable: Path | None) -> None:
+    """Exercise only synthetic operations in an isolated child worker."""
+    import keyring
+
+    from grande_alpha.execution.worker_ipc import _TOKEN_SERVICE, _channel_id
+    from grande_alpha.ui.session_window import SessionWindow
+
+    if os.name == "nt":
+        from keyring.backends.Windows import WinVaultKeyring
+        keyring.set_keyring(WinVaultKeyring())
+    if executable is not None:
+        require(executable.is_file(), "Packaged executable is missing")
+    command = [str(executable)] if executable is not None else [sys.executable, "-m", "grande_alpha.app"]
+    label = "packaged paper" if executable is not None else "source worker paper"
+    with tempfile.TemporaryDirectory(prefix="ga-packaged-paper-") as scratch:
+        directory = Path(scratch)
+        channel = _channel_id(directory)
+        had_credential = keyring.get_password(_TOKEN_SERVICE, channel) is not None if os.name == "nt" else False
+        client = LocalControlClient(directory)
+        process = None
+
+        def request(operation, payload=None):
+            require(operation in {"status", "research_paper_start", "research_paper_stop", "stop", "shutdown"},
+                    "Acceptance attempted an unauthorized operation")
+            return client.request(operation, payload or {}, timeout_seconds=6)
+
+        def status():
+            result = request("status")
+            require(not result["connected"] and not result["running"] and result["broker_context_seen"] is False,
+                    "Synthetic worker acquired broker context or trading authority")
+            require(result["research"]["orders_available"] is False, "Paper exposed broker orders")
+            return result
+
+        def launch():
+            nonlocal process
+            process = subprocess.Popen([*command, "--worker", "--data-dir", str(directory), "--no-recovery"],
+                                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            deadline = time.monotonic() + 20
+            while True:
+                require(process.poll() is None, "Worker exited during startup")
+                try:
+                    return status()
+                except LocalControlError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.2)
+
+        def shutdown():
+            result = request("shutdown")
+            require(result["stopped"] is True and result["process_exiting"] is True, "Worker shutdown failed")
+            require(result["broker_check_required"] is False and result["broker_verified"] is False,
+                    "Paper shutdown reported incorrect broker state")
+            require(SessionWindow._cleanup_warning(result) == "", "Paper-only exit incorrectly warned")
+            process.wait(timeout=15)
+            require(process.returncode == 0, "Packaged worker exited with an error")
+
+        try:
+            require(not launch()["research"]["running"], "Fresh worker automatically resumed research")
+            require(request("research_paper_start", PAPER)["running"] is True, "Packaged paper did not start")
+            deadline = time.monotonic() + 45
+            while True:
+                current = status()
+                if current["research"]["phase"] == "Demo complete":
+                    break
+                require(current["research"]["phase"] != "Error", "Packaged demo reported an error")
+                require(time.monotonic() < deadline, "Packaged demo timed out")
+                time.sleep(.5)
+            paper = current["research"]["paper"]
+            require(paper["fill_count"] == 4 and paper["closed_trades"] == 2, "Packaged demo fills are incomplete")
+            require(not paper["active"] and paper["pending_count"] == 0 and paper["position_count"] == 0,
+                    "Completed demo retained virtual orders or positions")
+            journal = check_journal(directory, paper)
+            shutdown()
+            require(not launch()["research"]["running"], "Restart automatically resumed research")
+            require(read_journal(directory / "agent-paper.db", session_id=paper["session_id"])["fills"] == journal["fills"],
+                    "Restart lost saved fills")
+            request("research_paper_start", {**PAPER, "loop_demo": True})
+            deadline = time.monotonic() + 20
+            while status()["research"]["paper"]["fill_count"] < 2:
+                require(time.monotonic() < deadline, "Repeating paper did not produce entries")
+                time.sleep(.5)
+            stopped = request("research_paper_stop")
+            require(not stopped["running"] and not stopped["paper"]["active"], "Paper Stop failed")
+            count = stopped["paper"]["fill_count"]
+            time.sleep(1.2)
+            stopped = request("stop")
+            require(not stopped["research"]["running"] and stopped["research"]["paper"]["fill_count"] == count,
+                    "Global Stop failed or paper continued filling")
+            shutdown()
+            launch()
+            request("research_paper_start", {**PAPER, "loop_demo": True})
+            deadline = time.monotonic() + 20
+            while True:
+                crash_paper = status()["research"]["paper"]
+                if crash_paper["fill_count"] >= 2:
+                    break
+                require(time.monotonic() < deadline, "Crash fixture did not save its virtual entries")
+                time.sleep(.5)
+            # Terminate only this owned synthetic child, then inspect durable recovery.
+            process.terminate()
+            process.wait(timeout=10)
+            require(not launch()["research"]["running"], "Crash recovery automatically resumed paper")
+            recovered = read_journal(directory / "agent-paper.db", session_id=crash_paper["session_id"])
+            require(recovered["fill_count"] >= crash_paper["fill_count"], "Crash lost committed paper fills")
+            shutdown()
+            print(f"PASS {label}: 4 fills, equity {paper['equity']}; journal/CSV, Stop, restart, crash, exit", flush=True)
+        finally:
+            if process is not None and process.poll() is None:
+                try:
+                    request("shutdown")
+                    process.wait(timeout=10)
+                except Exception:
+                    process.terminate()
+                    process.wait(timeout=5)
+            if os.name == "nt" and not had_credential and keyring.get_password(_TOKEN_SERVICE, channel) is not None:
+                keyring.delete_password(_TOKEN_SERVICE, channel)

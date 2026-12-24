@@ -520,8 +520,9 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 if not self.continuous_paper:
                     self._consume_paper(decisions, settings)
                 report = self.paper_context()
+                profit = float(report["total_pnl"])
                 self._handoff("ZARA", "NOVA + ORIN", f"Virtual equity ${float(report['equity']):,.2f} · "
-                              f"P&L ${float(report['total_pnl']):+,.2f} · {report['pending_count']} pending", "BOOK")
+                              f"P&L {'-' if profit < 0 else '+'}${abs(profit):,.2f} · {report['pending_count']} pending", "BOOK")
             else:
                 self._handoff("RUNE", "ZARA", "Research cycle recorded; paper trading is off", "BOOK")
             team = dict(self.snapshot.team_status)

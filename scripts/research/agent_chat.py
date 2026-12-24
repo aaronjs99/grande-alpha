@@ -1,4 +1,4 @@
-"""Antonio's local research chat, adapted to read-only shared-worker snapshots."""
+"""Optional chat with a local model about a read-only snapshot of the worker's paper session."""
 
 from __future__ import annotations
 

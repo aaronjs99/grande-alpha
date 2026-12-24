@@ -23,6 +23,7 @@ from mcp.shared.auth import (
     ProtectedResourceMetadata,
 )
 
+from grande_alpha.broker.base import LocalBrokerError
 from grande_alpha.configuration.config import data_dir
 from grande_alpha.execution.process_lock import ProcessLock
 
@@ -259,7 +260,9 @@ class StoredOAuthProvider(OAuthClientProvider):
         await self._lock_sign_in()
         try:
             stored = await self.context.storage.get_tokens()
-            if (stored is not None and stored.refresh_token and self.context.current_tokens is not None
+            if stored is None:
+                raise LocalBrokerError("The Robinhood sign-in was removed from this computer; connect again")
+            if (stored.refresh_token and self.context.current_tokens is not None
                     and stored.refresh_token != self.context.current_tokens.refresh_token):
                 self.context.current_tokens = stored
             self._refresh_request = await super()._refresh_token()

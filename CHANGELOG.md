@@ -51,6 +51,14 @@
 - A broker read or order review that gets no answer, or a dropped or expired connection, no longer
   ends a session: GRANDE reconnects without a browser sign-in and asks again. It never does so after
   Stop or a disconnect, never resends an order, and stops if Robinhood's tools have changed.
+- Every due exit gets its turn: slow checks, the order rate limit or an order the broker keeps
+  rejecting can no longer hold up another exit indefinitely.
+- Only failures known to be safe are repeated. The wording of an error can no longer cause a
+  cancellation or placement to be sent again.
+- Two GRANDE programs no longer collide when they refresh the Robinhood sign-in at the same moment,
+  and a sign-in you removed with `broker forget` is never saved again.
+- Start and resume refuse a decision interval above 360 seconds saved by an earlier version and ask
+  for a new review.
 - An order that carries GRANDE's exact reference is reconciled even when this computer's clock is
   ahead of the broker's; a warning asks you to correct the clock.
 - Connect reports at once when another program uses the sign-in port, and stopping the worker no
@@ -77,14 +85,25 @@
 
 - The unverified-broker exit warning stays until you close it. Opening the app twice says it is
   already open. Old error banners clear, and cancelled comparisons say so.
+- The error banner and the desk's status line use a warning colour when something is wrong. Long
+  activity messages can be read in full, setup checkboxes no longer sit on a grey strip, and the
+  light or dark choice is remembered again.
 - The paper journal shows full prices and realized P/L.
-- Records commands work before anything has been recorded. `config show` marks unused settings and
-  reports a missing `--path`.
+- Records commands work before anything has been recorded. `config show` reports a missing `--path`
+  and no longer lists two broker settings that never did anything; existing files still load.
+- Exports and reports are saved whole or not at all.
+- `grande.ps1 build -PythonExecutable <path>` reaches the builder, and build, release and install
+  refuse options they do not know.
 - `grande.ps1 doctor -Full` and `-Broker` run the checks they name.
 - `--source remote` and `full-daily` work again with their two explicit options.
-- Privacy, security, support and contributor documents match what the software does.
+- Shorter README with current screenshots. The user guide follows the order in which the app is used,
+  and the privacy, security, support and contributor documents match what the software does.
+- Removed the unused crypto order route, the unused stores of the retired ETF route, unused research
+  and desktop code, the retired interface audit with its screenshots, and duplicate icons. Existing
+  databases, settings, approvals and evidence keep working.
 - The local checker gained scenarios for the live engine, broker transport, worker control, research
-  accuracy, trade history, daily research and the decision log. No pytest or CI was added.
+  accuracy, trade history, daily research and the decision log. The scenarios are organised by topic
+  in `tools/acceptance/`; `python tools/verify.py` runs them as before. No pytest or CI was added.
 
 ## 0.23.0 - 2026-11-03
 
