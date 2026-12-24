@@ -105,7 +105,6 @@ class WorkerResearch:
             crypto_quotes=crypto_quotes if broker else no_crypto_quotes,
             equity_scan=broker.discover_equities if broker else no_equity_scan,
             connected=lambda: bool(broker and broker.connected),
-            changed=lambda _snapshot: None,
             log=self.log,
             crypto_account_type=lambda: self.account.brokerage_account_type if self.account else "",
             paper=PaperLedger(self.bridge.path.with_name("agent-paper.db")),

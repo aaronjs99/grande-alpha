@@ -307,15 +307,6 @@ class EarningsObservationStore:
                             (observation["sha256"], observation["provider"], observation["dataset"],
                              observation["symbol"], when.astimezone(UTC).isoformat(), payload))
 
-    def has_preannouncement_consensus(self, symbol: str, announced_at: datetime, sha256: str) -> bool:
-        if announced_at.tzinfo is None or announced_at.utcoffset() is None:
-            raise ValueError("Announcement time must be aware")
-        row = self.db.execute(
-            "SELECT observed_at FROM earnings_observations WHERE sha256=? AND symbol=? "
-            "AND dataset='EARNINGS_ESTIMATES'", (sha256, symbol)
-        ).fetchone()
-        return bool(row and datetime.fromisoformat(row["observed_at"]) < announced_at.astimezone(UTC))
-
     def record_fact(self, fact: dict) -> str:
         required = {"kind", "symbol", "fiscal_period", "basis", "currency", "value",
                     "available_at", "source_sha256"}

@@ -273,4 +273,3 @@ class HistoricalBundle:
 class ChronologicalHoldoutSplit:
     development: HistoricalBundle
     holdout: HistoricalBundle
-    purged_sessions: tuple[str, ...]

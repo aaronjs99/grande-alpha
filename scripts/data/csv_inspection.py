@@ -130,13 +130,3 @@ def inspect_csv_bytes(raw_csv: bytes) -> CsvInspection:
         market_hours=tuple(sorted(coverages)),
         timezone_aware_timestamps=timezone_aware,
     )
-
-
-def inspect_csv(path: Path) -> CsvInspection:
-    """Inspect a CSV from one file read.
-
-    This convenience wrapper is suitable for manifest preparation. Evidence qualification
-    calls :func:`inspect_csv_bytes` and the historical parser on the same byte snapshot.
-    """
-
-    return inspect_csv_bytes(path.read_bytes())

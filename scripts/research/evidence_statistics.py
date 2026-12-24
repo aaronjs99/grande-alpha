@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import random
 import statistics
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 from grande_alpha.domain.market_models import Regime, Signal
 from grande_alpha.domain.policy import session_key
@@ -23,15 +23,6 @@ FORCED_FLATTEN_REASONS = frozenset(
         "SESSION-END VIRTUAL FLAT at regular-session close",
     }
 )
-
-
-@dataclass(frozen=True)
-class RandomControl:
-    trials: int
-    median_return_pct: float
-    percentile_10: float
-    percentile_90: float
-    strategy_percentile: float
 
 
 def probabilistic_sharpe_ratio(
@@ -128,7 +119,8 @@ def random_entry_control(
     strategy_return_pct: float,
     trials: int = 100,
     replay_runner: SandboxReplayRunner | None = None,
-) -> RandomControl:
+) -> float:
+    """Return the strategy's percentile among seeded random entries of the same size and hold."""
     rng = random.Random(config.random_seed + 99)
     if replay_runner is not None and replay_runner.exact_runtime_observation:
         returns = [
@@ -139,7 +131,7 @@ def random_entry_control(
             ).return_pct
             for _ in range(trials)
         ]
-        return _random_control_summary(returns, strategy_return_pct)
+        return _percentile_rank(returns, strategy_return_pct)
 
     grouped = _sessions(bundle)
     hold_bars = max(1, round(config.max_hold_minutes / interval_minutes(bundle.interval)))
@@ -164,7 +156,7 @@ def random_entry_control(
                 costs += 2 * config.commission_per_order
                 pnl += gross - costs
         returns.append(pnl / config.initial_cash * 100.0)
-    return _random_control_summary(returns, strategy_return_pct)
+    return _percentile_rank(returns, strategy_return_pct)
 
 
 def _random_runtime_signals(
@@ -212,18 +204,7 @@ def _random_runtime_signals(
     )
 
 
-def _random_control_summary(
-    returns: list[float],
-    strategy_return_pct: float,
-) -> RandomControl:
+def _percentile_rank(returns: list[float], strategy_return_pct: float) -> float:
     if not returns:
         raise ValueError("Random-entry control requires at least one trial")
-    ordered = sorted(returns)
-    rank = sum(value <= strategy_return_pct for value in ordered) / len(ordered) * 100.0
-    return RandomControl(
-        len(ordered),
-        statistics.median(ordered),
-        ordered[max(0, round(0.10 * (len(ordered) - 1)))],
-        ordered[min(len(ordered) - 1, round(0.90 * (len(ordered) - 1)))],
-        rank,
-    )
+    return sum(value <= strategy_return_pct for value in returns) / len(returns) * 100.0

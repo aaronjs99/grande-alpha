@@ -204,7 +204,7 @@ async def check_broker(directory: Path) -> None:
         return []
 
     agent = AgentRuntime(equity_quotes=unavailable, crypto_pairs=empty, crypto_quotes=unavailable,
-                         equity_scan=empty, connected=lambda: True, changed=lambda _snapshot: None,
+                         equity_scan=empty, connected=lambda: True,
                          log=lambda *_args, **_kwargs: None)
     try:
         await agent.cycle()
@@ -1789,7 +1789,7 @@ async def _paper_cadence(quote_seconds: int, slow_after: int = 0) -> list[str]:
 
     ledger = PaperLedger()
     runtime = AgentRuntime(equity_quotes=quotes, crypto_pairs=empty, crypto_quotes=empty, equity_scan=empty,
-                           connected=lambda: True, changed=lambda _snapshot: None, log=lambda *_a, **_k: None,
+                           connected=lambda: True, log=lambda *_a, **_k: None,
                            clock=lambda: clock[0], paper=ledger)
     runtime.start_paper(AgentSettings(equity_symbols=("ABC",), paper_strategy="adaptive"), "broker_quotes")
     runtime._task.cancel()

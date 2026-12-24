@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from grande_alpha.configuration.json_inputs import load_json
-from grande_alpha.data.runtime_trace_readiness import runtime_trace_readiness as _runtime_trace_readiness
+from grande_alpha.data.runtime_trace_readiness import runtime_trace_readiness
 from grande_alpha.interfaces.cli.cli_table import format_table
 from grande_alpha.interfaces.cli.parser_common import output_options, runtime_trace_options
 from grande_alpha.interfaces.cli.render import print_json as _json
@@ -46,6 +46,7 @@ def _load_json_object(path: Path | None, label: str) -> dict[str, Any] | None:
         raise ValueError(f"{label.capitalize()} must contain one JSON object")
     return payload
 
+
 def _load_runtime_trace_from_data_args(
     args: argparse.Namespace,
     *,
@@ -63,11 +64,12 @@ def _load_runtime_trace_from_data_args(
         end=args.end,
     )
 
+
 def command_data_runtime_trace_audit(args: argparse.Namespace) -> int:
     """Audit one exact trace range without opening the evidence ledger for writes."""
 
     bundle, row_count = _load_runtime_trace_from_data_args(args, include_manifest=True)
-    payload = _runtime_trace_readiness(
+    payload = runtime_trace_readiness(
         bundle,
         quote_row_count=row_count,
         range_start=args.start,
@@ -119,6 +121,7 @@ def command_data_runtime_trace_audit(args: argparse.Namespace) -> int:
             else "\nINPUT NOT READY - do not run Evidence Lab on this range."
         )
     return 0 if payload["input_ready"] else 1
+
 
 def command_data_runtime_trace_manifest_template(args: argparse.Namespace) -> int:
     """Print a range-bound template; never save it or touch the holdout ledger."""

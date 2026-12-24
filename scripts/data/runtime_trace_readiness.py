@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import Any
 
-from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import session_key
+from grande_alpha.research.historical import regular_sessions
 from grande_alpha.research.historical_models import (
     RUNTIME_ANALYSIS_PRICE_SEMANTICS,
     RUNTIME_EXECUTION_PRICE_SEMANTICS,
@@ -35,12 +35,7 @@ def runtime_trace_readiness(
     actual_end = date.fromisoformat(max(actual_sessions))
     expected_start = range_start or actual_start
     expected_end = range_end or actual_end
-    expected_sessions: list[str] = []
-    cursor = expected_start
-    while cursor <= expected_end:
-        if regular_session_times(cursor) is not None:
-            expected_sessions.append(cursor.isoformat())
-        cursor += timedelta(days=1)
+    expected_sessions = regular_sessions(expected_start, expected_end)
     missing_range_sessions = sorted(set(expected_sessions) - actual_sessions)
     interval_seconds = int(bundle.interval[:-1]) if bundle.interval.endswith("s") else 60
     exact_schema = bool(

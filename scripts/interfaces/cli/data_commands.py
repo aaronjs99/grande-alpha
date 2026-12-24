@@ -5,9 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from platformdirs import user_data_path
-
-from grande_alpha.configuration.config import APP_NAME
+from grande_alpha.configuration.config import data_dir
 from grande_alpha.data.data_readiness import (
     DatasetReadinessReport,
     audit_cache_directory,
@@ -18,27 +16,7 @@ from grande_alpha.data.evidence_ledger import audit_evidence_ledger
 from grande_alpha.interfaces.cli.cli_table import format_table
 from grande_alpha.interfaces.cli.parser_common import output_options
 from grande_alpha.interfaces.cli.render import print_json as _json
-
-# Keep the existing import paths available while the runtime-trace implementation
-# lives with its own command group and reusable data qualification function.
-from grande_alpha.interfaces.cli.runtime_trace_commands import (
-    _load_json_object as _load_json_object,
-)
-from grande_alpha.interfaces.cli.runtime_trace_commands import (
-    _load_runtime_trace_from_data_args as _load_runtime_trace_from_data_args,
-)
-from grande_alpha.interfaces.cli.runtime_trace_commands import (
-    _runtime_trace_readiness as _runtime_trace_readiness,
-)
-from grande_alpha.interfaces.cli.runtime_trace_commands import (
-    add_runtime_trace_commands,
-)
-from grande_alpha.interfaces.cli.runtime_trace_commands import (
-    command_data_runtime_trace_audit as command_data_runtime_trace_audit,
-)
-from grande_alpha.interfaces.cli.runtime_trace_commands import (
-    command_data_runtime_trace_manifest_template as command_data_runtime_trace_manifest_template,
-)
+from grande_alpha.interfaces.cli.runtime_trace_commands import add_runtime_trace_commands
 
 
 def add_data_commands(root_commands) -> None:
@@ -73,9 +51,6 @@ def add_data_commands(root_commands) -> None:
     template.set_defaults(func=command_data_manifest_template)
 
     add_runtime_trace_commands(commands)
-
-
-
 
 
 def _print_data_report(report: DatasetReadinessReport, width: int | None) -> None:
@@ -150,12 +125,10 @@ def command_data_audit(args: argparse.Namespace) -> int:
     else:
         if args.manifest is not None or args.interval is not None:
             raise ValueError("--manifest and --interval apply only with --csv PATH")
-        local_root = Path(user_data_path(APP_NAME, appauthor=False))
-        cache_dir = args.cache_dir or local_root / "sandbox_cache"
+        cache_dir = args.cache_dir or data_dir() / "sandbox_cache"
         reports = audit_cache_directory(cache_dir, target_interval=args.target_interval)
 
-    local_root = Path(user_data_path(APP_NAME, appauthor=False))
-    database_path = args.database or local_root / "grande_alpha.db"
+    database_path = args.database or data_dir() / "grande_alpha.db"
     ledger = audit_evidence_ledger(database_path)
     payload = {
         "operation": "read_only_data_audit",

@@ -8,16 +8,15 @@ from typing import Any
 
 from grande_alpha.application.gate_guidance import gate_detail, promotion_overview
 from grande_alpha.configuration.config import load_config
-from grande_alpha.data.data_readiness import (
-    load_audited_csv_dataset,
-)
+from grande_alpha.data.data_readiness import load_audited_csv_dataset
+from grande_alpha.data.runtime_trace_readiness import runtime_trace_readiness
 from grande_alpha.domain.product import PRODUCT_PLANS, configured_upgrade_url, current_entitlement
 from grande_alpha.domain.terminology import TERM_HELP
 from grande_alpha.interfaces.cli.cli_table import format_table
-from grande_alpha.interfaces.cli.data_commands import _load_json_object, _runtime_trace_readiness
 from grande_alpha.interfaces.cli.parser_common import output_options, source_options
 from grande_alpha.interfaces.cli.render import print_json as _json
 from grande_alpha.interfaces.cli.render import sandbox_metric_rows as _sandbox_metric_rows
+from grande_alpha.interfaces.cli.runtime_trace_commands import _load_json_object
 from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.bar_replay import SandboxReplayEngine
 from grande_alpha.research.historical_models import HistoricalBundle
@@ -153,7 +152,7 @@ async def _bundle_from_args(
             start=args.start,
             end=args.end,
         )
-        readiness = _runtime_trace_readiness(
+        readiness = runtime_trace_readiness(
             bundle,
             quote_row_count=row_count,
             range_start=args.start,
@@ -294,8 +293,7 @@ def command_evidence_run(args: argparse.Namespace) -> int:
     bundle = asyncio.run(_bundle_from_args(args, config, require_evidence_ready=True))
     store = AuditStore()
     try:
-        lab = run_evidence_lab(bundle, config, store, note=args.note)
-        promotion = store.research_promotion(lab.promotion_id)
+        promotion = store.research_promotion(run_evidence_lab(bundle, config, store, note=args.note))
         if promotion is None:
             raise RuntimeError("Evidence completed but its local receipt could not be reloaded")
         _print_evidence(promotion, args)

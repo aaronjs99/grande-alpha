@@ -55,7 +55,7 @@ def format_table(headers: list[str], rows: list[list[Any]], width: int | None = 
     minimums = [max(5, len(header)) for header in headers]
     preferred = []
     for column, header in enumerate(headers):
-        content = max([len(header), *(len(row[column]) for row in string_rows)] or [len(header)])
+        content = max([len(header), *(len(row[column]) for row in string_rows)])
         preferred.append(max(minimums[column], min(CLI_WIDTHS.get(header, 28), content)))
     separators = 3 * (len(headers) - 1)
     while sum(preferred) + separators > available:
