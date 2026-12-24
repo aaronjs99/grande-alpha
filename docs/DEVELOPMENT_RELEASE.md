@@ -29,12 +29,12 @@ The checklist covers:
   using local fixtures.
 - Broker transport against a sign-in server on the local machine: token refresh, slow reads,
   lost reads and reviews that reconnect, outages, changed tools, no reconnect after Stop,
-  another process's refreshed sign-in, a busy sign-in port and cancelled sign-in. Equity and crypto
-  placements are never sent after an expired sign-in, timeout, cancellation or Stop.
+  a restarting server, two processes refreshing one sign-in, a busy sign-in port and cancelled
+  sign-in. A placement is never sent after an expired sign-in, timeout, cancellation or Stop.
 - Local worker control: safe error text and log, approval after revocation, typed resume and
   `broker forget`; leftover sockets and shutdown during a sign-in on non-Windows hosts.
 - The live allocation engine against a synthetic broker: capped build-up and exit, exits past a
-  blocked holding, open-order and read-failure waits, uncertain placement, unusable quotes, missing
+  blocked, slow or rate-limited exit, open-order and read-failure waits, uncertain placement, unusable quotes, missing
   data and warm-up limits, clock differences and order resolution.
 - Quiet paper-only exit while uncertain broker context still warns until acknowledged.
 - Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and

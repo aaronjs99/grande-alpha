@@ -6,6 +6,8 @@ import asyncio
 import copy
 import hashlib
 import json
+import re
+import time
 import webbrowser
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -24,33 +26,38 @@ from grande_alpha.broker.oauth import OAuthCallbackServer, StoredOAuthProvider
 from grande_alpha.broker.robinhood_contract import _exception_details, _tool_contract
 
 TOOL_PRIORITIES = {
-    "cancel_crypto_order": 0,
-    "place_crypto_order": 1,
-    "preview_crypto_order": 2,
     "cancel_equity_order": 0,
     "place_equity_order": 1,
     "review_equity_order": 2,
 }
 TOOL_TIMEOUT_SECONDS = {
-    "cancel_crypto_order": 10.0,
-    "place_crypto_order": 20.0,
-    "preview_crypto_order": 15.0,
     "cancel_equity_order": 10.0,
     "place_equity_order": 20.0,
     "review_equity_order": 15.0,
 }
-PLACEMENT_TOOLS = frozenset({"place_crypto_order", "place_equity_order"})
+PLACEMENT_TOOLS = frozenset({"place_equity_order"})
 DEFAULT_TOOL_TIMEOUT_SECONDS = 10.0
 DISCONNECT_GRACE_SECONDS = 3.0
 DISCONNECT_CANCEL_SECONDS = 2.0
 REOPEN_TIMEOUT_SECONDS = 10.0
+# How long the server may answer "not found" while it restarts before a session gives up.
+NOT_FOUND_GRACE_SECONDS = 600.0
+
+
+def _changes_orders(name: str) -> bool:
+    return name in PLACEMENT_TOOLS or name.startswith("cancel_")
 
 
 def _unanswered(name: str, problem: str, outcome: str) -> LocalBrokerError:
     """Only a read or a review may be repeated; a placement or cancellation may have taken effect."""
-    if name in PLACEMENT_TOOLS or name.startswith("cancel_"):
+    if _changes_orders(name):
         return LocalBrokerError(f"Robinhood {name} {problem}; {outcome}")
     return BrokerReadUnavailable(f"Robinhood {name} {problem}; it is safe to try again")
+
+
+def _is_not_found(exc: BaseException) -> bool:
+    """Whether the server answered HTTP 404, which the SDK reports only in these words of its own."""
+    return isinstance(exc, McpError) and exc.error.message == "Session terminated"
 
 
 def _is_outage(exc: BaseException) -> bool:
@@ -70,6 +77,7 @@ class _ToolRequest:
     arguments: dict[str, Any]
     future: asyncio.Future[Any]
     timeout_seconds: float
+
 
 class RobinhoodTransport:
     """One MCP connection. A read that finds it lost reopens it; a placement never does.
@@ -96,7 +104,6 @@ class RobinhoodTransport:
 
     def _forget_tools(self) -> None:
         self._tool_contracts.clear()
-        self._agent_tool_contracts.clear()
         if self._reopen_contract is None:
             self._tools.clear()  # Callers check these schemas before the read that would reopen.
 
@@ -116,21 +123,6 @@ class RobinhoodTransport:
             "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
             "tools": contracts,
             "authority_granted": False,
-        }
-
-    def clear_credentials(self) -> None:
-        if self.connected:
-            raise BrokerError("Disconnect before forgetting stored broker credentials")
-        self.storage.clear()
-
-    def agent_tool_contracts(self) -> dict:
-        if not self._session_open:
-            raise BrokerError("Connect Robinhood before exporting tool contracts")
-        return {
-            "schema_version": 1,
-            "provider": "Robinhood Trading MCP",
-            "notice": "Tool definitions only; no account data, quotes, credentials, or order calls.",
-            "tools": copy.deepcopy(self._agent_tool_contracts),
         }
 
     async def connect(self) -> None:
@@ -261,30 +253,19 @@ class RobinhoodTransport:
                 )
                 read_stream, write_stream, _ = streams
                 session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
-                await session.initialize()
-                listing = await session.list_tools()
+                try:
+                    await session.initialize()
+                    listing = await session.list_tools()
+                except McpError as exc:
+                    if _is_not_found(exc) and self._may_be_restarting():
+                        raise ConnectionResetError("Robinhood's trading server was not found") from exc
+                    raise
                 self._tools = {}
                 self._tool_contracts = {}
                 for item in listing.tools:
                     name, metadata = _tool_contract(item)
                     self._tools[name] = metadata["inputSchema"]
                     self._tool_contracts[name] = metadata
-                agent_tool_names = {
-                    "get_accounts", "get_portfolio", "get_equity_quotes", "get_equity_tradability",
-                    "get_equity_positions", "get_equity_orders", "review_equity_order",
-                    "place_equity_order", "cancel_equity_order", "get_currency_pairs",
-                    "get_crypto_quotes", "get_crypto_positions", "get_crypto_orders",
-                    "preview_crypto_order", "place_crypto_order", "cancel_crypto_order",
-                    "get_scans", "run_scan", "get_scanner_filter_specs",
-                }
-                self._agent_tool_contracts = {
-                    item.name: {
-                        "input_schema": self._tools[item.name],
-                        "output_schema": getattr(item, "outputSchema", None),
-                        "description": getattr(item, "description", None),
-                    }
-                    for item in listing.tools if item.name in agent_tool_names
-                }
                 required = {
                     "get_accounts",
                     "get_portfolio",
@@ -305,6 +286,7 @@ class RobinhoodTransport:
                         callback.stop()  # No later sign-in is accepted; free its port.
                     self._connected = True
                     self._accepting_calls = True
+                    self._not_found_since = None
                     ready.set_result(None)
                 await self._serve_requests(session)
         except BaseException as exc:
@@ -319,9 +301,15 @@ class RobinhoodTransport:
             self._accepting_calls = False
             self._forget_tools()
             self._fail_pending_requests()
-            self._crypto.invalidate_reviews()
             if interactive:
                 callback.stop()
+
+    def _may_be_restarting(self) -> bool:
+        """Whether "not found" is recent enough to be a restart rather than a server that has moved."""
+        now = time.monotonic()
+        if self._not_found_since is None:
+            self._not_found_since = now
+        return now - self._not_found_since < NOT_FOUND_GRACE_SECONDS
 
     async def _serve_requests(self, session: ClientSession) -> None:
         if self._requests is None:
@@ -341,8 +329,7 @@ class RobinhoodTransport:
             except (TimeoutError, McpError) as exc:
                 if isinstance(exc, McpError) and _is_outage(exc):
                     raise  # The connection has ended; `finally` tells the caller.
-                if isinstance(exc, McpError) and exc.error.message == "Session terminated":
-                    # The SDK's own words for HTTP 404: the server no longer knows this connection.
+                if _is_not_found(exc):  # The server no longer knows this connection.
                     raise ConnectionResetError("Robinhood ended the connection") from exc
                 # The SDK reports its own read timeout as McpError 408, not TimeoutError.
                 if isinstance(exc, McpError) and exc.error.code != httpx.codes.REQUEST_TIMEOUT:
@@ -357,12 +344,12 @@ class RobinhoodTransport:
                             request.name, f"timed out after {request.timeout_seconds:.0f}s",
                             "the remote outcome is unknown"))
                     return
-            except RuntimeError:
-                # The SDK quotes the provider's payload when it fails schema validation.
+            except (RuntimeError, ValueError):
+                # The SDK quotes the provider's payload when it fails validation.
                 if not request.future.done():
+                    unknown = "; the remote outcome is unknown" if _changes_orders(request.name) else ""
                     request.future.set_exception(
-                        LocalBrokerError(f"Robinhood {request.name} returned an invalid response; "
-                                         "the remote outcome is unknown")
+                        LocalBrokerError(f"Robinhood {request.name} returned an invalid response{unknown}")
                     )
             except Exception as exc:
                 if _is_outage(exc):
@@ -427,7 +414,6 @@ class RobinhoodTransport:
         self.allow_reopen(False)  # At once: a read may be reopening the connection now.
         async with self._lifecycle_lock:
             self.allow_reopen(False)  # A connect() that was already running has just allowed it.
-            self._crypto.invalidate_reviews()
             if self._worker is None:
                 self._connected = False
                 self._accepting_calls = False
@@ -479,6 +465,8 @@ class RobinhoodTransport:
                 if getattr(item, "type", "") == "text":
                     message = item.text
                     break
+            if not _changes_orders(name) and re.search(r"timed out|\b(?:429|502|503|504)\b", message.casefold()):
+                raise BrokerReadUnavailable(f"Robinhood {name} is temporarily unavailable; it is safe to try again")
             raise BrokerError(message)
         payload = getattr(result, "structuredContent", None)
         if not payload:
@@ -490,8 +478,8 @@ class RobinhoodTransport:
                     except json.JSONDecodeError:
                         continue
         if not isinstance(payload, dict):
-            raise BrokerError(f"Unexpected response from {name}")
+            raise LocalBrokerError(f"Unexpected response from {name}")
         data = payload.get("data", payload)
         if not isinstance(data, dict):
-            raise BrokerError(f"Unexpected data from {name}")
+            raise LocalBrokerError(f"Unexpected data from {name}")
         return data

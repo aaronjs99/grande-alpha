@@ -77,7 +77,7 @@ def _number(value: Any, default: float = 0.0) -> float:
 
 def _invalid(field: str, requirement: str) -> BrokerError:
     """Name an unusable field. The text is GRANDE's own only for plain words after at most one ticker."""
-    own_words = re.fullmatch(r"(?:[A-Z][A-Z0-9.\-]{0,9} )?[a-z_ \-]+", field) is not None
+    own_words = re.fullmatch(r"(?:[A-Z][A-Z0-9.\-]{0,9} )?[a-z_; \-]+", field) is not None
     return (LocalBrokerError if own_words else BrokerError)(f"Robinhood {field} must be {requirement}")
 
 

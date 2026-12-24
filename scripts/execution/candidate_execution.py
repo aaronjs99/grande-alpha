@@ -153,8 +153,6 @@ class CandidateExecutionContract:
         return hashlib.sha256(self.canonical_json().encode("utf-8")).hexdigest()
 
 
-
-
 def contract_from_config(config: object) -> CandidateExecutionContract:
     """Bind an offline replay configuration to its explicit execution assumptions."""
     defaults = CandidateExecutionContract()
@@ -173,7 +171,6 @@ class EntrySizing:
     requested_quantity: float
     fillable_quantity: float
     volatility_scale: float
-    blocked_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -289,12 +286,12 @@ def size_entry(
     budget = min(contract.order_notional, risk_notional, exposure_cap) * scale
     budget = max(0.0, min(budget, settled_cash - contract.commission_per_order))
     if budget <= 0:
-        return EntrySizing(0.0, 0.0, 0.0, scale, "No settled cash remains after commission")
+        return EntrySizing(0.0, 0.0, 0.0, scale)  # No settled cash remains after commission.
     requested = budget / price
     if contract.whole_shares_required:
         requested = float(math.floor(requested + 1e-9))
     if requested <= 0:
-        return EntrySizing(budget, 0.0, 0.0, scale, "Order profile requires a whole share")
+        return EntrySizing(budget, 0.0, 0.0, scale)  # This order profile requires a whole share.
     fillable = fillable_quantity(
         contract,
         requested_quantity=requested,

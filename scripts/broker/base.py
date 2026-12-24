@@ -3,7 +3,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 from grande_alpha.domain.account_models import Account, EquityTradability, Portfolio, Position
-from grande_alpha.domain.crypto_models import CryptoOrder, CryptoOrderIntent, CryptoPosition, CryptoReview
 from grande_alpha.domain.market_models import Quote
 from grande_alpha.domain.order_models import BrokerOrder, OrderIntent, OrderReview
 from grande_alpha.research.agent_models import Instrument
@@ -52,9 +51,6 @@ class Broker(ABC):
         """Permit or forbid later reads to reopen a lost connection, when the adapter can."""
         return None
 
-    def agent_tool_contracts(self) -> dict:
-        raise BrokerError("This broker does not expose agent tool contracts")
-
     async def discover_crypto(self) -> list[Instrument]:
         raise BrokerError("This broker does not expose crypto discovery")
 
@@ -63,28 +59,6 @@ class Broker(ABC):
 
     async def discover_equities(self, scan_id: str) -> list[Instrument]:
         raise BrokerError("This broker does not expose saved equity scans")
-
-    async def get_scans(self) -> list[tuple[str, str]]:
-        raise BrokerError("This broker does not expose saved equity scans")
-
-    async def get_crypto_positions(self, account_number: str) -> list[CryptoPosition]:
-        raise BrokerError("This broker does not expose crypto positions")
-
-    async def get_crypto_orders(self, account_number: str, *, order_id: str = "") -> list[CryptoOrder]:
-        raise BrokerError("This broker does not expose crypto orders")
-
-    async def review_crypto_order(self, account_number: str, intent: CryptoOrderIntent) -> CryptoReview:
-        raise BrokerError("This broker blocks crypto order preview")
-
-    async def place_crypto_order(self, review: CryptoReview) -> CryptoOrder:
-        raise BrokerError("This broker blocks crypto order placement")
-
-    async def cancel_crypto_order(self, account_number: str, order_id: str) -> bool:
-        raise BrokerError("This broker blocks crypto cancellation")
-
-    def clear_credentials(self) -> None:
-        """Forget locally stored credentials when the adapter supports persistence."""
-        return None
 
     @abstractmethod
     async def connect(self) -> None: ...
@@ -126,9 +100,6 @@ class ReadOnlyBroker(Broker):
 
     def __init__(self, wrapped: Broker) -> None:
         self.wrapped = wrapped
-
-    def clear_credentials(self) -> None:
-        self.wrapped.clear_credentials()
 
     async def connect(self) -> None:
         await self.wrapped.connect()

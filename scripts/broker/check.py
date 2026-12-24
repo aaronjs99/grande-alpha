@@ -30,7 +30,6 @@ class BrokerCheckResult:
     open_order_count: int
     maximum_quote_age_seconds: float
     quote_timestamp_skew_seconds: float
-    read_only_boundary_enforced: bool
     write_tools_called: int
 
 
@@ -140,7 +139,6 @@ async def check_broker(
             open_order_count=sum(not order_is_terminal(order) for order in orders),
             maximum_quote_age_seconds=maximum_age,
             quote_timestamp_skew_seconds=timestamp_skew,
-            read_only_boundary_enforced=True,
             write_tools_called=0,
         )
     finally:

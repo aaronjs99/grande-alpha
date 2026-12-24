@@ -68,10 +68,7 @@ class SessionWorker:
                 raise ValueError("Review requires exact candidate, permit, data and interval fields")
             if self.control.current().running:
                 raise RuntimeError("Stop trading before reviewing another candidate")
-            if hasattr(self.runtime, "stop_research"):
-                await self.runtime.stop_research()
-            elif hasattr(self.runtime, "disable_research"):
-                self.runtime.disable_research()
+            await self.runtime.stop_research()
             summary = await self.runtime.review(payload)
             state = self.control.review(
                 account=summary["account"], scope_digest=summary["scope_digest"],
@@ -103,10 +100,10 @@ class SessionWorker:
                 raise RuntimeError("Start scope differs from the reviewed scope")
             if type(payload["expected_generation"]) is not int or payload["expected_generation"] != state.generation:
                 raise RuntimeError("Worker control changed since review; review and approve again")
+            state.require_supported_interval()
             if self.runtime.permit(state) is not True:
                 raise RuntimeError("Exact user permit was not verified")
-            if hasattr(self.runtime, "stop_research"):
-                await self.runtime.stop_research()
+            await self.runtime.stop_research()
             if self._stopping or self._shutting_down:
                 raise RuntimeError("Start was cancelled because the worker is stopping")
             state = self.control.start(state.scope_digest, expected_generation=payload["expected_generation"])
@@ -147,9 +144,7 @@ class SessionWorker:
         if operation == "research_disable":
             if payload:
                 raise ValueError("Research disable does not accept extra fields")
-            if hasattr(self.runtime, "stop_research"):
-                return await self.runtime.stop_research()
-            return self.runtime.disable_research()
+            return await self.runtime.stop_research()
         if operation == "research_paper_start":
             required = {
                 "source", "initial_cash", "trade_cash", "loop_demo", "news_enabled",
@@ -211,6 +206,7 @@ class SessionWorker:
         if not state.running:
             return
         try:
+            state.require_supported_interval()
             if self.runtime.permit(state) is not True:
                 raise RuntimeError("Recovered user permit was not verified")
             self._launch(state, recover=True)
@@ -228,12 +224,8 @@ class SessionWorker:
             task = self._task
             if task is not None and not task.done():
                 task.cancel()  # First, so a waiting order cannot go out while research stops.
-            if hasattr(self.runtime, "stop_research"):
-                with contextlib.suppress(Exception):
-                    await self.runtime.stop_research()
-            elif hasattr(self.runtime, "disable_research"):
-                with contextlib.suppress(Exception):
-                    self.runtime.disable_research()
+            with contextlib.suppress(Exception):
+                await self.runtime.stop_research()
             self._phase = "Stopped"
             if task is not None and not task.done():
                 try:

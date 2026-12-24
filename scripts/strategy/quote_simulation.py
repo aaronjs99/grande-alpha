@@ -22,7 +22,6 @@ from grande_alpha.execution.candidate_execution import (
     size_entry,
 )
 from grande_alpha.research.sandbox_models import SandboxConfig
-from grande_alpha.strategy.shadow_checkpoint import ShadowCheckpoint
 from grande_alpha.strategy.shadow_state import (
     UNDERLYING,
     ShadowFill,
@@ -32,7 +31,7 @@ from grande_alpha.strategy.shadow_state import (
 )
 
 
-class QuoteSimulationExecutor(ShadowCheckpoint):
+class QuoteSimulationExecutor:
     """Virtual quote executor for research replay; it has no broker dependency."""
 
     def __init__(self, config: SandboxConfig, *, bar_minutes: float | None = None) -> None:
@@ -76,12 +75,6 @@ class QuoteSimulationExecutor(ShadowCheckpoint):
         self._consecutive_losses = 0
         self._recent_returns = {"TQQQS": deque(maxlen=30), "SQQQS": deque(maxlen=30)}
         self._previous_prices: dict[str, float] = {}
-
-    @property
-    def current_session(self) -> str | None:
-        return self._current_session
-
-
 
     def on_bar(self, timestamp: datetime, signal: Signal, quotes: dict[str, Quote]) -> list[ShadowFill]:
         """Advance a synthetic bar trace whose decision fills on the next call."""

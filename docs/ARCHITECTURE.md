@@ -15,7 +15,7 @@ development launcher; the command line and desktop entrypoints are `grande-alpha
 | Strategy and replay | `strategy/`, `data/earnings.py`, `research/sandbox_models.py`, `research/sandbox_execution.py`, `research/bar_replay.py`, `research/runtime_replay.py`, `research/runtime_trace.py`, `research/runtime_trace_provenance.py`, `research/evidence_contract.py`, `research/evidence_search.py`, `research/evidence_promotion.py`, `research/evidence_replay.py`, `research/evidence_statistics.py` | Replay coordination, virtual fills, source provenance, experiment search, and qualification are separate; research results do not authorize orders |
 | Past trades | `data/robinhood_activity.py`, `research/trade_history.py`, `interfaces/cli/trade_commands.py`, `ui/trade_history.py` | Reads the owner's CSV exports only; no broker, database or order access, and unknown costs stay out of totals |
 | Mixed execution | `execution/mixed_engine.py`, `execution/equity_execution.py`, `execution/equity_ledger.py` | Exact-scope permit, limits, one durable reference per intent, fill reconciliation, and stop state |
-| Persistence | `persistence/`, `persistence/execution_authority.py`, `persistence/execution_orders.py`, `persistence/execution_risk.py`, `persistence/research_fund.py`, `persistence/research_holdouts.py`, `persistence/research_evidence.py`, `execution/authorization.py` | Focused records share one SQLite transaction manager where authorization, orders, fills, and daily risk must remain consistent |
+| Persistence | `persistence/`, `persistence/execution_authority.py`, `persistence/execution_risk.py`, `persistence/research_holdouts.py`, `persistence/research_evidence.py`, `execution/authorization.py` | Focused records share one SQLite transaction manager where authorization, orders, fills, and daily risk must remain consistent |
 | Research agent | `research/agent_runtime.py`, `research/agent_source_analysis.py`, `research/agent_quote_screening.py`, `research/agent_analyst.py`, `research/agent_bridge.py`, `research/agent_mcp.py` | The coordinator delegates source analysis and quote screening; optional AI remains research-only with a separate per-session MCP mailbox |
 | Local worker controls | `execution/session_worker.py`, `execution/worker_control.py`, `execution/worker_ipc.py`, `execution/worker_process.py` | User-started hidden mixed worker and authenticated local controls; installed and provider acceptance remain outstanding |
 | Interfaces | `cli.py`, `interfaces/cli/`, `app.py`, `ui/session_window.py`, `ui/session_panels.py`, `ui/session_setup.py`, `ui/session_status.py`, `ui/session_lifecycle.py` | CLI prompts and output stay in interface adapters; the desktop composes focused setup, status, panel, and exit components |
@@ -57,7 +57,7 @@ CLI connect.
 An already-running worker keeps its own state; paper start is still rejected during live activity.
 
 The offline replay executor is `strategy/quote_simulation.py`. It creates virtual fills and has no
-broker connection; persisted checkpoint records retain their historical `shadow_*` names. It is
+broker connection; its records retain their historical `shadow_*` names. It is
 not the retired broker-connected live-shadow route.
 
 The research MCP starts disabled each worker session. An explicit desktop or CLI opt-in creates a
@@ -98,7 +98,14 @@ it. The next request that is not a placement opens a new one within ten seconds,
 sign-in. A read or review may then be asked again; a cancellation is never repeated, because its
 outcome is unknown. A placement is refused on a lost connection and never opens one. The new
 connection must offer exactly the same tools. Changed tools, a required sign-in or another refusal
-end the session. Nothing reopens after Stop, a disconnect or a failed placement until the user acts.
+end the session. A server that answers a new connection with HTTP 404 may be restarting, so that is
+waited out like an outage for ten minutes and then ends the session. Nothing reopens after Stop, a
+disconnect or a failed placement until the user acts.
+
+Every GRANDE process of one user shares the stored sign-in, and a refresh may replace its refresh
+token. The file lock `sign-in.lock` in the application-data folder lets one process at a time read,
+refresh and save it. A process that cannot get the lock within 20 seconds refreshes nothing and
+reports an outage.
 
 A cycle that cannot act yet reports a waiting status, sends nothing and renews no authority. It
 waits for its own open order (`WAITING_ON_ORDER`, with one audit warning after five minutes), for
@@ -110,8 +117,10 @@ count as flat.
 
 A cycle sends at most one order, and due exits come first. An exit that is blocked by its own
 quote, eligibility or sellable shares gives way to the next due exit, never to a buy, and
-`RISK_BLOCKED` names each blocked symbol. The exit sent most recently goes last, so one that the
-broker keeps rejecting cannot take every turn. Quote age and spread are checked for the symbol being
+`RISK_BLOCKED` names each blocked symbol. The exit tried first in a cycle, sent or not, is tried
+last afterwards. Every due exit therefore gets a first turn with fresh quotes, however slow the
+eligibility checks are and even if the broker keeps rejecting another one. While the order rate limit
+holds every exit back, the first keeps its turn. Quote age and spread are checked for the symbol being
 sold; a buy needs them for every holding, because its exposure limit depends on them.
 
 The broker adapter leaves out a symbol whose own quote row is unusable, for example untraded,
