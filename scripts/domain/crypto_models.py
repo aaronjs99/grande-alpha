@@ -1,4 +1,4 @@
-"""Crypto-specific wire and execution economics; never reuse equity share/fee semantics."""
+"""Crypto pair rules and quotes for research; never reuse equity share or fee semantics."""
 
 from __future__ import annotations
 
