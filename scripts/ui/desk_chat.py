@@ -1,4 +1,4 @@
-"""A local, read-only conversation using Antonio's plain-text chat bubbles."""
+"""A local, read-only conversation shown as plain-text chat bubbles."""
 
 from __future__ import annotations
 

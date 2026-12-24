@@ -1,4 +1,4 @@
-"""Antonio's visual desk connected to the shared worker's read-only projection."""
+"""The Agent desk: a visual, read-only view of the shared worker's status."""
 
 from __future__ import annotations
 

@@ -18,7 +18,7 @@ development launcher; the command line and desktop entrypoints are `grande-alpha
 | Persistence | `persistence/`, `persistence/execution_authority.py`, `persistence/execution_orders.py`, `persistence/execution_risk.py`, `persistence/research_fund.py`, `persistence/research_holdouts.py`, `persistence/research_evidence.py`, `execution/authorization.py` | Focused records share one SQLite transaction manager where authorization, orders, fills, and daily risk must remain consistent |
 | Research agent | `research/agent_runtime.py`, `research/agent_source_analysis.py`, `research/agent_quote_screening.py`, `research/agent_analyst.py`, `research/agent_bridge.py`, `research/agent_mcp.py` | The coordinator delegates source analysis and quote screening; optional AI remains research-only with a separate per-session MCP mailbox |
 | Local worker controls | `execution/session_worker.py`, `execution/worker_control.py`, `execution/worker_ipc.py`, `execution/worker_process.py` | User-started hidden mixed worker and authenticated local controls; installed and provider acceptance remain outstanding |
-| Interfaces | `cli.py`, `interfaces/cli/`, `app.py`, `ui/session_window.py`, `ui/session_panels.py`, `ui/session_setup.py`, `ui/session_status.py`, `ui/session_lifecycle.py` | CLI prompts and output stay in interface adapters; the desktop composes focused setup, status, panel, and exit components |
+| Interfaces | `cli.py`, `interfaces/cli/`, `app.py`, `ui/session_window.py`, `ui/session_panels.py`, `ui/session_setup.py`, `ui/session_status.py`, `ui/session_lifecycle.py`, `ui/themes.py` | CLI prompts and output stay in interface adapters; the desktop composes focused setup, status, panel, and exit components with one light/dark stylesheet |
 
 Daily research is CLI-only and never imports broker or execution code. `research/daily_prices.py`
 downloads daily prices, reads saved or user-supplied files and validates both for
@@ -40,10 +40,9 @@ the research MCP and the broker's trading MCP are separate protocols and permiss
 The research bridge cannot inherit a trading grant, and its prompts and proposals cannot reach
 an order path. Headless code must not import Qt; the desktop dependency set is optional.
 
-Antonio's `ui/agent_card.py` and `ui/agent_desk.py` presentation components are restored from
-`tony-dev` commit `6864716`; that branch is already in `master`'s ancestry. `ui/research_desk.py`
-adapts them to shared-worker status instead of restoring the retired controller. The setup
-form remains in `session_panels.py`, now in a dialog. The main Stop stays outside the desk scroll.
+The Agent desk is `ui/research_desk.py`, which shows shared-worker status with the presentation
+components in `ui/agent_card.py` and `ui/agent_desk.py`. The setup form in `ui/session_panels.py`
+opens in a dialog. The main Stop stays outside the desk scroll.
 `research/desk_snapshot.py` allows only bounded metrics, 160 recent equity marks, six stages,
 and twelve handoff events across IPC. The complete virtual journal remains in the worker.
 Offline views freeze and mark prior data as last reported. `research/agent_chat.py` and

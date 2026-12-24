@@ -19,6 +19,8 @@ run `python tools/verify.py`. `grande.ps1 doctor` checks readiness; add `-Full` 
 verification too, or `-Broker` for an explicit read-only broker sign-in and data check.
 The checklist covers:
 
+- The PowerShell launcher passing named `build` and `install` options on and refusing unknown ones,
+  with stand-in scripts. This step is skipped, and says so, when PowerShell is not installed.
 - Offscreen desktop startup, narrow setup and empty journal without starting a worker.
 - Strict JSON inputs in the accepted encodings, incomplete candidate rejection and source-preserving edits.
 - Read-only records that neither initialize missing databases nor change saved files, and that
@@ -49,7 +51,7 @@ The checklist covers:
   kept out of totals, unchanged source files, no overwritten export and malformed files.
 - A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
   complete journal pagination, exact CSV export, interrupted-save protection, failure status,
-  cleared error banners, cancelled comparisons, unavailable-cache recovery, local
+  cleared error banners, readable warnings and activity in both themes, cancelled comparisons, unavailable-cache recovery, local
   history-download controls and Stop.
 
 All data is disposable. These checks never read the operator's profile, connect a broker,
@@ -59,6 +61,17 @@ Provider-observed execution, clean-profile installation, prolonged operation, st
 and model accuracy remain separate evidence. Record the exact commit and local command output.
 
 ## Packaging and distribution
+
+Build the Windows executable into `dist/GRANDEAlpha` with the selected Python, or name another one:
+
+```powershell
+.\grande.ps1 build
+.\grande.ps1 build -PythonExecutable C:\Python312\python.exe
+.\grande.ps1 install -Packaged
+```
+
+`install -Packaged` then points the shortcuts at that executable. `-PreparedEnvironment` is for the
+release command, which has already installed the packaging tools.
 
 Build a clean wheel outside the checkout, install it in a disposable location, and exercise the
 headless command line without Qt. Then build and inspect the Windows desktop artifact with its
@@ -111,8 +124,7 @@ the recorded builder versions describe the tools that produced the executable. A
 if the commit or working tree changes during packaging. There is no automatic release or publication.
 
 Version information comes from `scripts/_version.py` through package metadata. A version bump is
-not proof of production readiness. The 0.19.0 source release retires the separate attended and
-live-shadow routes; installed and provider-observed acceptance remain separate work.
+not proof of production readiness; installed and provider-observed acceptance remain separate work.
 `1.0.0` requires a stable public contract, provider-observed execution
 and recovery results, signed/distributed artifacts, and support/compliance decisions. It does
 not certify profitability.

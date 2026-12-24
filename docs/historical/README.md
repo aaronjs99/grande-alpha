@@ -1,6 +1,6 @@
-# Historical research and product records
+# Historical research records
 
-These dated records describe earlier code, datasets, experiments, or interface captures. They are
+These dated records describe earlier code, datasets and experiments. They are
 kept for provenance, not as current operating instructions or evidence of profitable live trading.
 Use the five current guides—[user](../USER_GUIDE.md),
 [configuration/CLI](../CONFIGURATION_CLI.md), [architecture](../ARCHITECTURE.md),
@@ -12,4 +12,3 @@ the dated records below do not certify that integration or live execution.
 - [Research upgrade, 2026-08-09](RESEARCH_UPGRADE_2026-08-09.md)
 - [Strategy benchmark, 2026-08-09](STRATEGY_RESEARCH_2026-08-09.md)
 - [Runtime champion selection, 2026-08-11](CHAMPION_SELECTION_2026-08-11.md)
-- [Public product and responsive UI audits, August 2026](PRODUCT_AND_RESPONSIVE_AUDIT_2026-08.md)

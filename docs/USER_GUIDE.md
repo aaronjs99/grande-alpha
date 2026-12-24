@@ -1,8 +1,8 @@
 # User guide
 
 GRANDE Alpha is a local Windows application for trading research and controlled broker execution.
-It is experimental software, not investment advice. No included strategy has demonstrated future
-profitability. Leveraged and inverse ETFs can lose substantial value.
+It is experimental software, not investment advice. No included strategy has been shown to be
+profitable. Leveraged and inverse ETFs can lose substantial value.
 
 ## Start here
 
@@ -14,13 +14,72 @@ Use Windows 10 or 11 and Python 3.11 or 3.12. From the repository root in PowerS
 ```
 
 `setup` uses the selected system Python; a persistent virtual environment is not required. The
-desktop package is optional for command-line use. Opening the desktop does not start the worker
-or connect a broker. Broker access begins only after Connect and the broker's own consent.
+desktop package is optional for command-line use: install the core package without the desktop
+extra and run `grande-alpha-cli --help`. Opening the desktop does not start the worker or connect a
+broker. Broker access begins only after Connect and the broker's own consent.
+
+`.\grande.ps1 install` runs setup and adds desktop and Start Menu shortcuts that start Python
+directly. After a [build](DEVELOPMENT_RELEASE.md#packaging-and-distribution),
+`.\grande.ps1 install -Packaged` points them at the built executable instead and leaves the installed
+Python packages alone. Neither shortcut bypasses the PowerShell execution policy.
+
 If you have an earlier flat settings file, run `.\grande.ps1 cli config upgrade` before launching
 the desktop. This validates the old file and keeps a backup; startup never converts it silently.
 Keep credentials in Windows Credential Manager, not a JSON file or a Git commit.
 
-## Download minute-level history
+## Agent desk and paper trading
+
+The Agent desk shows **virtual** equity, paper P&L, simulated fills, closed-trade win rate, a chart
+of recent marks, recent activity and six research modules: NOVA (stocks), ORIN (crypto), VELA
+(analysis), KADE (data checks), RUNE (paper fills) and ZARA (portfolio).
+
+**Start paper** opens the Paper setup tab with editable $1,000 starting cash and $100 per entry.
+These defaults apply only to virtual money. Press **Start virtual paper** to run the synthetic demo,
+or choose broker quotes after Connect. With one eligible account, quote-only paper needs no
+live-session Review or financial approval; it never changes live trading authority. Multiple
+eligible accounts need an explicit account choice in broker setup. **Stop paper** keeps the virtual
+journal.
+
+**Repeat** applies only to the synthetic demo and clears when you switch to broker quotes. Demo
+fills and chart marks use a fixed **Demo time** clock; the journal's session picker shows when the
+run was actually started, and Activity uses the actual run time. A repeated demo reuses the same
+synthetic price path, so its results are a workflow check, not strategy evidence.
+
+Select an **Activity** update to read and copy its full message. **Session details** contains full
+status, guidance, data coverage and the control log. **View → Switch light / dark** changes the
+appearance, and the app remembers it. Setup tabs adapt to narrow windows.
+
+## Paper journal
+
+**Research → Paper journal** reads saved virtual fills independently of the worker. The session
+picker lists the latest 100 sessions. Each page shows up to 100 fills, newest first; **Older fills**
+continues through the complete journal, and **Refresh** returns to that session's latest page.
+**Export page** saves exactly the displayed page as CSV, preserving decimal quantities and prices.
+Replacing an existing export requires confirmation. The viewer never initializes or resumes a
+paper session, and malformed journals produce an error. Saved equity uses saved virtual marks,
+which may be stale; virtual fills omit fees and liquidity and do not establish a trading edge.
+
+## Trade history
+
+**Research → Trade history** shows realized results of your real share trades from Robinhood
+account-activity CSV exports. **Choose CSV files** selects every export of one account together,
+ideally from its opening, because missing earlier purchases cannot always be detected. Overlapping
+dates are counted once; if the files disagree about them, the affected symbols are left out.
+Results can be grouped by symbol, month, year or holding time. Sales whose cost the files do not
+prove, and symbols with a row that cannot be used, are excluded and listed with the reason, below
+the table. **Export closed lots** saves a new CSV and never replaces a file. Opening the window loads nothing,
+the exports stay unchanged on this PC, and no broker is contacted. Options, dividends and wash
+sales are not included. Use Robinhood's own forms for tax. The same report is available as
+[`records trades`](CONFIGURATION_CLI.md#research-and-records).
+
+## Strategy comparison
+
+**Research → Compare strategies** compares five fixed rules, one of them cash, on local historical
+data with identical virtual sizing and 1×/2×/3× execution costs. It selects a rule on development
+dates only, then tests that rule on later dates, and can reject every active strategy. It never
+starts or changes a session. See the [method and mathematics](RESEARCH.md#strategy-comparison).
+
+### Download minute-level history
 
 Open **Research → Compare strategies → Download history**. Create a free Alpaca account at
 [the Alpaca dashboard](https://app.alpaca.markets/) and generate its API key and secret. Enter
@@ -57,11 +116,13 @@ default. `--source csv` reads a local file. The unsupported Yahoo source (`--sou
 `full-daily`) needs both `--allow-market-data` and `--acknowledge-community-data`; a saved
 `data.remote_market_data_enabled` preference can replace the first.
 
-For a first session, use the sequence **Connect account → Set limits → Review → Start**. Choose
-your own account, allowed symbols, order and exposure caps, daily loss amount, and recovery policy.
-The mixed candidate template leaves financial limits unfilled. Authorization for the mixed engine
-may be recorded outside market hours. The engine waits for a supported regular session and fresh
-broker data before considering an order.
+## Broker session
+
+Open **Session → Broker session setup** and follow **Connect account → Set limits → Review → Start**.
+Choose your own account, allowed symbols, order and exposure caps, daily loss amount and recovery
+policy; the candidate template leaves financial limits unfilled. You may approve outside market
+hours, but an order still needs a supported regular session, fresh broker data, broker permission
+and intact risk controls.
 
 **New session** opens a form; no candidate file has to be written by hand. Its clearly labelled
 example uses $10 per order, $100 total exposure, $200 daily traded amount, a $5 daily loss stop,
@@ -73,111 +134,20 @@ blank; incomplete candidates cannot reach Review or Start. Preparing a file work
 The setup panel displays saved limits; **Edit setup** is the one place to change them. Cancelling
 the editor preserves the loaded candidate and its review. Saving a changed copy clears the review.
 
-The Agent desk stays open while sessions run. **Session details** shows the latest strategy check
-and when the worker last received a market snapshot. A broker response is not proof of a fill;
-check orders, fills, balances, and positions directly with Robinhood. **STOP** stays visible.
+**Session details** shows the latest strategy check and when the worker last received a market
+snapshot. A broker response is not proof of a fill; check orders, fills, balances and positions
+directly with Robinhood. Desktop Connect and paper startup never recover saved live intent; an
+unresolved running intent needs Stop and a new review.
 
-Practice trading and historical replay are useful but optional. They are not mandatory activation
-periods or profit certificates.
-
-## Implemented behavior and remaining work
-
-This is the authoritative capability matrix for the current checkout. “Implemented” describes
-source code, not verified live broker behavior.
-
-| Capability | Source status | Remaining before public/live claim |
-|---|---|---|
-| Desktop mixed-worker control, status, responsive layout, and Stop | Implemented | Installed Windows and provider-observed acceptance |
-| Optional equity/crypto research and local MCP | Implemented; research only | Client-specific setup; no live order authority or model-performance claim |
-| Trade history from Robinhood CSV exports | Implemented; read-only | Check against a real export, including splits and transfers |
-| Daily trend state and fixed-rule comparison (CLI) | Implemented; research only | Successful real Yahoo download or your own price CSV; no edge demonstrated |
-| Decision log and later scoring (CLI) | Implemented; research only | User-supplied daily stock prices and enough forward decisions |
-| Mixed earnings-stock and TQQQ/SQQQ allocation | Implemented | Current point-in-time earnings coverage and strategy evaluation |
-| Mixed background autonomous runner | Implemented in source | Exact provider behavior and deployment acceptance |
-| Named saved settings and backed-up flat-file upgrade | Implemented | Existing users must run the explicit upgrade |
-| Persistent, exact-scope mixed authorization | Implemented in source | Provider-observed account acceptance |
-| Durable references, deduplicated fills, process lease | Implemented in source | Provider-observed ambiguous-submission and partial-fill recovery |
-| Daily mixed loss stop and recovery delay | Implemented in source | Live reconciliation across external broker activity |
-| User-started hidden mixed worker and local control | Implemented in source | Installed Windows operation, restart, and provider-observed recovery |
-| Public signed binary or paid plan | Not included | Signing, support, provider and legal review; billing is not included |
-
-The desktop and CLI use the same user-started hidden mixed worker. The old attended ETF and
-shadow-session paths are retired; offline replay and historical records remain. Source
-implementation is not installed-Windows or provider-observed acceptance. Do not interpret an
-Agent research status as confirmation that the mixed worker is active or authorized.
-
-## Optional research connection
-
-The default Agent desk shows **virtual** equity, paper P&L, simulated fills, closed-trade win rate,
-recent chart marks, and NOVA / ORIN / VELA / KADE / RUNE / ZARA stage reports. **Start paper** opens
-the Paper setup tab with editable $1,000 starting cash and $100 per entry. These defaults apply
-only to virtual money. Press **Start virtual paper** to run the synthetic demo, or choose broker
-quotes after Connect. With one eligible account, quote-only paper needs no live-session Review
-or financial approval; it never changes live trading authority. Multiple eligible accounts need
-an explicit account choice in broker setup. **Stop paper** retains the virtual journal.
-
-**Research → Paper journal** reads saved virtual fills independently of the worker. The session
-picker lists the latest 100 sessions. Each page shows up to 100 fills, newest first; **Older fills**
-continues through the complete journal, and **Refresh** returns to that session's latest page.
-**Export page** saves exactly the displayed page as CSV, preserving decimal quantities and prices.
-Replacing an existing export requires confirmation. The viewer never initializes or resumes a
-paper session, and malformed journals produce an error. Saved equity uses saved virtual marks,
-which may be stale; virtual fills omit fees and liquidity and do not establish a trading edge.
-
-**Research → Trade history** shows realized results of your real share trades from Robinhood
-account-activity CSV exports. **Choose CSV files** selects every export of one account together,
-ideally from its opening, because missing earlier purchases cannot always be detected. Overlapping
-dates are counted once; if the files disagree about them, the affected symbols are left out.
-Results can be grouped by symbol, month, year or holding time.
-Sales whose cost the files do not prove, and symbols with a row that cannot be used, are excluded and
-listed with the reason, below the table.
-**Export closed lots** saves a new CSV and never replaces a file. Opening the window loads nothing,
-the exports stay unchanged on this PC, and no broker is contacted. Options, dividends and wash
-sales are not included. Use Robinhood's own forms for tax. The same report is available as
-[`records trades`](CONFIGURATION_CLI.md#research-and-records).
-
-Broker setup is under **Session → Broker session setup**. It retains the exact review and approval
-flow. Desktop Connect and paper startup never recover saved live intent automatically; unresolved
-running intent needs Stop and a new review. **Session details** contains full status, guidance,
-data coverage, and control logs. **View** switches the desk's light/dark appearance.
-
-Select an **Activity** update to read and copy its full message. Setup tabs adapt to narrow
-windows, including long status text. **Repeat** applies only to the synthetic demo and clears
-when you switch to broker quotes.
-Demo fills and chart marks use a fixed **Demo time** clock; the journal's session picker shows
-when the run was actually started. Activity uses the actual run time. A repeated demo reuses
-the same synthetic price path, so its results are a workflow check, not strategy evidence.
-
-Ollama is optional. Paper trading, broker setup, Review and live controls work with AI off, which
-is the default. Opening the app or chat does not start Ollama or load any model.
-
-**AI chat** opens Antonio's conversation view. Enter an installed Ollama model name and send a
-question. It receives a bounded paper snapshot and recent messages at loopback only; it cannot
-start sessions, apply settings or send orders. Missing models show an error; replies can be
-cancelled and retried. Chat requires Ollama to be running separately. Before inference, GRANDE
-checks installed-model metadata and available RAM, rejects cloud-routed and embedding-only models,
-and uses explicit context and reply limits. It keeps a conservative 2 GiB RAM reserve and allows
-one GRANDE request at a time. This is an admission estimate, not a memory guarantee. A model observed
-cold is requested with immediate release after the reply; already-loaded models are not explicitly
-unloaded. Cancelling a reply stops the local wait; it cannot guarantee the Ollama server has stopped
-generating. GRANDE never downloads a model, kills other applications, or changes Ollama settings.
-
-After reviewing a connected account, open **Session details** and enable **research MCP** for this worker
-session, or use `research mcp enable` from the CLI. It starts off, is separate from trading,
-and exposes only bounded research context and controls to a compatible local AI client.
-Stop, Revoke, or worker shutdown closes the connection and discards queued requests. Already
-shared data cannot be recalled; do not put secrets in prompts. See the
-[research connection guide](RESEARCH.md#agent-research-prompts-and-local-mcp) and
-[privacy policy](../PRIVACY.md).
+Practice trading and historical replay are optional. They are not mandatory activation periods or
+profit certificates.
 
 ## Stop, close, and recover
 
 **Stop trading** blocks new local submissions. It does not reverse a sent order, cancel an
-accepted order, or sell a filled position. Check the
-broker directly after a disconnection, unresolved placement, or shutdown.
+accepted order, or sell a filled position. Check the broker directly after a disconnection, unresolved placement, or shutdown.
 
-When closing the desktop, choose **Keep running in tray**, **Stop and exit**,
-or **Cancel**. The tray choice leaves the already-started worker running; it is not a Windows
+When closing the desktop, choose **Keep running in tray**, **Stop and exit** or **Cancel**. The tray choice leaves the already-started worker running; it is not a Windows
 scheduler or startup service. Stop-and-exit completes even when broker cleanup cannot be verified,
 and retains local records for later reconciliation. When it has a warning to show, the app stays
 open until you close that message.
@@ -233,6 +203,31 @@ Stop cannot create or repair a missing, corrupt, or incompatible control record;
 that failure. **Stop and exit** also attempts the fence after a cold disconnected launch
 and distinguishes an unconfirmed stop from a recorded fence.
 
+## Optional AI
+
+Ollama is optional. Paper trading, broker setup, Review and live controls work with AI off, which
+is the default. Opening the app or chat does not start Ollama or load any model.
+
+**AI chat** is a read-only conversation. Enter an installed Ollama model name and send a
+question. It receives a bounded paper snapshot and recent messages at loopback only; it cannot
+start sessions, apply settings or send orders. Missing models show an error; replies can be
+cancelled and retried. Chat requires Ollama to be running separately. Before inference, GRANDE
+checks installed-model metadata and available RAM, rejects cloud-routed and embedding-only models,
+and uses explicit context and reply limits. It keeps a conservative 2 GiB RAM reserve and allows
+one GRANDE request at a time. This is an admission estimate, not a memory guarantee. A model observed
+cold is requested with immediate release after the reply; already-loaded models are not explicitly
+unloaded. Cancelling a reply stops the local wait; it cannot guarantee the Ollama server has stopped
+generating. GRANDE never downloads a model, kills other applications, or changes Ollama settings.
+
+To connect a compatible local AI client for research, review a connected account, then open
+**Session details** and enable **research MCP** for this worker session, or use
+`research mcp enable` from the CLI. It starts off, is separate from trading, and exposes only
+bounded research context and controls.
+Stop, Revoke, or worker shutdown closes the connection and discards queued requests. Already
+shared data cannot be recalled; do not put secrets in prompts. See the
+[research connection guide](RESEARCH.md#agent-research-prompts-and-local-mcp) and
+[privacy policy](../PRIVACY.md).
+
 ## Local data and privacy
 
 Application records are stored under the current Windows user's `GRANDEAlpha` application-data
@@ -242,8 +237,7 @@ environment variable; never paste them into issues or examples. Warning and erro
 are kept in the local inbox; view them with `grande-alpha-cli records notifications --unread`.
 They are not sent by email. `broker forget` removes the stored Robinhood sign-in once no worker is
 running; see [privacy](../PRIVACY.md) for each service contacted and how to remove its credentials.
-The free Community product has no checkout or entitlement service. Pro is a roadmap, not a paid
-feature in this release.
+The app is free: it has no checkout, licence check or paid plan.
 
 ## Safety and account responsibilities
 
@@ -264,6 +258,31 @@ The local calendar handles scheduled sessions, not every emergency closure, halt
 outage. Fresh broker and venue responses remain authoritative. During an outage, use the broker's
 own controls to inspect or manage open orders and holdings. App exit, a timed loss recovery, or
 a cancellation request is never proof that an order is terminal or a holding is flat.
+
+## Implemented behavior and remaining work
+
+This is the authoritative capability matrix for the current checkout. “Implemented” describes
+source code, not verified live broker behavior.
+
+| Capability | Source status | Remaining before public/live claim |
+|---|---|---|
+| Desktop mixed-worker control, status, responsive layout, and Stop | Implemented | Installed Windows and provider-observed acceptance |
+| Optional equity/crypto research and local MCP | Implemented; research only | Client-specific setup; no live order authority or model-performance claim |
+| Trade history from Robinhood CSV exports | Implemented; read-only | Check against a real export, including splits and transfers |
+| Daily trend state and fixed-rule comparison (CLI) | Implemented; research only | Successful real Yahoo download or your own price CSV; no edge demonstrated |
+| Decision log and later scoring (CLI) | Implemented; research only | User-supplied daily stock prices and enough forward decisions |
+| Mixed earnings-stock and TQQQ/SQQQ allocation | Implemented | Current point-in-time earnings coverage and strategy evaluation |
+| Mixed background autonomous runner | Implemented in source | Exact provider behavior and deployment acceptance |
+| Named saved settings and backed-up flat-file upgrade | Implemented | Existing users must run the explicit upgrade |
+| Persistent, exact-scope mixed authorization | Implemented in source | Provider-observed account acceptance |
+| Durable references, deduplicated fills, process lease | Implemented in source | Provider-observed ambiguous-submission and partial-fill recovery |
+| Daily mixed loss stop and recovery delay | Implemented in source | Live reconciliation across external broker activity |
+| User-started hidden mixed worker and local control | Implemented in source | Installed Windows operation, restart, and provider-observed recovery |
+| Public signed binary or paid plan | Not included | Signing, support, provider and legal review; billing is not included |
+
+The desktop and CLI control the same user-started hidden worker. The old attended ETF and
+live-shadow routes are retired; offline replay and historical records remain. An Agent desk research
+status does not show that a live session is active or authorized.
 
 ## Troubleshooting
 
