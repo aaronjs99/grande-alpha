@@ -28,12 +28,13 @@ body:
       label: Area
       options:
         - Installation or launch
-        - Research Sandbox
-        - Evidence Lab
-        - Paper and replay research
+        - Agent desk and paper trading
+        - Paper journal or trade history
+        - Strategy comparison and research
         - Broker connection
-        - Autonomous controls
-        - CLI
+        - Broker session, Stop and recovery
+        - AI chat or research MCP
+        - Command line
         - Documentation
         - Other
     validations:
