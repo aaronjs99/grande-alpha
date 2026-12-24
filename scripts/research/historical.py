@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from grande_alpha.domain.market_calendar import regular_session_times
@@ -24,7 +24,7 @@ INTERVAL_LIMITS = {"1m": 7, "5m": 60, "15m": 60, "60m": 730, "1d": 10_000}
 SHARED_LEVERAGED_HISTORY_START = datetime(2010, 2, 9, tzinfo=UTC)
 
 
-def _bundle_for_sessions(bundle: HistoricalBundle, sessions: list[str]) -> HistoricalBundle:
+def subset_sessions(bundle: HistoricalBundle, sessions: list[str]) -> HistoricalBundle:
     allowed = set(sessions)
     frames = [frame for frame in bundle.frames if session_key(frame.start, bundle.market_hours) in allowed]
     if not frames:
@@ -58,12 +58,10 @@ def split_final_holdout(
     holdout_start = len(names) - holdout_sessions
     purge_start = holdout_start - purge_sessions
     development_names = names[:purge_start]
-    purged_names = tuple(names[purge_start:holdout_start])
     holdout_names = names[holdout_start:]
     return ChronologicalHoldoutSplit(
-        development=_bundle_for_sessions(bundle, development_names),
-        holdout=_bundle_for_sessions(bundle, holdout_names),
-        purged_sessions=purged_names,
+        development=subset_sessions(bundle, development_names),
+        holdout=subset_sessions(bundle, holdout_names),
     )
 
 
@@ -141,6 +139,12 @@ def dataset_hash(frames: list[ReplayFrame]) -> str:
     return digest.hexdigest()
 
 
+def regular_sessions(first: date, last: date) -> list[str]:
+    """Every scheduled regular session in an inclusive date range, as ISO dates."""
+    days = (first + timedelta(days=offset) for offset in range((last - first).days + 1))
+    return [day.isoformat() for day in days if regular_session_times(day) is not None]
+
+
 def assess_quality(
     frames: list[ReplayFrame], interval: str, market_hours: str = "regular_hours"
 ) -> DataQuality:
@@ -160,16 +164,8 @@ def assess_quality(
         valid_frames.append(frame)
         grouped.setdefault(session_key(frame.start, market_hours), []).append(frame)
     sessions = set(grouped)
-    expected_session_dates: set[str] = set()
-    if sessions:
-        first_date = datetime.fromisoformat(min(sessions)).date()
-        last_date = datetime.fromisoformat(max(sessions)).date()
-        cursor = first_date
-        while cursor <= last_date:
-            if regular_session_times(cursor) is not None:
-                expected_session_dates.add(cursor.isoformat())
-            cursor += timedelta(days=1)
-    missing_sessions = len(expected_session_dates - sessions)
+    expected = set(regular_sessions(date.fromisoformat(min(sessions)), date.fromisoformat(max(sessions)))
+                   if sessions else ())
     missing = 0
     duplicates = 0
     previous: ReplayFrame | None = None
@@ -211,6 +207,6 @@ def assess_quality(
         dataset_hash=dataset_hash(frames),
         complete_sessions=complete_sessions,
         session_coverage_pct=coverage_pct,
-        expected_sessions=len(expected_session_dates),
-        missing_sessions=missing_sessions,
+        expected_sessions=len(expected),
+        missing_sessions=len(expected - sessions),
     )

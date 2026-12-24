@@ -56,7 +56,7 @@ class AgentSourceAnalysis:
         self._source_due = max(refreshed + timedelta(seconds=REFRESH_SECONDS), self._now() + timedelta(seconds=1))
         if self._source_failed:
             report = {**report, "items": [], "sources": [{"source": "Research reader", "status": "Unavailable", "fresh_items": 0}]}
-        self._publish(research_sources=report, sources_loading=False)
+        self._publish(research_sources=report)
         self._handoff("VELA", "KADE", f"{len(report['items'])} dated items · "
                       f"{sum(s['status'] == 'OK' for s in report['sources'])}/{len(report['sources'])} feeds available", "NEWS")
 
@@ -66,10 +66,8 @@ class AgentSourceAnalysis:
             self._source_task = self._background(self._refresh_sources(symbols, settings))
             generation = self._generation
             self._source_task.add_done_callback(lambda task: self._finish_sources(task, generation))
-            self._publish(sources_loading=True)
 
     async def _ask_analyst(self, settings, observations, prompts):
-        started = asyncio.get_running_loop().time()
         proposals, error = None, ""
         try:
             async with asyncio.timeout(AI_TIMEOUT_SECONDS):
@@ -91,8 +89,7 @@ class AgentSourceAnalysis:
             error = "AI returned an invalid decision format or source citation"
         except Exception:
             error = "AI request failed; check the Ollama server log"
-        return {"proposals": None if error else proposals, "error": error,
-                "seconds": asyncio.get_running_loop().time() - started}
+        return {"proposals": None if error else proposals, "error": error}
 
     def _analysis_blocker(self, original, item, job, settings):
         """Revalidate a bounded, older analysis against the independently checked live book."""
@@ -139,7 +136,7 @@ class AgentSourceAnalysis:
             job = None
         if job and job['task'].done():
             completed = True
-            outcome = ({'proposals': None, 'error': 'AI request cancelled', 'seconds': 0.0}
+            outcome = ({'proposals': None, 'error': 'AI request cancelled'}
                        if job['task'].cancelled() else job['task'].result())
             proposals, failure = outcome['proposals'], outcome['error']
             inputs = {o['key']: o for o in job['observations']}
@@ -185,9 +182,6 @@ class AgentSourceAnalysis:
                     result += " · " + blockers[0]
                 if self.adaptive_paper:
                     result += " · Advisory only; adaptive price strategy decides paper trades"
-            last = (f"{self._now().isoformat()} · {settings.local_ai_model} · "
-                    f"request {outcome['seconds']:.1f}s · {result}")
-            self._publish(analysis_last_result={**self.snapshot.analysis_last_result, market.value: last})
             job = None
         # Rotate discovery after consuming this batch; immediately re-analyzing
         # the same follow-up quotes would pin the scan to these symbols forever.

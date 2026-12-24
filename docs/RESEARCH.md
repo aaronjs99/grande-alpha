@@ -39,10 +39,11 @@ stock/ETF execution route.
 Open **Research → Compare strategies**. Use **Download history** for Alpaca's free delayed
 SIP history, or **Open file** for an existing JSON cache, then **Compare**. Alpaca downloads
 native 1m or 5m QQQ/TQQQ/SQQQ bars for up to 60 calendar days of completed regular sessions.
-It requests raw prices explicitly, follows every pagination token, bounds response sizes and
-retained data, and streams cache writes to an atomic replacement. A failed or cancelled write
-does not publish partial history. Sparse/misaligned symbols are rejected; gaps and zero-volume
-rows remain visible to the existing quality checks rather than being interpolated.
+It requests split-adjusted prices (not dividend-adjusted), follows every pagination token,
+bounds response sizes and retained data, and streams cache writes to an atomic replacement. A
+failed or cancelled write does not publish partial history. Sparse/misaligned symbols are
+rejected; gaps and zero-volume rows remain visible to the existing quality checks rather than
+being interpolated.
 
 The free plan excludes the latest 15 minutes; GRANDE leaves a 16-minute margin and does not
 use delayed history as a live quote feed. No provider response sets research-use, redistribution
@@ -107,14 +108,91 @@ Generic replay executes scheduled opening actions before evaluating the current 
 A cash exit completes before new direction changes; daily pauses do not keep moving its deadline.
 A losing rotation updates loss admission before a replacement buy. Partial sells count as one
 trade only upon full closure. Calendar-close attempts obey configured execution constraints;
-the end of a truncated recording is not the session close. Residual holdings stay valued and
-fail the screen. OHLCV cannot establish executable historical quotes, actual latency, tax or fills.
+the end of a truncated recording is not the session close.
+In daily replay an order fills at the next session's open; with the default `gfd` order and
+end-of-session flattening, the position then exits at that same day's close. The decision after
+that close can schedule the next open, so a lasting signal re-enters every session and pays costs
+each time. A session that hits the loss pause schedules nothing for the next one.
+Residual holdings stay valued and fail the screen. OHLCV cannot establish executable historical quotes, actual latency, tax or fills.
 
 The rationale draws on [time-series momentum](https://www.aqr.com/Insights/Research/Journal-Article/Time-Series-Momentum)
 and [volatility-managed portfolios](https://www.nber.org/papers/w22208). Their instruments,
 horizons and implementations differ; they do not validate these intraday rules. Small fixed
 searches and disclosure of repeated tests address the concern described in
 [The Probability of Backtest Overfitting](https://www.davidhbailey.com/dhbpapers/backtest-prob.pdf).
+
+## Daily trend research
+
+Three rules apply to every daily result: a decision may use only prices known at that time, it
+is compared with simple baselines, and it is judged after costs. These commands are CLI-only,
+place no orders and feed no live or paper strategy. They always report cash and
+`live_approved=false`.
+
+`research daily download` makes three requests to Yahoo's unsupported chart endpoint, for QQQ,
+TQQQ and SQQQ daily bars since 2010, and saves one validated file. It prints the path that the
+other commands need. Yahoo may refuse requests with HTTP 429; nothing is saved in that case and
+no other daily download is included. A session counts as complete 16 minutes after its close,
+judged by the download time. Missing, duplicated or unsorted sessions, invalid prices and
+split-sized disagreements between the three symbols are rejected. Four past unscheduled market
+closures are known to the loader; a future one is reported as a missing session.
+
+`state` and `compare` also accept your own daily prices: give `--dataset` a file ending in `.csv`
+with these columns and one row per symbol and session:
+
+```csv
+date,symbol,open,high,low,close
+2025-01-02,QQQ,100.00,101.00,99.00,100.50
+2025-01-02,TQQQ,50.00,51.50,48.50,50.75
+2025-01-02,SQQQ,30.00,30.90,29.10,29.55
+```
+
+Dates are ISO `YYYY-MM-DD`, and every date needs a QQQ, TQQQ and SQQQ row. At least 252 completed
+sessions are required. Rows may be in any order and extra columns are ignored. Rows for other symbols
+are not used, but an invalid one, such as a weekend date, still rejects the file. The sessions then
+pass the same checks as a saved download. The file's last-modified time stands in for the download
+time, so save it after the last session closed. Reports name the source as `User-supplied CSV`;
+where the prices came from and how they were adjusted is not checked.
+
+`research daily state` describes the last completed session: QQQ's 20-day mean against its
+50-day mean, the distance from each, and TQQQ volatility and drawdown. It says when later
+sessions have completed since the file was saved.
+
+`research daily compare` runs seven fixed rules: cash, holding QQQ or TQQQ, and four trend rules.
+Each decides at a close, trades at the next open and pays 5 basis points per traded dollar. A
+trend rule passes the screen only if it beats a constant holding of the same average size at 3x
+cost and in three of four periods, and beats the same decisions moved to other dates (adjusted
+p below 0.05). Each later shift of the dates is used once. The last 60 are left out because, wrapped
+round, they move decisions earlier, onto the prices that produced them. The p-value is multiplied by
+the four rules tested; on simulated prices without any timing effect, under 5% of files showed a
+rule below 0.05. Passing describes past dates only. Failing is worded "not demonstrated" because
+the test can miss a real effect. The report also counts how often TQQQ first touched +5% or -5%
+within five sessions, or neither. Those windows overlap, and a session touching both counts as
+down.
+
+Yahoo prices exclude dividends, which understates holding returns. Yahoo is expected to adjust for
+splits, but this has not been checked against a real download. A CSV is used as supplied.
+Fills at the exact open are assumed, cash earns nothing and taxes are ignored.
+
+## Decision outcomes
+
+`research decisions` records a `long` or `avoid` view when it is made and scores it later. The
+computer clock sets the time and there is no backdating. Entry is the first regular open after
+the decision; exits are the closes of the 1st, 3rd, 5th and 10th sessions. Both prices come from
+the file given to `score`, so a later split adjustment does not distort the result. A missing
+session is reported, never replaced by a neighbour. Saved rows cannot be changed; if a later file
+disagrees by more than 5 basis points, the difference is listed and the first score is kept.
+
+`score` reads a saved QQQ/TQQQ/SQQQ history with `--dataset`, or your own
+`date,symbol,open,close` file with `--csv`. The CSV needs ISO dates, the benchmark's rows and one
+price adjustment throughout. No command downloads daily stock prices. `record-plan` logs each
+positive target of a portfolio plan that is at most 120 seconds old; exclusions are not logged as
+`avoid`, because they often mean missing data.
+
+The report shows results after an assumed 20 basis point round trip, against cash and against the
+benchmark, and counts finished windows that still have no score. Avoid rows are compared with buying
+the stock, so the assumed cost counts in their favor; a flat price scores as right. Fewer than 30
+non-overlapping windows is marked too small; reaching 30 is not proof of an edge. The log grants no
+authority and does not feed qualification certificates.
 
 ## Agent research prompts and local MCP
 
@@ -182,7 +260,9 @@ The demo uses the existing legacy rules. A fresh broker-quote paper worker defau
 `adaptive-trend-v1`, retaining saved worker settings: it requires distinct-quote warm-up, a rising fast trend,
 a breakout, and estimated movement above spread, slippage and observed-noise costs. Paper exits
 include modeled loss, trailing, target, trend-reversal and time rules. These are not broker-held
-stops. Fills require a later valid quote and apply 5 basis points of adverse slippage. The model
+stops. Fills require a later valid quote. A repeated quote leaves a pending virtual order waiting;
+a stale, wide or invalid quote cancels a pending buy, while a pending exit waits up to 10 minutes
+for a usable quote. Fills apply 5 basis points of adverse slippage. The model
 omits commissions, market impact, partial fills and settlement constraints, so it can overstate
 execution quality. P&L is not evidence of a profitable live strategy.
 
@@ -197,8 +277,8 @@ behavior require separate evidence.
 
 ### Local desk chat
 
-**AI chat** restores Antonio's plain-text conversation view around the shared worker. An explicit
-Send uses `http://127.0.0.1:11434/api/chat`, with redirects and environment proxies disabled.
+**AI chat** is a plain-text conversation beside the shared worker. An explicit Send
+uses `http://127.0.0.1:11434/api/chat`, with redirects and environment proxies disabled.
 It sends only bounded paper metrics, six module stages, recent research events and up to four
 conversation messages. Broker account identifiers, real balances/positions/orders, credentials,
 source documents, prompts and local paths are excluded. Replies are advisory; the format rejects
@@ -208,7 +288,7 @@ from the offline transport checks.
 
 ## Historical findings
 
-Dated reports and their images remain in [historical records](historical/README.md). In
+Dated reports remain in [historical records](historical/README.md). In
 particular, the [August baseline](historical/BASELINE_VALIDATION_2026-08-09.md),
 [champion selection](historical/CHAMPION_SELECTION_2026-08-11.md), and
 [strategy research](historical/STRATEGY_RESEARCH_2026-08-09.md) describe earlier versions and

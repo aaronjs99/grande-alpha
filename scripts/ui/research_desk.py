@@ -1,4 +1,4 @@
-"""Antonio's visual desk connected to the shared worker's read-only projection."""
+"""The Agent desk: a visual, read-only view of the shared worker's status."""
 
 from __future__ import annotations
 
@@ -139,7 +139,7 @@ class ResearchDesk(QWidget):
         self.activity.setItemDelegateForColumn(1, ActivityDelegate(self.activity))
         self.activity.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.activity.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.activity.setColumnWidth(0, 70)
+        self.activity.setColumnWidth(0, 84)
         self.activity.setMinimumSize(0, 220)
         self.activity.setFixedHeight(220)
         self.activity.setAccessibleName("Research handoffs and local controls")
@@ -337,17 +337,17 @@ class ResearchDesk(QWidget):
         if values:
             self.curve.setFillLevel(min(values) - max(.01, (max(values) - min(values)) * .1))
         self.curve.setData(times, values, symbol="o" if len(values) == 1 else None,
-                           symbolSize=5, symbolBrush=color("#1ca97a", base="light"))
+                           symbolSize=5, symbolBrush=color("#1ca97a"))
         self.chart.setVisible(bool(values))
         self.empty_chart.setVisible(not values)
 
     def apply_theme(self) -> None:
-        self.chart.setBackground(color("#ffffff", base="light"))
+        self.chart.setBackground(color("#ffffff"))
         for name in ("left", "bottom"):
             axis = self.chart.getAxis(name)
-            axis.setPen(pg.mkPen(color("#e6ecef", base="light")))
-            axis.setTextPen(pg.mkPen(color("#657782", base="light")))
-        accent = QColor(color("#1ca97a", base="light"))
+            axis.setPen(pg.mkPen(color("#e6ecef")))
+            axis.setTextPen(pg.mkPen(color("#657782")))
+        accent = QColor(color("#1ca97a"))
         self.curve.setPen(pg.mkPen(accent, width=2))
         accent.setAlpha(25)
         self.curve.setBrush(pg.mkBrush(accent))

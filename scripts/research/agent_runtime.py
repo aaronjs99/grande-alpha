@@ -13,7 +13,7 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_models import Quote
@@ -21,7 +21,6 @@ from grande_alpha.domain.policy import market_session_allowed
 from grande_alpha.research.agent_analyst import (
     OllamaAnalyst,
 )
-from grande_alpha.research.agent_diagnostics import completed_check_report
 from grande_alpha.research.agent_models import (
     AgentSettings,
     AgentSnapshot,
@@ -59,7 +58,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         crypto_quotes: Callable[[list[Instrument]], Awaitable[dict[str, Quote]]],
         equity_scan: Callable[[str], Awaitable[list[Instrument]]],
         connected: Callable[[], bool],
-        changed: Callable[[AgentSnapshot], None],
         log: Callable,
         clock: Callable[[], datetime] = utc_now,
         analyst: OllamaAnalyst | None = None,
@@ -72,7 +70,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         self._crypto_quotes = crypto_quotes
         self._equity_scan = equity_scan
         self._connected = connected
-        self._changed = changed
         self._log = log
         self._clock = clock
         self._analyst = analyst or OllamaAnalyst()
@@ -83,7 +80,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         self._history: dict[str, deque[tuple[datetime, float]]] = {}
         self._paper_focus: dict[AssetClass, tuple[datetime, tuple[str, ...]]] = {}
         self._paper_scan_after: dict[AssetClass, str] = {}
-        self._pairs: list[Instrument] | None = None
         self._session_id = ""
         self._generation = 0
         self.settings = AgentSettings(paper_strategy="adaptive")
@@ -97,7 +93,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         self._source_task: asyncio.Task | None = None
         self._source_due: datetime | None = None
         self._source_failed = False
-        self.snapshot = AgentSnapshot(paper=self.paper.summary())
+        self.snapshot = AgentSnapshot()
 
     @property
     def continuous_paper(self) -> bool:
@@ -106,14 +102,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
     @property
     def adaptive_paper(self) -> bool:
         return self.continuous_paper and self.settings.paper_strategy == "adaptive"
-
-
-
-
-
-
-
-
 
     def _now(self) -> datetime:
         return demo_time(self.snapshot.cycle) if self.paper_source == "demo" else self._clock()
@@ -127,10 +115,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
 
     def _publish(self, **values) -> None:
         self.snapshot = replace(self.snapshot, **values)
-        if self.snapshot.started_at:
-            self.snapshot = replace(self.snapshot, elapsed_seconds=max(0, (utc_now() - self.snapshot.started_at).total_seconds()))
-        self.snapshot = replace(self.snapshot, paper=self.paper_context())
-        self._changed(self.snapshot)
 
     def _handoff(self, sender: str, recipient: str, message: str, kind: str = "SCAN") -> None:
         self._event_sequence += 1
@@ -149,7 +133,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         self._start(settings, source, initial_cash, trade_cash, loop_demo)
 
     def _start(self, settings: AgentSettings, source: str | None = None, initial_cash=1000, trade_cash=100,
-               loop_demo: bool = False, *, resume: bool = False) -> None:
+               loop_demo: bool = False) -> None:
         settings.validate()
         if source != "demo" and not self._connected():
             raise ValueError("Connect the consented Robinhood account before starting the agent")
@@ -158,7 +142,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         if self._task is not None and not self._task.done():
             raise ValueError("Wait for the previous research cycle to stop before starting another")
         loop = asyncio.get_running_loop()
-        if source and not resume:
+        if source:
             self.paper.start(source, initial_cash, trade_cash)
             adaptive = source == "broker_quotes" and settings.paper_strategy == "adaptive"
             self.paper.set_strategy({"policy": ADAPTIVE_POLICY if adaptive else NEWS_POLICY if settings.news_enabled and source != "demo" else "price-only",
@@ -188,9 +172,8 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         self._history.clear()
         self._paper_focus.clear()
         self._paper_scan_after.clear()
-        self._pairs = None
         self._session_id = str(uuid.uuid4())
-        self.snapshot = AgentSnapshot(session_id=self._session_id, started_at=utc_now())
+        self.snapshot = AgentSnapshot(session_id=self._session_id)
         self._publish(
             running=True,
             phase="Starting",
@@ -200,21 +183,10 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
             if settings.local_ai_enabled
             else "Rules baseline",
         )
-        if source:
-            self._publish(execution_status="Paper simulation only · virtual cash · no broker orders")
         self._log(f"Agent started: stocks/ETFs + crypto; {'paper simulation · ' + source if source else 'proposals only'}", category="agent_session")
         self._task = loop.create_task(self._run(), name="grande-multi-market-agent")
         generation = self._generation
         self._task.add_done_callback(lambda task: self._run_finished(task, generation))
-
-    def resume_paper(self, settings: AgentSettings) -> None:
-        """Explicit background-worker resume; retain money, holdings, costs and risk history."""
-        if not self.paper.state or self.paper.state.get("source") != "broker_quotes":
-            raise ValueError("A saved broker-quote paper experiment is required")
-        if self.snapshot.running:
-            raise ValueError("Stop the running paper worker before resuming")
-        self.paper.cancel_pending()  # Never replay pre-interruption intents.
-        self._start(settings, "broker_quotes", resume=True)
 
     def _run_finished(self, task: asyncio.Task, generation: int) -> None:
         # Cancellation can occur before _run enters its try/finally. Always
@@ -227,8 +199,8 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         for background in tuple(self._background_tasks):
             background.cancel()
         self._discard_paper_intents()
-        self._publish(running=False, phase="Error", next_cycle_at=None, decisions=(),
-                      analysis_status={}, sources_loading=False,
+        self._publish(running=False, phase="Error", decisions=(),
+                      analysis_status={},
                       error="Monitoring was interrupted. Restart monitoring, or reconnect Robinhood if data is unavailable.",
                       worker_status={"equity": "Stopped", "crypto": "Stopped"},
                       team_status={name: "Stopped" for name in self.snapshot.team_status})
@@ -242,8 +214,8 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
             background.cancel()
         self._discard_paper_intents()
         if self.snapshot.running:
-            self._publish(running=False, phase="Stopped", decisions=(), observed_at=None, next_cycle_at=None,
-                          analysis_status={}, sources_loading=False,
+            self._publish(running=False, phase="Stopped", decisions=(), observed_at=None,
+                          analysis_status={},
                           worker_status={"equity": "Stopped", "crypto": "Stopped"},
                           team_status={name: "Stopped" for name in self.snapshot.team_status})
             self._log(reason, category="agent_session")
@@ -282,8 +254,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
             while self.snapshot.running:
                 if not self._available():
                     self._discard_paper_intents()
-                    self._publish(running=False, phase="Disconnected", next_cycle_at=None,
-                                  analysis_status={}, sources_loading=False)
+                    self._publish(running=False, phase="Disconnected", analysis_status={})
                     break
                 started = asyncio.get_running_loop().time()
                 await self.cycle()
@@ -291,7 +262,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                     break
                 if self.paper_source == "demo" and not self.loop_demo and self.snapshot.cycle >= DEMO_CYCLES:
                     self._discard_paper_intents()
-                    self._publish(running=False, phase="Demo complete", next_cycle_at=None,
+                    self._publish(running=False, phase="Demo complete",
                                   worker_status={"equity": "Demo complete", "crypto": "Demo complete"},
                                   team_status={name: "Demo complete" for name in self.snapshot.team_status})
                     break
@@ -301,7 +272,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                         s.startswith('Unavailable') for s in self.snapshot.market_status.values()) else 0
                     # Skip missed polls; never queue catch-up scans or overlap a market request.
                     interval = self._poll_delay(asyncio.get_running_loop().time() - started, failures)
-                self._publish(next_cycle_at=utc_now() + timedelta(seconds=interval))
                 await asyncio.sleep(interval)
         except asyncio.CancelledError:
             pass
@@ -312,8 +282,8 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
             error = ("Could not save session results. Check available disk space and access to the app's data folder."
                      if storage_error else
                      f"Agent stopped ({type(exc).__name__}). Open Receipts to inspect the last completed step.")
-            self._publish(running=False, phase="Error", next_cycle_at=None, error=error,
-                          analysis_status={}, sources_loading=False)
+            self._publish(running=False, phase="Error", error=error,
+                          analysis_status={})
             self._log(f"Agent stopped: {type(exc).__name__}", "error", "agent_session")
         finally:
             tasks = tuple(owned_background)
@@ -321,10 +291,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 background.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
-
-
-
-
 
     def set_brief(self, market: str, brief: str) -> None:
         field = {"team": "research_brief", "equity": "equity_brief", "crypto": "crypto_brief"}.get(market)
@@ -474,7 +440,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
             results = {}
             status = {}
             workers = {"equity": "Queued", "crypto": "Queued"}
-            self._publish(phase="Working", cycle=cycle, cycle_started_at=utc_now(), decisions=(), observed_at=None, next_cycle_at=None,
+            self._publish(phase="Working", cycle=cycle, decisions=(), observed_at=None,
                           market_status={}, worker_status=dict(workers),
                           team_status={"NOVA": "Queued", "ORIN": "Queued", "VELA": "Waiting for quotes",
                                        "KADE": "Waiting for analysis", "RUNE": "Waiting for eligible signals",
@@ -544,8 +510,8 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 return
             if not self._available():
                 self._discard_paper_intents()
-                self._publish(running=False, phase="Disconnected", decisions=(), next_cycle_at=None,
-                              analysis_status={}, sources_loading=False)
+                self._publish(running=False, phase="Disconnected", decisions=(),
+                              analysis_status={})
                 return
             decisions = combined()
             eligible = sum(item.risk_status == "Data checks passed" for item in decisions)
@@ -554,21 +520,17 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 if not self.continuous_paper:
                     self._consume_paper(decisions, settings)
                 report = self.paper_context()
+                profit = float(report["total_pnl"])
                 self._handoff("ZARA", "NOVA + ORIN", f"Virtual equity ${float(report['equity']):,.2f} · "
-                              f"P&L ${float(report['total_pnl']):+,.2f} · {report['pending_count']} pending", "BOOK")
+                              f"P&L {'-' if profit < 0 else '+'}${abs(profit):,.2f} · {report['pending_count']} pending", "BOOK")
             else:
                 self._handoff("RUNE", "ZARA", "Research cycle recorded; paper trading is off", "BOOK")
             team = dict(self.snapshot.team_status)
             team.update(VELA=self.snapshot.analyst, KADE=f"{eligible}/{len(decisions)} data checks passed",
                         RUNE=(f"{self.paper.state['fill_count'] - fills_before} paper fills this cycle" if self.paper_source else "Research only"),
                         ZARA="Portfolio updated" if self.paper_source else "Cycle recorded")
-            observed_at = self._now()
-            diagnostics = completed_check_report(cycle=cycle, at=observed_at, decisions=decisions, settings=settings,
-                                                 source=self.paper_source, paper=self.paper_context() if self.paper_source else None,
-                                                 markets=status, analysis=self.snapshot.analysis_status, history=self._history,
-                                                 last_analysis=self.snapshot.analysis_last_result)
-            self._publish(phase="Waiting", observed_at=observed_at, decisions=tuple(decisions),
-                          market_status=status, worker_status=workers, team_status=team, diagnostics=diagnostics)
+            self._publish(phase="Waiting", observed_at=self._now(), decisions=tuple(decisions),
+                          market_status=status, worker_status=workers, team_status=team)
             self._log(
                 f"Agent cycle {cycle}: {len(decisions)} candidates; "
                 f"{sum(item.action != 'hold' for item in decisions)} proposals; no orders submitted",

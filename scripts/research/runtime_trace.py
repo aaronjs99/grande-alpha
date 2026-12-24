@@ -10,7 +10,6 @@ from typing import Any
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_models import EXACT_QUOTE_VALIDATOR_VERSION, Bar, Quote
 from grande_alpha.domain.policy import EASTERN, market_session_allowed, session_bounds, session_key
-from grande_alpha.persistence.market import QUOTE_BATCH_SCHEMA_VERSION
 from grande_alpha.research.historical import assess_quality
 from grande_alpha.research.historical_models import (
     RUNTIME_REQUIRED_SYMBOLS,
@@ -19,6 +18,9 @@ from grande_alpha.research.historical_models import (
 )
 from grande_alpha.research.runtime_trace_provenance import _runtime_trace_provenance
 from grande_alpha.strategy.core import BarBuilder
+
+# Format of the saved quote batches this module reads.
+QUOTE_BATCH_SCHEMA_VERSION = 2
 
 
 def _aware_trace_timestamp(raw: object, field: str) -> datetime:
@@ -51,7 +53,7 @@ def _runtime_trace_observed_bounds(
     return started, ended
 
 
-def _load_runtime_quote_trace(
+def load_runtime_quote_trace_with_row_count(
     database_path: Path,
     *,
     bar_seconds: int = 60,
@@ -60,7 +62,7 @@ def _load_runtime_quote_trace(
     start: date | None = None,
     end: date | None = None,
 ) -> tuple[HistoricalBundle, int]:
-    """Read GRANDE Alpha's quote ledger in SQLite read-only mode into causal frames.
+    """Read GRANDE Alpha's quote ledger in SQLite read-only mode into causal frames, with its row count.
 
     Every accepted response must have a current durable batch record and exact
     QQQ/TQQQ/SQQQ children with two-sided book clocks.
@@ -330,47 +332,4 @@ def _load_runtime_quote_trace(
             provenance=provenance,
         ),
         quote_row_count,
-    )
-
-
-def load_runtime_quote_trace(
-    database_path: Path,
-    *,
-    bar_seconds: int = 60,
-    market_hours: str = "regular_hours",
-    manifest: dict[str, Any] | None = None,
-    start: date | None = None,
-    end: date | None = None,
-) -> HistoricalBundle:
-    """Load a range-bound exact quote trace without opening SQLite for writes."""
-
-    bundle, _ = _load_runtime_quote_trace(
-        database_path,
-        bar_seconds=bar_seconds,
-        market_hours=market_hours,
-        manifest=manifest,
-        start=start,
-        end=end,
-    )
-    return bundle
-
-
-def load_runtime_quote_trace_with_row_count(
-    database_path: Path,
-    *,
-    bar_seconds: int = 60,
-    market_hours: str = "regular_hours",
-    manifest: dict[str, Any] | None = None,
-    start: date | None = None,
-    end: date | None = None,
-) -> tuple[HistoricalBundle, int]:
-    """Return the range-bound bundle and exact selected source-row count."""
-
-    return _load_runtime_quote_trace(
-        database_path,
-        bar_seconds=bar_seconds,
-        market_hours=market_hours,
-        manifest=manifest,
-        start=start,
-        end=end,
     )

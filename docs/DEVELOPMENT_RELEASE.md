@@ -13,23 +13,47 @@ From the repository root:
 .\grande.ps1 verify
 ```
 
-This runs lint, compilation and eight local acceptance scenarios in `tools/verify.py`.
+This runs lint, compilation and the local acceptance scenarios. `tools/verify.py` runs them; they
+live by topic in `tools/acceptance/`.
 There is no pytest suite, coverage service or GitHub Actions workflow. For acceptance alone,
-run `python tools/verify.py`. The checklist covers:
+run `python tools/verify.py`. `grande.ps1 doctor` checks readiness; add `-Full` to run this
+verification too, or `-Broker` for an explicit read-only broker sign-in and data check.
+The checklist covers:
 
-1. Offscreen desktop startup, narrow setup and empty journal without starting a worker.
-2. Strict JSON inputs, incomplete candidate rejection and source-preserving edits.
-3. Read-only records that neither initialize missing databases nor change saved files.
-4. Durable Stop, stale-start rejection and stopped state across restart.
-5. Broker catalog/record compatibility, private-error handling, visible storage-failure guidance,
-   rejected/concurrent Start fencing and quote-only paper that leaves live authority unchanged,
-   using local fixtures.
-6. Quiet paper-only exit while uncertain broker context still warns.
-7. Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
-   cancelled-save protection, using fake HTTP responses and a fixed clock.
-8. A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
-   complete journal pagination, exact CSV export, interrupted-save protection, failure status,
-   unavailable-cache recovery, local history-download controls and Stop.
+- The PowerShell launcher passing named `build` and `install` options on and refusing unknown ones,
+  with stand-in scripts. This step is skipped, and says so, when PowerShell is not installed.
+- Offscreen desktop startup, narrow setup, empty journal and Trade history without starting a worker.
+- Strict JSON inputs in the accepted encodings, incomplete candidate rejection and source-preserving edits.
+- Read-only records that neither initialize missing databases nor change saved files, and that
+  treat a database holding only worker control as empty. A missing `config show --path` is refused.
+- Durable Stop, stale-start rejection and stopped state across restart.
+- Broker catalog/record compatibility, private-error handling, visible storage-failure guidance,
+  rejected/concurrent Start fencing and quote-only paper that leaves live authority unchanged,
+  using local fixtures.
+- Broker transport against a sign-in server on the local machine: token refresh, slow reads,
+  lost reads and reviews that reconnect, outages, changed tools, no reconnect after Stop,
+  a restarting server, two processes refreshing one sign-in, a busy sign-in port and cancelled
+  sign-in. A placement is never sent after an expired sign-in, timeout, cancellation or Stop.
+- Local worker control: safe error text and log, approval after revocation, typed resume and
+  `broker forget`; leftover sockets and shutdown during a sign-in on non-Windows hosts.
+- The live allocation engine against a synthetic broker: capped build-up and exit, exits past a
+  blocked, slow or rate-limited exit, open-order and read-failure waits, uncertain placement, unusable quotes, missing
+  data and warm-up limits, clock differences and order resolution.
+- Quiet paper-only exit while uncertain broker context still warns until acknowledged.
+- Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
+  cancelled-save protection, using fake HTTP responses and a fixed clock. Community history needs
+  both of its options.
+- Research accuracy: paper fills and exits on slow quotes, earnings key privacy, retry limits and
+  rotation, daily replay trades and totals, Sortino, CSV time offsets and end-of-day cache refresh,
+  using fake responses and fixed clocks.
+- Daily trend research and the decision log: no use of future prices, next-session fills, costs,
+  incomplete data, append-only records and later scoring.
+- Trade history from synthetic Robinhood exports: splits, fees, overlapping files, unknown costs
+  kept out of totals, unchanged source files, no overwritten export and malformed files.
+- A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
+  complete journal pagination, exact CSV export, interrupted-save protection, failure status,
+  cleared error banners, readable warnings and activity in both themes, cancelled comparisons,
+  unavailable-cache recovery, local history-download controls and Stop.
 
 All data is disposable. These checks never read the operator's profile, connect a broker,
 submit an order or load an AI model. Add a regression only when it protects an important
@@ -38,6 +62,17 @@ Provider-observed execution, clean-profile installation, prolonged operation, st
 and model accuracy remain separate evidence. Record the exact commit and local command output.
 
 ## Packaging and distribution
+
+Build the Windows executable into `dist/GRANDEAlpha` with the selected Python, or name another one:
+
+```powershell
+.\grande.ps1 build
+.\grande.ps1 build -PythonExecutable C:\Python312\python.exe
+.\grande.ps1 install -Packaged
+```
+
+`install -Packaged` then points the shortcuts at that executable. `-PreparedEnvironment` is for the
+release command, which has already installed the packaging tools.
 
 Build a clean wheel outside the checkout, install it in a disposable location, and exercise the
 headless command line without Qt. Then build and inspect the Windows desktop artifact with its
@@ -90,8 +125,7 @@ the recorded builder versions describe the tools that produced the executable. A
 if the commit or working tree changes during packaging. There is no automatic release or publication.
 
 Version information comes from `scripts/_version.py` through package metadata. A version bump is
-not proof of production readiness. The 0.19.0 source release retires the separate attended and
-live-shadow routes; installed and provider-observed acceptance remain separate work.
+not proof of production readiness; installed and provider-observed acceptance remain separate work.
 `1.0.0` requires a stable public contract, provider-observed execution
 and recovery results, signed/distributed artifacts, and support/compliance decisions. It does
 not certify profitability.

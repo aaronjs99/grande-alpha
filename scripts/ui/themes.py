@@ -1,49 +1,106 @@
+"""The one application stylesheet, written in light colors, and its dark counterpart."""
+
 from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QTableWidget
+from PySide6.QtWidgets import QApplication
 
-# Canonical legacy colors remain dark; originals are retained for lossless toggling.
-LIGHT_COLORS = {
-    "#0b1118": "#f1f3f5", "#081018": "#f1f3f5", "#0a141d": "#ffffff",
-    "#e9f0f6": "#233541", "#223142": "#d4dee5", "#1b2b3b": "#e3f1eb",
-    "#8fd3ff": "#21658a", "#101a24": "#ffffff", "#304357": "#ccd8e0",
-    "#1f3446": "#d9eaf3", "#ffffff": "#233541", "#5d7182": "#788993",
-    "#2c3c4b": "#d4dee5", "#111a24": "#ffffff", "#8fa4b8": "#5e7280",
-    "#182634": "#ffffff", "#2c4155": "#c6d5de", "#213447": "#e6f0f5",
-    "#596b7a": "#7b8c98", "#121b24": "#edf1f4", "#00c805": "#159d71",
-    "#021004": "#ffffff", "#0e1720": "#ffffff", "#101c27": "#f6f9fb",
-    "#244663": "#d9eee5", "#14202b": "#edf3f6", "#a9bac8": "#516a7a",
-    "#00e507": "#167847", "#2b3b4b": "#c6d5de", "#d7e5f0": "#344f60",
-    "#91a6b8": "#5e7280", "#ffd27a": "#825a12", "#2b2315": "#fff5de",
-    "#6f5727": "#d8b87b", "#243648": "#ffffff", "#45617a": "#b4cbd9",
-    "#15324a": "#e5f0f8", "#3478a4": "#a9c9df", "#142b3d": "#e5f0f8",
-    "#315b78": "#a9c9df", "#17301f": "#e6f4e9", "#80e899": "#236e3b",
-    "#376d45": "#98c6a5", "#65b9ff": "#246b9b", "#f2c14e": "#91650d",
-    "#ff697d": "#b6314c", "#ffca7a": "#825a12", "#6688a3": "#54738a",
-    "#00d407": "#168354", "#b9c2cc": "#627585", "#d9f1ff": "#23678b",
-    "#fff1b8": "#91650d", "#ff9eb5": "#b6314c", "#f3f5f7": "#425567",
-}
-AGENT_DARK = {
+# Every light color used by the stylesheet or by painted widgets, and its dark equivalent.
+DARK_COLORS = {
     "#f1f3f5": "#0b1118", "#ffffff": "#14212c", "#27343e": "#e3ebf1",
-    "#19252e": "#eef3f7", "#63747f": "#9fb2c0", "#78858e": "#9fb2c0",
-    "#98651b": "#f0c67a", "#fff7e6": "#302818", "#eddfbc": "#695535",
-    "#677780": "#a7b7c2", "#e1e6e9": "#2b3c49", "#17242c": "#eef3f7",
-    "#627580": "#a3b5c2", "#7a878f": "#a7b8c6", "#1ca97a": "#40ce9b",
-    "#425460": "#dbe5ed", "#dce3e7": "#314858", "#e9f5f0": "#193c32",
-    "#87c9ae": "#3c8065", "#f0f2f4": "#17232c", "#929da4": "#899aa6",
-    "#e2e7eb": "#293a47", "#deebe5": "#1b332c", "#78938a": "#8cab9d",
-    "#526771": "#b1c4d1", "#f8fafb": "#101b24", "#d4dfe4": "#344957",
-    "#43535f": "#c4d3de", "#edf0f2": "#263946", "#e0f2eb": "#204d3e",
-    "#f0f3f5": "#243642", "#657782": "#a0b5c4", "#edf1f3": "#15232d",
-    "#bcc9cf": "#4c6779", "#e6ecef": "#344957", "#e7ebee": "#344957",
-    "#25323a": "#dce8f0", "#16845e": "#40ce9b", "#b74b63": "#ff91a9",
-    "#788b97": "#adc0cd", "#a77924": "#e9bd69", "#566e7c": "#a8c3d4",
+    "#19252e": "#eef3f7", "#63747f": "#9fb2c0", "#17242c": "#eef3f7",
+    "#825a12": "#ffd27a", "#fff5de": "#2b2315", "#d8b87b": "#6f5727",
+    "#e1e6e9": "#2b3c49", "#627580": "#a3b5c2", "#7a878f": "#a7b8c6",
+    "#1ca97a": "#40ce9b", "#425460": "#dbe5ed", "#dce3e7": "#314858",
+    "#e9f5f0": "#193c32", "#87c9ae": "#3c8065", "#f0f2f4": "#17232c",
+    "#929da4": "#899aa6", "#e2e7eb": "#293a47", "#deebe5": "#1b332c",
+    "#78938a": "#8cab9d", "#526771": "#b1c4d1", "#f8fafb": "#101b24",
+    "#d4dfe4": "#344957", "#43535f": "#c4d3de", "#edf0f2": "#263946",
+    "#e0f2eb": "#204d3e", "#f0f3f5": "#243642", "#657782": "#a0b5c4",
+    "#edf1f3": "#15232d", "#bcc9cf": "#4c6779", "#e6ecef": "#344957",
+    "#e7ebee": "#344957", "#25323a": "#dce8f0", "#16845e": "#40ce9b",
+    "#b74b63": "#ff91a9", "#a77924": "#e9bd69", "#566e7c": "#a8c3d4",
+    "#246b9b": "#65b9ff", "#a9c9df": "#3478a4",
 }
-COLOR_ROLE = int(Qt.ItemDataRole.UserRole) + 197
+
+STYLESHEET = """
+QWidget { color: #27343e; font-family: 'Segoe UI', 'Arial'; font-size: 10pt; }
+QMainWindow, QDialog, QMessageBox, QScrollArea, QWidget#agentCanvas { background: #f1f3f5; }
+QScrollArea { border: none; }
+QLabel { background: transparent; border: none; }
+QToolTip { background: #ffffff; color: #27343e; border: 1px solid #d4dfe4; }
+
+QMenuBar { background: #ffffff; border-bottom: 1px solid #dce3e7; padding: 2px 5px; }
+QMenuBar::item { background: transparent; padding: 6px 10px; border-radius: 4px; }
+QMenuBar::item:selected { background: #e9f5f0; }
+QMenu { background: #ffffff; border: 1px solid #d4dfe4; padding: 5px; }
+QMenu::item { padding: 7px 34px 7px 24px; border-radius: 4px; }
+QMenu::item:selected { background: #e0f2eb; }
+QMenu::item:disabled { color: #929da4; }
+QMenu::separator { height: 1px; background: #dce3e7; margin: 5px 8px; }
+
+QLabel#dashboardTitle { font-family: 'Menlo', 'Consolas', monospace; font-size: 20pt; font-weight: 800; color: #19252e; }
+QLabel#eyebrow { color: #63747f; font-family: 'Menlo', 'Consolas', monospace; font-size: 9pt; letter-spacing: 2px; }
+QLabel#sectionTitle { color: #7a878f; font-family: 'Menlo', 'Consolas', monospace; font-size: 10pt; font-weight: 600; letter-spacing: 2px; }
+QLabel#metricValue { font-family: 'Menlo', 'Consolas', monospace; font-size: 25pt; font-weight: 700; color: #17242c; }
+QLabel#metricCaption { color: #627580; font-size: 9pt; }
+QLabel#dialogTitle { font-size: 12pt; font-weight: 650; }
+QLabel#cardTitle { color: #627580; font-size: 9pt; }
+QLabel#cardValue { font-weight: 650; }
+QLabel#settingsDescription { color: #526771; }
+QLabel#deskHeartbeat { color: #16845e; font-weight: 600; }
+QLabel#deskHeartbeat[attention="true"] { color: #825a12; }
+QLabel#validationWarning { color: #825a12; background: #fff5de; border: 1px solid #d8b87b; border-radius: 6px; padding: 8px; }
+
+QFrame#dashboardPanel, QFrame#card { background: #ffffff; border: 1px solid #e1e6e9; border-radius: 8px; }
+QGroupBox { background: #ffffff; border: 1px solid #dce3e7; border-radius: 7px; margin-top: 16px; padding: 16px; font-weight: 600; }
+QGroupBox::title { subcontrol-origin: margin; left: 14px; color: #526771; }
+QTabWidget::pane { border: 1px solid #d4dfe4; }
+QTabBar::tab { background: #ffffff; padding: 9px 16px; }
+QTabBar::tab:selected { background: #e0f2eb; color: #16845e; }
+
+QPushButton { background: #ffffff; color: #425460; border: 1px solid #dce3e7; border-radius: 6px; padding: 9px 14px; font-size: 9pt; font-weight: 600; min-height: 18px; }
+QPushButton:hover, QPushButton:checked { background: #e9f5f0; border-color: #87c9ae; }
+QPushButton:focus { border: 2px solid #a9c9df; padding: 8px 13px; }
+QPushButton:disabled { background: #f0f2f4; color: #929da4; border-color: #e2e7eb; }
+QPushButton#primary { background: #159d71; border-color: #159d71; color: white; }
+QPushButton#primary:focus { border-color: #a9c9df; }
+QPushButton#primary:disabled { background: #deebe5; color: #78938a; border-color: #deebe5; }
+QPushButton#stopAgent { border-color: #b74b63; color: #b74b63; }
+QPushButton#stopAgent:disabled { border-color: #e2e7eb; color: #929da4; }
+QPushButton#rangeButton { padding: 3px 8px; min-height: 15px; font-size: 8pt; }
+
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit { background: #f8fafb; border: 1px solid #d4dfe4; border-radius: 4px; padding: 7px; min-height: 20px; }
+QComboBox::drop-down, QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { border: none; background: transparent; width: 24px; }
+/* Triangles: a wedge that opens from the arrow's tip. */
+QComboBox::down-arrow, QAbstractSpinBox::down-arrow { width: 9px; height: 5px; background: qconicalgradient(cx: 0.5, cy: 1, angle: 0, stop: 0 transparent, stop: 0.175 transparent, stop: 0.18 #657782, stop: 0.32 #657782, stop: 0.325 transparent, stop: 1 transparent); }
+QAbstractSpinBox::up-arrow { width: 9px; height: 5px; background: qconicalgradient(cx: 0.5, cy: 0, angle: 180, stop: 0 transparent, stop: 0.175 transparent, stop: 0.18 #657782, stop: 0.32 #657782, stop: 0.325 transparent, stop: 1 transparent); }
+QComboBox QAbstractItemView { background: #ffffff; selection-background-color: #e0f2eb; selection-color: #17242c; }
+QCheckBox { spacing: 8px; }
+QCheckBox::indicator:unchecked { background: #f8fafb; border: 1px solid #7a878f; border-radius: 3px; }
+QCheckBox::indicator:unchecked:disabled { background: #f0f2f4; border-color: #d4dfe4; }
+
+QTableWidget { background: #ffffff; alternate-background-color: #f8fafb; color: #43535f; border: none; gridline-color: #edf0f2; selection-background-color: #e0f2eb; selection-color: #17242c; font-family: 'Menlo', 'Consolas', monospace; font-size: 9pt; }
+QTableWidget::item { padding: 8px 5px; border-bottom: 1px solid #f0f3f5; }
+QHeaderView::section { background: #f8fafb; color: #657782; border: none; padding: 9px 5px; font-size: 8pt; }
+QScrollBar:vertical { background: #edf1f3; width: 8px; margin: 0; }
+QScrollBar::handle:vertical { background: #bcc9cf; min-height: 30px; border-radius: 4px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: #edf1f3; height: 8px; margin: 0; }
+QScrollBar::handle:horizontal { background: #bcc9cf; min-width: 30px; border-radius: 4px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+QWidget#chatMessages, QWidget#chatMessageRow, QScrollArea#chatTranscript { background: transparent; border: none; }
+QLabel#chatTitle { font-size: 16pt; font-weight: 750; letter-spacing: 1px; }
+QLabel#chatSpeaker { font-size: 8pt; font-weight: 650; color: #657782; }
+QLabel#chatEmpty { color: #657782; padding: 12px; }
+QFrame#chatBubble { background: #f8fafb; border: 1px solid #e1e6e9; border-radius: 12px; }
+QFrame#chatBubble[speaker="user"] { background: #e0f2eb; border-color: #87c9ae; }
+"""
 
 
 def appearance_settings():
@@ -60,89 +117,23 @@ def current_theme():
     return (app.property("grandeTheme") if app else None) or "light"
 
 
-def color(value, *, base="dark"):
-    value = QColor(value).name()
-    if current_theme() == base:
-        return value
-    return (LIGHT_COLORS if base == "dark" else AGENT_DARK).get(value, value)
-
-
-def theme_css(source, *, base="dark"):
-    return re.sub(r"#[0-9a-fA-F]{6}\b", lambda m: color(m.group(), base=base), source)
-
-
-def set_item_foreground(item, value, *, base="dark"):
-    value = QColor(value).name()
-    item.setData(COLOR_ROLE, (value, base))
-    item.setForeground(QColor(color(value, base=base)))
+def color(value):
+    """The current theme's version of a light color."""
+    return DARK_COLORS.get(value, value) if current_theme() == "dark" else value
 
 
 def apply_application_theme(theme):
     if theme not in ("light", "dark"):
         raise ValueError("Unknown appearance theme")
     app = QApplication.instance()
-    if app.property("grandeTheme") == theme and app.styleSheet() == theme_css(STYLESHEET):
-        return
     app.setProperty("grandeTheme", theme)
     palette = QPalette(app.palette())
-    roles = {
-        "Window": "#0b1118", "WindowText": "#e9f0f6", "Base": "#0e1720",
-        "AlternateBase": "#101c27", "Text": "#e9f0f6", "Button": "#182634",
-        "ButtonText": "#e9f0f6", "Highlight": "#244663", "HighlightedText": "#ffffff",
-        "ToolTipBase": "#243648", "ToolTipText": "#e9f0f6", "Link": "#65b9ff",
-    }
-    for role, value in roles.items():
+    for role, value in {
+        "Window": "#f1f3f5", "WindowText": "#27343e", "Base": "#f8fafb",
+        "AlternateBase": "#ffffff", "Text": "#27343e", "Button": "#ffffff",
+        "ButtonText": "#425460", "Highlight": "#e0f2eb", "HighlightedText": "#17242c",
+        "ToolTipBase": "#ffffff", "ToolTipText": "#27343e", "Link": "#246b9b",
+    }.items():
         palette.setColor(getattr(QPalette.ColorRole, role), QColor(color(value)))
     app.setPalette(palette)
-    app.setStyleSheet(theme_css(STYLESHEET))
-    for widget in app.allWidgets():
-        if isinstance(widget, QTableWidget):
-            for row in range(widget.rowCount()):
-                for column in range(widget.columnCount()):
-                    item = widget.item(row, column)
-                    saved = item.data(COLOR_ROLE) if item else None
-                    if saved:
-                        set_item_foreground(item, saved[0], base=saved[1])
-
-
-STYLESHEET = """
-QWidget { background: #0b1118; color: #e9f0f6; font-size: 10pt; }
-QMainWindow { background: #081018; }
-QMenuBar { background: #0a141d; border-bottom: 1px solid #223142; padding: 2px 5px; }
-QMenuBar::item { background: transparent; padding: 6px 10px; border-radius: 4px; }
-QMenuBar::item:selected { background: #1b2b3b; color: #8fd3ff; }
-QMenu { background: #101a24; border: 1px solid #304357; padding: 5px; }
-QMenu::item { padding: 7px 34px 7px 24px; border-radius: 4px; }
-QMenu::item:selected { background: #1f3446; color: #ffffff; }
-QMenu::item:disabled { color: #5d7182; }
-QMenu::separator { height: 1px; background: #2c3c4b; margin: 5px 8px; }
-QFrame#card { background: #111a24; border: 1px solid #223142; border-radius: 10px; }
-QLabel#cardTitle { color: #8fa4b8; font-size: 9pt; }
-QLabel#cardValue { font-size: 18pt; font-weight: 650; }
-QLabel#dialogTitle { font-size: 17pt; font-weight: 650; }
-QPushButton { background: #182634; border: 1px solid #2c4155; border-radius: 7px; padding: 8px 13px; }
-QPushButton:hover { background: #213447; }
-QPushButton:disabled { color: #596b7a; background: #121b24; }
-QPushButton#primary { background: #00c805; border-color: #00c805; color: #021004; font-weight: 700; }
-QPushButton#danger { background: #c62d42; border-color: #ec5266; color: white; font-weight: 700; }
-QTableWidget { background: #0e1720; alternate-background-color: #101c27; border: 1px solid #223142; gridline-color: #223142; }
-QTableWidget::item:selected { background: #244663; color: #ffffff; }
-QHeaderView::section { background: #14202b; color: #a9bac8; padding: 6px; border: 0; border-right: 1px solid #223142; }
-QTabWidget::pane { border: 1px solid #223142; }
-QTabBar::tab { background: #111a24; padding: 9px 16px; }
-QTabBar::tab:selected { background: #1b2b3b; color: #00e507; }
-QLineEdit, QSpinBox, QDoubleSpinBox { background: #0e1720; border: 1px solid #2c4155; border-radius: 5px; padding: 6px; }
-QCheckBox { spacing: 8px; }
-QGroupBox { border: 1px solid #2b3b4b; border-radius: 9px; margin-top: 13px; padding-top: 12px; font-weight: 650; }
-QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 7px; color: #d7e5f0; }
-QLabel#settingsDescription { color: #91a6b8; font-size: 9pt; }
-QLabel#settingsStatus { border-radius: 6px; padding: 6px 9px; font-size: 9pt; font-weight: 700; }
-QLabel#validationWarning { color: #ffd27a; background: #2b2315; border: 1px solid #6f5727; border-radius: 6px; padding: 8px; }
-QToolTip { background: #243648; color: #e9f0f6; border: 1px solid #45617a; }
-"""
-STYLESHEET += """
-QComboBox, QPlainTextEdit, QTextEdit { background: #0e1720; color: #e9f0f6; border: 1px solid #2c4155; padding: 5px; }
-QComboBox QAbstractItemView { background: #0e1720; color: #e9f0f6; selection-background-color: #244663; }
-QPushButton:focus { border: 2px solid #3478a4; }
-QPushButton#danger { color: white; }
-"""
+    app.setStyleSheet(re.sub(r"#[0-9a-f]{6}\b", lambda match: color(match.group()), STYLESHEET))

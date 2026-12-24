@@ -20,8 +20,6 @@ def _valid_provenance_record(
     provenance_hash: str,
     provenance: dict[str, Any] | None,
     dataset_hash: str,
-    *,
-    require_runtime_observation: bool = False,
 ) -> bool:
     if not isinstance(provenance, dict):
         return False
@@ -34,7 +32,7 @@ def _valid_provenance_record(
         return False
     return bool(
         record.evidence_eligible
-        and (not require_runtime_observation or record.runtime_observation_eligible)
+        and record.runtime_observation_eligible
         and record.digest == provenance_hash
         and record.canonical_dataset_hash == dataset_hash
     )

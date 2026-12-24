@@ -8,6 +8,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+# Price history needs six samples within its 30-minute warm-up.
+MAX_POLL_SECONDS = 360
+
 
 @dataclass(frozen=True)
 class WorkerState:
@@ -19,6 +22,12 @@ class WorkerState:
     authorization_path: str = ""
     earnings_database: str = ""
     poll_seconds: float = 5.0
+
+    def require_supported_interval(self) -> None:
+        """Refuse a review saved before the longest interval was limited."""
+        if not 0 < self.poll_seconds <= MAX_POLL_SECONDS:
+            raise RuntimeError(f"The reviewed decision interval is longer than {MAX_POLL_SECONDS} seconds; "
+                               "review again with a shorter one")
 
 
 class WorkerControlStore:
@@ -68,8 +77,9 @@ class WorkerControlStore:
     ) -> WorkerState:
         if not all(isinstance(value, str) and value.strip() for value in (
             account, scope_digest, candidate_path, authorization_path, earnings_database,
-        )) or not isinstance(poll_seconds, (int, float)) or not 0 < poll_seconds <= 3600:
-            raise ValueError("Review requires an account, scope, paths and a positive poll interval")
+        )) or not isinstance(poll_seconds, (int, float)) or not 0 < poll_seconds <= MAX_POLL_SECONDS:
+            raise ValueError("Review requires an account, scope, paths and a positive poll interval "
+                             f"of at most {MAX_POLL_SECONDS} seconds")
         with self._lock, self._db:
             row = self._db.execute("SELECT running FROM worker_control WHERE id=1").fetchone()
             if row["running"]:

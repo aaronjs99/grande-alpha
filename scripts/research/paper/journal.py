@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import io
 import json
 import os
 import re
 import sqlite3
-import tempfile
 from datetime import datetime
 from decimal import Context, Decimal, DecimalException, localcontext
 from pathlib import Path
+
+from grande_alpha.configuration.atomic_files import write_text_atomic
+from grande_alpha.configuration.json_inputs import reject_constant, unique_object
 
 MAX_SESSIONS = 100
 MAX_PAGE = 100
@@ -63,26 +66,13 @@ def _timestamp(value, name: str) -> str:
     return value
 
 
-def _unique_object(pairs) -> dict:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Paper journal JSON contains duplicate fields")
-        result[key] = value
-    return result
-
-
-def _invalid_constant(_value):
-    raise ValueError("Paper journal JSON contains a nonfinite number")
-
-
 def _payload(raw, size, maximum: int) -> dict:
     if type(size) is not int or size > maximum:
         raise ValueError("Paper journal record is missing or exceeds its payload size limit")
     if not isinstance(raw, str):
         raise ValueError("Paper journal record must contain JSON text")
     try:
-        value = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant,
+        value = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant,
                            parse_float=Decimal)
     except (ValueError, RecursionError, DecimalException) as error:
         raise ValueError("Paper journal record contains malformed or ambiguous JSON") from error
@@ -267,26 +257,8 @@ def save_journal_csv(snapshot: dict, target: Path, *, overwrite: bool = False) -
                      count, item["number"], _csv_text(item["key"]), _csv_text(item["side"]),
                      item["quantity"], item["price"], item["realized_pnl"], _csv_text(item["filled_at"])])
     destination = _destination(source, target, overwrite)
-    descriptor, temporary = tempfile.mkstemp(prefix=".paper-journal-", dir=destination.parent)
-    try:
-        try:
-            output = os.fdopen(descriptor, "w", encoding="utf-8", newline="")
-        except BaseException:
-            os.close(descriptor)
-            raise
-        with output:
-            writer = csv.writer(output)
-            writer.writerow(CSV_COLUMNS)
-            writer.writerows(rows)
-            output.flush()
-            os.fsync(output.fileno())
-        _destination(source, destination, overwrite)
-        if overwrite:
-            os.replace(temporary, destination)
-        else:
-            try:
-                os.link(temporary, destination)
-            except FileExistsError as error:
-                raise ValueError("Confirm replacement of the existing destination or choose a new file") from error
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(CSV_COLUMNS)
+    writer.writerows(rows)
+    write_text_atomic(destination, output.getvalue(), overwrite=overwrite)

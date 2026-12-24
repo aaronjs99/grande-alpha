@@ -16,6 +16,7 @@ from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.market_models import Quote
 from grande_alpha.domain.order_models import OrderIntent
 from grande_alpha.domain.policy import EASTERN
+from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
 
 
 def symbol_valid(symbol) -> bool:
@@ -137,10 +138,11 @@ def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Acc
         if quantity < 0 or not 0 <= sellable <= quantity:
             raise ValueError("Portfolio must be long-only with reconciled sellable quantity")
         by_symbol[position.symbol] = position
-    for symbol in set(by_symbol) | {intent.symbol}:
+    # Exposure limits only buys, so another holding's quote must not hold up an exit.
+    for symbol in {intent.symbol} | (set(by_symbol) if intent.side == "buy" else set()):
         quote = quotes.get(symbol)
         if quote is None:
-            raise ValueError("Every held asset and ticket require exact quotes")
+            raise ValueError("Every ticket, and every held asset before a buy, requires an exact quote")
         quote.validate()
         if quote.symbol != symbol or quote.book_timestamp is None or quote.latest_book_timestamp is None:
             raise ValueError("Exact bid and ask timestamps are required")
@@ -171,11 +173,11 @@ def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Acc
         if any(s not in scope.allowed_symbols and p.quantity > 0 for s, p in by_symbol.items()):
             reasons.append("UNMANAGED_INVENTORY")
         opposite = {"TQQQ": "SQQQ", "SQQQ": "TQQQ"}.get(intent.symbol)
-        if opposite in by_symbol and by_symbol[opposite].quantity > 0:
+        if opposite in by_symbol and by_symbol[opposite].quantity*quotes[opposite].mid > RESIDUE_USD:
             reasons.append("OPPOSING_LEVERAGED_POSITION")
     else:
         held = by_symbol.get(intent.symbol)
         if held is None or intent.quantity > held.sellable_quantity:
             reasons.append("SELL_NOT_BACKED_BY_INVENTORY")
     return {"allowed": not reasons, "reasons": reasons, "estimated_notional": notional,
-            "current_exposure": exposure, "authority_granted": False}
+            "authority_granted": False}

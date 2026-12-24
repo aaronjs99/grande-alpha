@@ -40,6 +40,29 @@ function Remove-GeneratedPackageMetadata {
     Remove-Item -LiteralPath $MetadataDir
 }
 
+# $TaskArgs holds plain text, and splatting an array binds '-Full' as a positional value. Declaring
+# the options above would instead swallow 'cli broker inspect --full', so bind them by name here.
+function Get-TaskOptions([string[]]$Switches = @(), [string[]]$Values = @()) {
+    $Options = @{}
+    $Given = @($TaskArgs | Where-Object { $null -ne $_ })
+    for ($Index = 0; $Index -lt $Given.Count; $Index++) {
+        $Argument = $Given[$Index]
+        $Name = $Argument.TrimStart('-').TrimEnd(':')
+        if ($Argument.StartsWith('-') -and $Name -in $Switches) {
+            $Options[$Name] = $true
+        } elseif ($Argument.StartsWith('-') -and $Name -in $Values) {
+            $Index++
+            if ($Index -ge $Given.Count -or $Given[$Index].StartsWith('-')) { throw "Option -$Name needs a value." }
+            $Options[$Name] = $Given[$Index]
+        } else {
+            $Known = @($Switches + $Values | ForEach-Object { "-$_" }) -join ', '
+            if (-not $Known) { $Known = 'none' }
+            throw "Unknown $Task option: $Argument. Options: $Known."
+        }
+    }
+    return $Options
+}
+
 switch ($Task) {
     'setup' {
         $PythonExe = Get-GrandeAlphaPython $ProjectRoot
@@ -58,10 +81,26 @@ switch ($Task) {
         Invoke-Python -Arguments @('tools/verify.py')
         Write-Host 'Verification passed.' -ForegroundColor Green
     }
-    'build' { & (Join-Path $WindowsTools 'build.ps1') @TaskArgs; exit $LASTEXITCODE }
-    'release' { & (Join-Path $WindowsTools 'release.ps1') @TaskArgs; exit $LASTEXITCODE }
-    'doctor' { & (Join-Path $WindowsTools 'doctor.ps1') @TaskArgs; exit $LASTEXITCODE }
-    'install' { & (Join-Path $WindowsTools 'install.ps1') -Packaged:$Packaged @TaskArgs; exit $LASTEXITCODE }
+    'build' {
+        $Options = Get-TaskOptions -Switches 'PreparedEnvironment' -Values 'PythonExecutable'
+        & (Join-Path $WindowsTools 'build.ps1') @Options
+        exit $LASTEXITCODE
+    }
+    'release' {
+        $Options = Get-TaskOptions
+        & (Join-Path $WindowsTools 'release.ps1') @Options
+        exit $LASTEXITCODE
+    }
+    'doctor' {
+        $Options = Get-TaskOptions -Switches 'Full', 'Broker'
+        & (Join-Path $WindowsTools 'doctor.ps1') @Options
+        exit $LASTEXITCODE
+    }
+    'install' {
+        $Options = Get-TaskOptions
+        & (Join-Path $WindowsTools 'install.ps1') -Packaged:$Packaged @Options
+        exit $LASTEXITCODE
+    }
     'run' {
         $PythonExe = Get-GrandeAlphaPython $ProjectRoot
         & $PythonExe -c 'import grande_alpha.app'
@@ -73,5 +112,8 @@ switch ($Task) {
     'help' {
         Write-Host 'Usage: .\grande.ps1 <setup|verify|build|release|doctor|install|run|cli> [arguments]'
         Write-Host 'Use .\grande.ps1 cli --help for product commands.'
+        Write-Host 'Use .\grande.ps1 build [-PythonExecutable <path>] to package with a chosen Python.'
+        Write-Host 'Use .\grande.ps1 install [-Packaged] to add shortcuts, with -Packaged to the built executable.'
+        Write-Host 'Use .\grande.ps1 doctor [-Full] [-Broker] to add local verification or a read-only broker check.'
     }
 }

@@ -16,7 +16,6 @@ from grande_alpha.research.evidence_contract import (
 )
 from grande_alpha.research.evidence_replay import _sessions
 from grande_alpha.research.evidence_statistics import (
-    RandomControl,
     deflated_sharpe_ratio,
     forced_flatten_count,
 )
@@ -31,7 +30,7 @@ def promotion_report(
     sensitivity: list[SensitivityPoint],
     stressed: dict[float, SandboxResult],
     walk: WalkForwardResult | None,
-    random_control: RandomControl,
+    random_percentile: float,
     now: datetime | None = None,
     total_trial_count: int | None = None,
     holdout_result: SandboxResult | None = None,
@@ -200,8 +199,8 @@ def promotion_report(
         ),
         PromotionGate(
             "Random-entry control",
-            random_control.strategy_percentile >= 75.0,
-            f"Strategy at {random_control.strategy_percentile:.1f}th percentile",
+            random_percentile >= 75.0,
+            f"Strategy at {random_percentile:.1f}th percentile",
             "At or above the 75th percentile of seeded random-entry trials",
         ),
         PromotionGate(

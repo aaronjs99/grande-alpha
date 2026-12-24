@@ -37,7 +37,7 @@ FEEDS = (
     Feed("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss", ("coindesk.com",)),
     Feed("Federal Reserve", "https://www.federalreserve.gov/feeds/press_monetary.xml", ("federalreserve.gov",), "official"),
 )
-SOCIAL_ENDPOINT = "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts"
+SOCIAL_ENDPOINT = "https://api.bsky.app/xrpc/app.bsky.feed.searchPosts"
 # Conservative name matching. Unknown and ambiguous short tickers require a cashtag.
 EQUITY_NAMES = {"AAPL": ("apple",), "MSFT": ("microsoft",), "NVDA": ("nvidia",),
                 "AMZN": ("amazon",), "GOOG": ("alphabet", "google"), "GOOGL": ("alphabet", "google"),

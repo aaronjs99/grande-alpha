@@ -6,40 +6,71 @@ import asyncio
 import copy
 import hashlib
 import json
+import re
+import time
 import webbrowser
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from mcp import ClientSession
-from mcp.client.auth import OAuthClientProvider
+import anyio
+import httpx
+from mcp import ClientSession, McpError
 from mcp.client.streamable_http import streamablehttp_client
 from mcp.shared.auth import OAuthClientMetadata
+from mcp.types import CONNECTION_CLOSED
 
-from grande_alpha.broker.base import BrokerError
-from grande_alpha.broker.oauth import OAuthCallbackServer
+from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError
+from grande_alpha.broker.oauth import OAuthCallbackServer, StoredOAuthProvider
 from grande_alpha.broker.robinhood_contract import _exception_details, _tool_contract
 
 TOOL_PRIORITIES = {
-    "cancel_crypto_order": 0,
-    "place_crypto_order": 1,
-    "preview_crypto_order": 2,
     "cancel_equity_order": 0,
     "place_equity_order": 1,
     "review_equity_order": 2,
 }
 TOOL_TIMEOUT_SECONDS = {
-    "cancel_crypto_order": 10.0,
-    "place_crypto_order": 20.0,
-    "preview_crypto_order": 15.0,
     "cancel_equity_order": 10.0,
     "place_equity_order": 20.0,
     "review_equity_order": 15.0,
 }
+PLACEMENT_TOOLS = frozenset({"place_equity_order"})
 DEFAULT_TOOL_TIMEOUT_SECONDS = 10.0
 DISCONNECT_GRACE_SECONDS = 3.0
 DISCONNECT_CANCEL_SECONDS = 2.0
+REOPEN_TIMEOUT_SECONDS = 10.0
+# How long the server may answer "not found" while it restarts before a session gives up.
+NOT_FOUND_GRACE_SECONDS = 600.0
+
+
+def _changes_orders(name: str) -> bool:
+    return name in PLACEMENT_TOOLS or name.startswith("cancel_")
+
+
+def _unanswered(name: str, problem: str, outcome: str) -> LocalBrokerError:
+    """Only a read or a review may be repeated; a placement or cancellation may have taken effect."""
+    if _changes_orders(name):
+        return LocalBrokerError(f"Robinhood {name} {problem}; {outcome}")
+    return BrokerReadUnavailable(f"Robinhood {name} {problem}; it is safe to try again")
+
+
+def _is_not_found(exc: BaseException) -> bool:
+    """Whether the server answered HTTP 404, which the SDK reports only in these words of its own."""
+    return isinstance(exc, McpError) and exc.error.message == "Session terminated"
+
+
+def _is_outage(exc: BaseException) -> bool:
+    """Whether a connection failed because the server could not be reached, not because it refused."""
+    if isinstance(exc, BaseExceptionGroup):
+        return all(_is_outage(child) for child in exc.exceptions)
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == httpx.codes.TOO_MANY_REQUESTS or exc.response.is_server_error
+    if isinstance(exc, McpError):
+        return exc.error.code == CONNECTION_CLOSED and exc.error.message == "Connection closed"  # The SDK's own.
+    return isinstance(exc, (httpx.TransportError, OSError, anyio.ClosedResourceError, anyio.BrokenResourceError))
+
+
 @dataclass
 class _ToolRequest:
     name: str
@@ -47,10 +78,34 @@ class _ToolRequest:
     future: asyncio.Future[Any]
     timeout_seconds: float
 
+
 class RobinhoodTransport:
+    """One MCP connection. A read that finds it lost reopens it; a placement never does.
+
+    `_lost` marks a connection that has ended or is ending.
+    `_reopen_contract` is the tool contract a reopened connection must still have. It is None
+    once the connection was closed on purpose or refused: then only connect() opens it again.
+    """
+
+    @property
+    def _session_open(self) -> bool:
+        return self._connected and self._worker is not None and not self._worker.done()
+
     @property
     def connected(self) -> bool:
-        return self._connected and self._worker is not None and not self._worker.done()
+        """Whether requests can be made, including reads that first reopen a lost connection."""
+        return self._reopen_contract is not None if self._lost else self._session_open
+
+    def allow_reopen(self, allowed: bool) -> None:
+        if not allowed:
+            self._reopen_contract = None
+        elif self._session_open and not self._lost:
+            self._reopen_contract = self.tool_contract_snapshot()["sha256"]
+
+    def _forget_tools(self) -> None:
+        self._tool_contracts.clear()
+        if self._reopen_contract is None:
+            self._tools.clear()  # Callers check these schemas before the read that would reopen.
 
     @property
     def tools(self) -> set[str]:
@@ -58,7 +113,7 @@ class RobinhoodTransport:
 
     def tool_contract_snapshot(self) -> dict[str, Any]:
         """Provider-supplied metadata, never an authorization or account-data snapshot."""
-        if not self.connected:
+        if not self._session_open:
             raise BrokerError("Connect before inspecting the current MCP tool contract")
         contracts = [copy.deepcopy(self._tool_contracts[name]) for name in sorted(self._tool_contracts)]
         canonical = json.dumps(contracts, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -70,54 +125,65 @@ class RobinhoodTransport:
             "authority_granted": False,
         }
 
-    def clear_credentials(self) -> None:
-        if self.connected:
-            raise BrokerError("Disconnect before forgetting stored broker credentials")
-        self.storage.clear()
-
-    def agent_tool_contracts(self) -> dict:
-        if not self.connected:
-            raise BrokerError("Connect Robinhood before exporting tool contracts")
-        return {
-            "schema_version": 1,
-            "provider": "Robinhood Trading MCP",
-            "notice": "Tool definitions only; no account data, quotes, credentials, or order calls.",
-            "tools": copy.deepcopy(self._agent_tool_contracts),
-        }
-
     async def connect(self) -> None:
         async with self._lifecycle_lock:
-            if self.connected:
-                return
-            if self._worker is not None:
-                await self._stop_worker()
+            if not self._session_open or self._lost:
+                await self._open_session(interactive=self.allow_interactive_auth)
+                self._lost = not self._session_open
+            self.allow_reopen(True)
 
-            loop = asyncio.get_running_loop()
-            ready: asyncio.Future[None] = loop.create_future()
-            self._requests = asyncio.PriorityQueue()
-            self._worker = asyncio.create_task(
-                self._session_owner(ready),
-                name="grande-alpha-robinhood-session",
-            )
+    async def _reopen(self) -> None:
+        """Replace a lost connection for a new request. It resends nothing and opens no browser."""
+        async with self._lifecycle_lock:
+            contract = self._reopen_contract
+            if not self._lost or contract is None:
+                return  # Another read has reopened it, or only connect() may.
             try:
-                await ready
-            except BaseException as exc:
-                if self._worker is not None and not self._worker.done():
-                    self._worker.cancel()
-                try:
-                    await self._stop_worker()
-                except BaseException:
-                    # Preserve the readiness error. AnyIO may wrap the same leaf
-                    # failure in a TaskGroup exception while the transport unwinds.
-                    pass
-                if isinstance(exc, asyncio.CancelledError):
-                    raise
-                details = _exception_details(exc)
-                if details and details != str(exc):
-                    raise BrokerError(details) from exc
-                raise
+                async with asyncio.timeout(REOPEN_TIMEOUT_SECONDS):
+                    await self._open_session(interactive=False)
+            except (BrokerError, TimeoutError) as exc:
+                if self._reopen_contract is None:
+                    raise  # Refused, for example because it needs a sign-in.
+                raise BrokerReadUnavailable("Robinhood cannot be reached; it is safe to try again") from exc
+            changed = self.tool_contract_snapshot()["sha256"] != contract
+            if changed or self._reopen_contract is None:
+                self._reopen_contract = None
+                await self._stop_worker()
+                if changed:
+                    raise LocalBrokerError("Robinhood changed its trading tools; connect and review again")
+                return  # It was closed on purpose while it reopened.
+            self._lost = not self._session_open
 
-    async def _session_owner(self, ready: asyncio.Future[None]) -> None:
+    async def _open_session(self, *, interactive: bool) -> None:
+        if self._worker is not None:
+            await self._stop_worker()
+
+        loop = asyncio.get_running_loop()
+        ready: asyncio.Future[None] = loop.create_future()
+        self._requests = asyncio.PriorityQueue()
+        self._worker = asyncio.create_task(
+            self._session_owner(ready, interactive),
+            name="grande-alpha-robinhood-session",
+        )
+        try:
+            await ready
+        except BaseException as exc:
+            if self._worker is not None and not self._worker.done():
+                self._worker.cancel()
+            try:
+                await self._stop_worker()
+            except BaseException:
+                # Preserve the readiness error. AnyIO may wrap the same leaf
+                # failure in a TaskGroup exception while the transport unwinds.
+                pass
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            if isinstance(exc, (BrokerError, KeyboardInterrupt, SystemExit)):
+                raise
+            # Provider text stays inside BrokerError, which local control never repeats.
+            raise BrokerError(_exception_details(exc) or type(exc).__name__) from exc
+
+    async def _session_owner(self, ready: asyncio.Future[None], interactive: bool) -> None:
         """Own the MCP contexts and every session call in one asyncio task.
 
         AnyIO transport cancel scopes must be exited by the same task that entered them.
@@ -125,18 +191,23 @@ class RobinhoodTransport:
         this owner through a queue instead of touching ClientSession directly.
         """
         callback = OAuthCallbackServer()
-        if self.allow_interactive_auth:
-            callback.start()
+
+        def require_connecting() -> None:
+            # The SDK holds the waiting request during a sign-in and replays it afterwards.
+            if ready.done():
+                raise BrokerError("The Robinhood sign-in ended; connect again")
 
         async def redirect_handler(url: str) -> None:
-            if not self.allow_interactive_auth:
+            require_connecting()
+            if not interactive:
                 raise BrokerError(
                     "This non-interactive connection requires cached OAuth credentials"
                 )
             await asyncio.to_thread(webbrowser.open, url, 2)
 
         async def callback_handler() -> tuple[str, str | None]:
-            if not self.allow_interactive_auth:
+            require_connecting()
+            if not interactive:
                 raise BrokerError(
                     "This non-interactive connection cannot receive a new OAuth callback"
                 )
@@ -151,7 +222,7 @@ class RobinhoodTransport:
                 "token_endpoint_auth_method": "none",
             }
         )
-        auth = OAuthClientProvider(
+        auth = StoredOAuthProvider(
             server_url=self.server_url,
             client_metadata=metadata,
             storage=self.storage,
@@ -160,6 +231,14 @@ class RobinhoodTransport:
             timeout=300.0,
         )
         try:
+            if interactive:
+                try:
+                    callback.start()
+                except OSError as exc:
+                    raise LocalBrokerError(
+                        f"The sign-in port {callback.port} on this computer is in use; close the other "
+                        "GRANDE Alpha window or program that is using it, then connect again"
+                    ) from exc
             async with AsyncExitStack() as stack:
                 streams = await stack.enter_async_context(
                     streamablehttp_client(
@@ -174,30 +253,19 @@ class RobinhoodTransport:
                 )
                 read_stream, write_stream, _ = streams
                 session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
-                await session.initialize()
-                listing = await session.list_tools()
+                try:
+                    await session.initialize()
+                    listing = await session.list_tools()
+                except McpError as exc:
+                    if _is_not_found(exc) and self._may_be_restarting():
+                        raise ConnectionResetError("Robinhood's trading server was not found") from exc
+                    raise
                 self._tools = {}
                 self._tool_contracts = {}
                 for item in listing.tools:
                     name, metadata = _tool_contract(item)
                     self._tools[name] = metadata["inputSchema"]
                     self._tool_contracts[name] = metadata
-                agent_tool_names = {
-                    "get_accounts", "get_portfolio", "get_equity_quotes", "get_equity_tradability",
-                    "get_equity_positions", "get_equity_orders", "review_equity_order",
-                    "place_equity_order", "cancel_equity_order", "get_currency_pairs",
-                    "get_crypto_quotes", "get_crypto_positions", "get_crypto_orders",
-                    "preview_crypto_order", "place_crypto_order", "cancel_crypto_order",
-                    "get_scans", "run_scan", "get_scanner_filter_specs",
-                }
-                self._agent_tool_contracts = {
-                    item.name: {
-                        "input_schema": self._tools[item.name],
-                        "output_schema": getattr(item, "outputSchema", None),
-                        "description": getattr(item, "description", None),
-                    }
-                    for item in listing.tools if item.name in agent_tool_names
-                }
                 required = {
                     "get_accounts",
                     "get_portfolio",
@@ -213,24 +281,35 @@ class RobinhoodTransport:
                 if missing:
                     raise BrokerError(f"Robinhood MCP is missing required tools: {', '.join(missing)}")
 
-                self._connected = True
-                self._accepting_calls = True
-                ready.set_result(None)
+                async with auth.context.lock:  # Finish any sign-in that has already started.
+                    if interactive:
+                        callback.stop()  # No later sign-in is accepted; free its port.
+                    self._connected = True
+                    self._accepting_calls = True
+                    self._not_found_since = None
+                    ready.set_result(None)
                 await self._serve_requests(session)
         except BaseException as exc:
+            if not isinstance(exc, asyncio.CancelledError) and not _is_outage(exc):
+                self._reopen_contract = None  # A refusal or a needed sign-in would only repeat.
             if not ready.done():
                 ready.set_exception(exc)
             raise
         finally:
+            self._lost = True
             self._connected = False
             self._accepting_calls = False
-            self._tools.clear()
-            self._tool_contracts.clear()
-            self._agent_tool_contracts.clear()
-            self._fail_pending_requests(BrokerError("Robinhood disconnected"))
-            self._crypto.invalidate_reviews()
-            if self.allow_interactive_auth:
+            self._forget_tools()
+            self._fail_pending_requests()
+            if interactive:
                 callback.stop()
+
+    def _may_be_restarting(self) -> bool:
+        """Whether "not found" is recent enough to be a restart rather than a server that has moved."""
+        now = time.monotonic()
+        if self._not_found_since is None:
+            self._not_found_since = now
+        return now - self._not_found_since < NOT_FOUND_GRACE_SECONDS
 
     async def _serve_requests(self, session: ClientSession) -> None:
         if self._requests is None:
@@ -247,15 +326,34 @@ class RobinhoodTransport:
                     request.arguments,
                     read_timeout_seconds=timedelta(seconds=request.timeout_seconds),
                 )
-            except TimeoutError:
+            except (TimeoutError, McpError) as exc:
+                if isinstance(exc, McpError) and _is_outage(exc):
+                    raise  # The connection has ended; `finally` tells the caller.
+                if _is_not_found(exc):  # The server no longer knows this connection.
+                    raise ConnectionResetError("Robinhood ended the connection") from exc
+                # The SDK reports its own read timeout as McpError 408, not TimeoutError.
+                if isinstance(exc, McpError) and exc.error.code != httpx.codes.REQUEST_TIMEOUT:
+                    if not request.future.done():
+                        request.future.set_exception(exc)
+                else:
+                    # The SDK holds its sign-in lock until this request is answered, so later
+                    # requests could not leave this computer. End the connection.
+                    self._lost = True
+                    if not request.future.done():
+                        request.future.set_exception(_unanswered(
+                            request.name, f"timed out after {request.timeout_seconds:.0f}s",
+                            "the remote outcome is unknown"))
+                    return
+            except (RuntimeError, ValueError):
+                # The SDK quotes the provider's payload when it fails validation.
                 if not request.future.done():
+                    unknown = "; the remote outcome is unknown" if _changes_orders(request.name) else ""
                     request.future.set_exception(
-                        BrokerError(
-                            f"Robinhood {request.name} timed out after "
-                            f"{request.timeout_seconds:.0f}s; the remote outcome is unknown"
-                        )
+                        LocalBrokerError(f"Robinhood {request.name} returned an invalid response{unknown}")
                     )
             except Exception as exc:
+                if _is_outage(exc):
+                    raise
                 if not request.future.done():
                     request.future.set_exception(exc)
             else:
@@ -264,11 +362,12 @@ class RobinhoodTransport:
             finally:
                 # A cancelled transport owner must also release the active caller.
                 if not request.future.done():
-                    request.future.set_exception(BrokerError(
-                        f"Robinhood {request.name} was interrupted; the remote outcome is unknown"
-                    ))
+                    self._lost = True  # First: the caller may use the ending connection at once.
+                    request.future.set_exception(_unanswered(
+                        request.name, "was interrupted", "the remote outcome is unknown. "
+                        "Check the connection, or sign in again with Connect"))
 
-    def _fail_pending_requests(self, exc: Exception) -> None:
+    def _fail_pending_requests(self) -> None:
         if self._requests is None:
             return
         while True:
@@ -277,29 +376,27 @@ class RobinhoodTransport:
             except asyncio.QueueEmpty:
                 return
             if request is not None and not request.future.done():
-                request.future.set_exception(exc)
+                request.future.set_exception(_unanswered(request.name, "was not sent", "connect again first"))
 
     async def _finish_worker(self) -> None:
         worker = self._worker
         if worker is not None and not worker.done():
             raise BrokerError("Previous Robinhood transport is still closing; retry disconnect shortly")
         self._worker = None
-        try:
-            if worker is not None and not worker.cancelled():
-                worker.result()
-        finally:
-            self._requests = None
-            self._connected = False
-            self._accepting_calls = False
-            self._tools.clear()
-            self._tool_contracts.clear()
-            self._agent_tool_contracts.clear()
+        if worker is not None and not worker.cancelled():
+            # Its callers were already told. An old failure must not make this disconnect,
+            # or the Connect that follows it, fail as well.
+            worker.exception()
+        self._requests = None
+        self._connected = False
+        self._accepting_calls = False
+        self._forget_tools()
 
     async def _stop_worker(self) -> None:
         """Bound teardown while the original task still owns every MCP context."""
 
         self._accepting_calls = False
-        self._fail_pending_requests(BrokerError("Robinhood disconnected; queued request was not sent"))
+        self._fail_pending_requests()
         worker = self._worker
         if worker is not None and not worker.done():
             if self._requests is not None:
@@ -314,23 +411,25 @@ class RobinhoodTransport:
         await self._finish_worker()
 
     async def disconnect(self) -> None:
+        self.allow_reopen(False)  # At once: a read may be reopening the connection now.
         async with self._lifecycle_lock:
-            self._crypto.invalidate_reviews()
+            self.allow_reopen(False)  # A connect() that was already running has just allowed it.
             if self._worker is None:
                 self._connected = False
                 self._accepting_calls = False
-                self._tools.clear()
-                self._tool_contracts.clear()
-                self._agent_tool_contracts.clear()
+                self._forget_tools()
                 return
             await self._stop_worker()
 
     async def _call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if not self.connected or not self._accepting_calls or self._requests is None:
+        if self._lost and name not in PLACEMENT_TOOLS:
+            await self._reopen()
+        if self._lost or not self._session_open or not self._accepting_calls or self._requests is None:
             raise BrokerError("Robinhood is not connected")
         if name not in self._tools:
             raise BrokerError(f"Robinhood tool is unavailable: {name}")
         future = asyncio.get_running_loop().create_future()
+        worker = self._worker
         timeout_seconds = TOOL_TIMEOUT_SECONDS.get(name, DEFAULT_TOOL_TIMEOUT_SECONDS)
         priority = TOOL_PRIORITIES.get(name, 10)
         await self._requests.put(
@@ -340,13 +439,34 @@ class RobinhoodTransport:
                 _ToolRequest(name, arguments, future, timeout_seconds),
             )
         )
-        result = await future
+        try:
+            result = await future
+        except (asyncio.CancelledError, BrokerError):
+            if name in PLACEMENT_TOOLS:
+                # The request may still wait inside the transport for a token or a connection.
+                # Close it before returning, so the order cannot be sent afterwards. It may also
+                # have been sent already: the outcome stays unknown, and only connect() reopens.
+                self.allow_reopen(False)
+                self._lost = True
+                worker.cancel()
+                closing = asyncio.ensure_future(asyncio.wait({worker}, timeout=DISCONNECT_CANCEL_SECONDS))
+                repeated = None
+                while not closing.done():
+                    try:
+                        await asyncio.shield(closing)
+                    except asyncio.CancelledError as exc:
+                        repeated = exc  # Report it, but only once the connection has closed.
+                if repeated is not None:
+                    raise repeated from None
+            raise
         if getattr(result, "isError", False):
             message = "Robinhood tool error"
             for item in getattr(result, "content", []):
                 if getattr(item, "type", "") == "text":
                     message = item.text
                     break
+            if not _changes_orders(name) and re.search(r"timed out|\b(?:429|502|503|504)\b", message.casefold()):
+                raise BrokerReadUnavailable(f"Robinhood {name} is temporarily unavailable; it is safe to try again")
             raise BrokerError(message)
         payload = getattr(result, "structuredContent", None)
         if not payload:
@@ -358,8 +478,8 @@ class RobinhoodTransport:
                     except json.JSONDecodeError:
                         continue
         if not isinstance(payload, dict):
-            raise BrokerError(f"Unexpected response from {name}")
+            raise LocalBrokerError(f"Unexpected response from {name}")
         data = payload.get("data", payload)
         if not isinstance(data, dict):
-            raise BrokerError(f"Unexpected data from {name}")
+            raise LocalBrokerError(f"Unexpected data from {name}")
         return data

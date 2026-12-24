@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 
 from grande_alpha.domain.execution_profile import execution_profile
 from grande_alpha.execution.candidate_execution import (
@@ -13,7 +13,7 @@ from grande_alpha.execution.candidate_execution import (
 from grande_alpha.research.sandbox_models import INTERVAL_MINUTES, SandboxConfig
 from grande_alpha.strategy.core import StrategyConfig
 
-EVIDENCE_POLICY_VERSION = 16
+EVIDENCE_POLICY_VERSION = 17
 # This value is derived from the machine-readable mechanics assessment below. It must not
 # become true merely because entry sizing shares a helper: exact observations, fill economics,
 # exit lifecycle, and the provider order-confirmation contract must all align as well.
@@ -71,20 +71,6 @@ STRATEGY_FINGERPRINT_FIELDS = (
     "breakout_buffer_bps",
     "ensemble_min_votes",
 )
-SANDBOX_EXECUTION_FINGERPRINT_FIELDS = tuple(
-    field.name for field in fields(CandidateExecutionContract) if field.name != "contract_version"
-)
-
-
-@dataclass(frozen=True)
-class ComparisonRow:
-    name: str
-    return_pct: float
-    max_drawdown_pct: float
-    profit_factor: float
-    round_trips: int
-    exposure_pct: float
-    total_cost: float
 
 
 @dataclass(frozen=True)
@@ -104,14 +90,8 @@ class SensitivityPoint:
 
 @dataclass(frozen=True)
 class WalkForwardFold:
-    train_start: str
-    train_end: str
-    test_start: str
-    test_end: str
     selected: SandboxConfig
-    train_return_pct: float
     test_return_pct: float
-    test_drawdown_pct: float
     test_profit_factor: float
     test_round_trips: int
     test_expectancy: float
@@ -121,14 +101,9 @@ class WalkForwardFold:
 class WalkForwardResult:
     folds: list[WalkForwardFold]
     positive_fold_pct: float
-    average_test_return_pct: float
-    median_test_return_pct: float
-    worst_test_drawdown_pct: float
     total_test_round_trips: int
     median_test_profit_factor: float
     median_test_expectancy: float
-
-
 
 
 @dataclass(frozen=True)
@@ -191,17 +166,6 @@ def strategy_fingerprint(
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
-def runtime_parity_manifest(config: object | None = None) -> dict[str, object]:
-    """Return the current fail-closed replay/shadow/live parity assessment as data."""
-
-    contract = (
-        config
-        if isinstance(config, CandidateExecutionContract)
-        else contract_from_config(config or CandidateExecutionContract())
-    )
-    return runtime_parity_assessment(contract).as_dict()
 
 
 def tested_risk_envelope(config: SandboxConfig) -> dict[str, float | int]:

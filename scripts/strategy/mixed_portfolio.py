@@ -5,11 +5,49 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass, fields
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings import _number, _time, screen
+from grande_alpha.domain.market_calendar import regular_session_times
+from grande_alpha.domain.policy import EASTERN
+
+ETFS = frozenset({"TQQQ", "SQQQ"})
+# A holding worth this much or less may be too small to sell, so it counts as flat.
+RESIDUE_USD = .01
+# Longest a position is held without usable market data, in regular-session minutes.
+# Not policy fields: those are part of the approved candidate digest.
+MAX_BLIND_HOLD_MINUTES = 45
+# The same clock's limit while price history is being collected again, and the hard limit
+# in every case: 45 minutes, a 30-minute warm-up, and slack for the slowest poll interval.
+MAX_WARMING_HOLD_MINUTES = 90
+
+
+def regular_session_seconds(start: datetime, end: datetime) -> float:
+    """Scheduled regular-session time between two instants; closed-market time is zero."""
+    first, last = start.astimezone(EASTERN), end.astimezone(EASTERN)
+    total, day = 0.0, first.date()
+    while day <= last.date():
+        hours = regular_session_times(day)
+        if hours is not None:
+            opened, closed = (datetime.combine(day, value, EASTERN) for value in hours)
+            total += max(0.0, (min(last, closed)-max(first, opened)).total_seconds())
+        day += timedelta(days=1)
+    return total
+
+
+def symbols_without_data(payload: dict[str, Any]) -> set[str]:
+    """Symbols whose signal cannot be evaluated, which is not the same as a neutral signal."""
+    listed, market = payload.get("data_unavailable"), payload.get("market")
+    no_regime = isinstance(market, dict) and market.get("regime") == "unavailable"
+    return (set(listed) if isinstance(listed, dict) else set()) | (ETFS if no_regime else set())
+
+
+def blind_hold_limit(payload: dict[str, Any], symbol: str) -> int:
+    """Session minutes that a holding may be kept without usable data."""
+    return MAX_WARMING_HOLD_MINUTES if symbol in payload.get("warming_up", ()) else MAX_BLIND_HOLD_MINUTES
 
 
 @dataclass(frozen=True)
@@ -56,7 +94,12 @@ def template() -> dict[str, Any]:
 
 
 def plan(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict) or set(payload) != {
+    """Compute targets.
+
+    Optional data_unavailable maps symbols to minutes held without usable data, and optional
+    warming_up lists those whose price history is being collected again.
+    """
+    if not isinstance(payload, dict) or set(payload) - {"data_unavailable", "warming_up"} != {
         "capital_usd", "policy", "earnings", "market", "stock_risk", "holdings",
     }:
         raise ValueError("Exact mixed-portfolio request schema is required")
@@ -79,8 +122,17 @@ def plan(payload: Any) -> dict[str, Any]:
     available = _time(market["available_at"], "available_at")
     if not observed <= available <= now:
         raise ValueError("Market observation contains future information")
-    if market["regime"] not in {"bull", "bear", "neutral"}:
-        raise ValueError("Market regime must be bull, bear or neutral")
+    if market["regime"] not in {"bull", "bear", "neutral", "unavailable"}:
+        raise ValueError("Market regime must be bull, bear, neutral or unavailable")
+    blind_minutes = payload.get("data_unavailable", {})
+    if not isinstance(blind_minutes, dict) or any(
+            not isinstance(symbol, str) or _number(minutes, "minutes without data") < 0
+            for symbol, minutes in blind_minutes.items()):
+        raise ValueError("data_unavailable must map symbols to nonnegative minutes")
+    warming = payload.get("warming_up", [])
+    if not isinstance(warming, list) or any(not isinstance(symbol, str) for symbol in warming):
+        raise ValueError("warming_up must be a list of symbols")
+    blind = symbols_without_data(payload)
     confidence = _number(market["confidence"], "confidence")
     spread = _number(market["spread_bps"], "spread_bps")
     volatility = _number(market["daily_volatility"], "daily_volatility", positive=True)
@@ -121,8 +173,12 @@ def plan(payload: Any) -> dict[str, Any]:
         age = (now-opened).total_seconds()/86400
         horizon = policy.max_etf_holding_days if symbol in {"TQQQ", "SQQQ"} else policy.max_stock_holding_days
         existing[symbol] = amount
+        if amount <= RESIDUE_USD:
+            continue
         if not row["thesis_valid"] or age >= horizon:
             exits[symbol] = "THESIS_INVALID" if not row["thesis_valid"] else "HOLDING_HORIZON_REACHED"
+        elif symbol in blind and blind_minutes.get(symbol, 0) >= blind_hold_limit(payload, symbol):
+            exits[symbol] = "DATA_UNAVAILABLE"
     if sum(existing.values()) > capital + 1e-8:
         raise ValueError("Holdings exceed supplied total portfolio capital")
     scores, exclusions = {}, {}
@@ -149,7 +205,7 @@ def plan(payload: Any) -> dict[str, Any]:
         strength = min(3, metrics["price_scaled_surprise_bps"]/limits["min_surprise_bps"])
         strength *= min(3, metrics["post_announcement_momentum_bps"]/limits["min_momentum_bps"])
         scores[symbol] = strength * policy.volatility_floor/max(vol, policy.volatility_floor)
-    etf = {"bull": "TQQQ", "bear": "SQQQ", "neutral": None}[market["regime"]]
+    etf = {"bull": "TQQQ", "bear": "SQQQ"}.get(market["regime"])
     etf_score = 0.0
     if (etf is not None and etf not in exits and confidence >= policy.min_regime_confidence
             and (now-observed).total_seconds() <= policy.max_signal_age_seconds
@@ -174,11 +230,23 @@ def plan(payload: Any) -> dict[str, Any]:
     gross_proxy = sum(w*(3 if s in {"TQQQ", "SQQQ"} else 1) for s, w in weights.items())
     scale = min(1, policy.max_gross_leverage_proxy/gross_proxy) if gross_proxy else 1
     targets = {s: round(capital*w*scale, 8) for s, w in weights.items() if w > 0}
+    held = {symbol for symbol, amount in existing.items() if amount > RESIDUE_USD}
+    holding_blind = (held & blind) - set(exits)
+    if market["regime"] == "unavailable" or holding_blind:
+        # Missing data is not a signal: keep what cannot be evaluated and add nothing anywhere.
+        for symbol in set(targets) - held:
+            targets.pop(symbol)
+            exclusions[symbol] = "DATA_UNAVAILABLE"
+        targets = {symbol: min(target, existing[symbol]) for symbol, target in targets.items()}
+        targets |= {symbol: existing[symbol] for symbol in holding_blind}
+        gross_proxy, scale = sum(v*(3 if s in ETFS else 1) for s, v in targets.items())/capital, 1
     deltas = []
     for symbol in sorted(set(existing) | set(targets)):
         delta = targets.get(symbol, 0)-existing.get(symbol, 0)
         deltas.append({"symbol": symbol, "target_usd": targets.get(symbol, 0), "delta_usd": round(delta, 8),
-                       "review_rebalance": symbol in exits or abs(delta) >= capital*policy.rebalance_band_fraction,
+                       # A zero target means fully out, however small the remainder of a capped exit is.
+                       "review_rebalance": (symbol in held and symbol not in targets
+                                            or abs(delta) >= capital*policy.rebalance_band_fraction),
                        "exit_reason": exits.get(symbol)})
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return {
@@ -186,6 +254,7 @@ def plan(payload: Any) -> dict[str, Any]:
         "input_sha256": hashlib.sha256(canonical.encode()).hexdigest(), "policy": asdict(policy),
         "targets_usd": targets, "cash_target_usd": round(capital-sum(targets.values()), 8),
         "gross_leverage_proxy": gross_proxy*scale, "rebalance_reviews": deltas, "exclusions": exclusions,
+        "held_without_data": {symbol: blind_minutes.get(symbol, 0.0) for symbol in sorted(holding_blind)},
         "authority_granted": False, "live_eligible": False, "backtest_performed": False,
         "limitations": ["Heuristic scores are not predicted returns", "No covariance or hedge-offset credit",
                         "Targets are not fills; no unsettled sale proceeds may fund orders",

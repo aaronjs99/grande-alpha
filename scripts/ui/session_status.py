@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from html import escape
 from pathlib import Path
 from typing import Any
-
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QListWidgetItem
 
 from grande_alpha.execution.worker_status import disconnected_worker_status
 from grande_alpha.ui.research_desk import money
 from grande_alpha.ui.session_components import display_value
+from grande_alpha.ui.themes import color
+
+LOG_COLORS = {"success": "#16845e", "warning": "#825a12", "error": "#b74b63"}
 
 
 class SessionStatus:
@@ -70,9 +71,9 @@ class SessionStatus:
         age = self._age_text(self._last_status_at)
         previous = f"Last worker response {age}. " if age is not None else ""
         guidance = previous + status["guidance"]
-        self.status_notice.setText("Worker unavailable · " + (
+        self._set_status_notice("Worker unavailable · " + (
             "local stop saved" if status.get("local_stop_recorded") is True else "trading unverified"
-        ))
+        ), attention=True)
         self.status_notice.setToolTip(guidance)
         self.recovery_detail.setText(guidance)
         self.connect_detail.setText(status["guidance"])
@@ -86,6 +87,13 @@ class SessionStatus:
         if was_reachable:
             self._log("warning", "Worker is unreachable; trading and broker state are unverified.")
         self._refresh_controls()
+
+    def _set_status_notice(self, text: str, *, attention: bool = False) -> None:
+        self.status_notice.setText(text)
+        if self.status_notice.property("attention") != attention:
+            self.status_notice.setProperty("attention", attention)
+            self.status_notice.style().unpolish(self.status_notice)
+            self.status_notice.style().polish(self.status_notice)
 
     def _apply_status(self, status: dict[str, Any]) -> None:
         current_generation = self._status.get("generation")
@@ -177,7 +185,7 @@ class SessionStatus:
         else:
             self.monitor_summary.setText(
                 "The worker checks current data against the approved allocation and limits. "
-                "Use STOP TRADING to block further automatic submissions."
+                "Use STOP to block further automatic submissions."
             )
 
         cycle = status.get("last_cycle")
@@ -188,6 +196,11 @@ class SessionStatus:
                 "BELOW_MINIMUM": "No order — below the minimum size",
                 "RISK_BLOCKED": "Risk controls blocked a new order",
                 "RESPONSE_RECORDED": "Broker response recorded",
+                "WAITING_ON_ORDER": "Waiting for an open order to finish",
+                "WAITING_ON_POSITION": "Waiting for a fill to appear in holdings",
+                "WAITING_ON_DATA": "Waiting for newer market data",
+                "HOLDING_WITHOUT_DATA": "Market data missing — holding, no new entries",
+                "READ_UNAVAILABLE": "Broker read failed — will retry",
                 "BUSY": "A strategy check is already in progress",
             }
             label = labels.get(cycle["status"], "Strategy check completed")
@@ -308,15 +321,18 @@ class SessionStatus:
             report = research if isinstance(research, dict) else {}
             paper = report.get("paper") or {}
             mode = "Paper" if paper.get("active") is True else "Research"
-            self.status_notice.setText(
-                f"● Trading · {self._status.get('phase') or 'Running'}" if self._status.get("running") is True else
+            trading = self._status.get("running") is True
+            active = trading or report.get("running") is True
+            self._set_status_notice(
+                f"● Trading · {self._status.get('phase') or 'Running'}" if trading else
                 f"● {mode} · {report.get('phase') or 'Running'}" if report.get("running") is True else
                 "○ Paper error · check session details" if paper and report.get("phase") == "Error" else
                 "○ Paper disconnected · reconnect to resume" if paper and report.get("phase") == "Disconnected" else
                 "○ Demo complete · paper saved" if paper.get("source") == "demo" and report.get("phase") == "Demo complete" else
                 "○ Paper stopped · saved" if paper.get("session_id") else
                 "○ Connected · trading stopped" if self._status.get("connected") is True else
-                "○ Worker ready · broker not connected"
+                "○ Worker ready · broker not connected",
+                attention=not active and bool(paper) and report.get("phase") in {"Error", "Disconnected"},
             )
         if self._status.get("worker_reachable") is False:
             self.research_status.setText("Research and paper status unverified · worker unreachable")
@@ -352,18 +368,20 @@ class SessionStatus:
 
     def _log(self, level: str, message: str) -> None:
         timestamp = datetime.now().strftime("%I:%M:%S %p")
-        item = QListWidgetItem(f"{timestamp}  {message}")
-        if level == "success":
-            item.setForeground(QColor("#00c805"))
-        elif level == "warning":
-            item.setForeground(QColor("#f2c14e"))
-        elif level == "error":
-            item.setForeground(QColor("#ff697d"))
-        self.activity.insertItem(0, item)
-        while self.activity.count() > 200:
-            self.activity.takeItem(self.activity.count() - 1)
+        self._activity_log.appendleft((LOG_COLORS.get(level, "#27343e"), f"{timestamp}  {message}"))
+        self._show_activity()
         self.event_card.value.setText(message[:48] + ("…" if len(message) > 48 else ""))
+        self.event_card.value.setToolTip(message)
         self.desk.record_event({"error": "WARN", "warning": "WARN", "success": "BOOK"}.get(level, "INFO"), message)
+
+    def _show_activity(self) -> None:
+        """Draw the newest-first log in the current theme's colours."""
+        position = self.activity.verticalScrollBar().value()
+        self.activity.setHtml("".join(
+            f'<p style="margin: 0 0 7px 0; white-space: pre-wrap; color: {color(shade)}">{escape(line)}</p>'
+            for shade, line in self._activity_log
+        ))
+        self.activity.verticalScrollBar().setValue(position)
 
     def _show_error(self, message: str) -> None:
         self.banner.setText(message)

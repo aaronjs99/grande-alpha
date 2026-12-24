@@ -17,9 +17,9 @@ from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.policy import market_session_allowed, session_bounds
 from grande_alpha.research.bar_replay import SandboxReplayEngine
 from grande_alpha.research.evidence_contract import strategy_fingerprint
-from grande_alpha.research.evidence_replay import _sessions, _subset
+from grande_alpha.research.evidence_replay import _sessions
 from grande_alpha.research.evidence_statistics import cost_stressed_config, forced_flatten_count
-from grande_alpha.research.historical import assess_quality, dataset_hash
+from grande_alpha.research.historical import assess_quality, dataset_hash, subset_sessions
 from grande_alpha.research.historical_models import HistoricalBundle
 from grande_alpha.research.historical_storage import load_bundle
 from grande_alpha.research.sandbox_models import SandboxConfig, interval_minutes
@@ -104,7 +104,7 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
         raise ValueError(f"A strategy comparison needs at least 30 trading sessions; this dataset has {len(names)}")
     boundary = int(len(names) * .7)
     development_names, purge_names, holdout_names = names[:boundary], names[boundary:boundary + 1], names[boundary + 1:]
-    development, holdout = _subset(bundle, development_names), _subset(bundle, holdout_names)
+    development, holdout = subset_sessions(bundle, development_names), subset_sessions(bundle, holdout_names)
     blocks = [development_names[i * len(development_names) // 3:(i + 1) * len(development_names) // 3]
               for i in range(3)]
     # Freeze the signal cost hurdle before any cost stress. Cost stress changes fills,
@@ -128,7 +128,7 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
     rows = []
     for name, config in configs.items():
         result = run(development, config)
-        block_returns = [run(_subset(development, block), config).return_pct for block in blocks]
+        block_returns = [run(subset_sessions(development, block), config).return_pct for block in blocks]
         stressed = {str(m): run(development, cost_stressed_config(config, m)) for m in (2, 3)}
         stress_metrics = {"1": _metrics(result), **{m: _metrics(value) for m, value in stressed.items()}}
         reasons = []

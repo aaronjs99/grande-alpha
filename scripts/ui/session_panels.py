@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, Qt
@@ -14,12 +15,23 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
+)
+
+from grande_alpha.execution.worker_control import MAX_POLL_SECONDS
+
+REVIEW_PROMPT = (
+    "The worker will verify the exact Agentic account and return the account, symbols, "
+    "time window, risk limits, allocation policy, and earnings thresholds."
+)
+START_PROMPT = (
+    "Start stays locked until the worker has reviewed this exact candidate. "
+    "Final approval requires the displayed exact-scope phrase."
 )
 
 
@@ -166,7 +178,7 @@ class SessionPanelBuilder:
         earnings_row = self._path_row(self.earnings_edit, self._choose_earnings_database)
         support_form.addRow("Earnings data", earnings_row)
         self.poll_seconds = QDoubleSpinBox()
-        self.poll_seconds.setRange(0.25, 3600.0)
+        self.poll_seconds.setRange(0.25, MAX_POLL_SECONDS)
         self.poll_seconds.setDecimals(2)
         self.poll_seconds.setValue(5.0)
         self.poll_seconds.setSuffix(" s")
@@ -182,10 +194,7 @@ class SessionPanelBuilder:
 
         self.review_group = QGroupBox("3  Review")
         review_layout = QVBoxLayout(self.review_group)
-        self.review_summary = QPlainTextEdit(
-            "The worker will verify the exact Agentic account and return the account, symbols, "
-            "time window, risk limits, allocation policy, and earnings thresholds."
-        )
+        self.review_summary = QPlainTextEdit(REVIEW_PROMPT)
         self.review_summary.setReadOnly(True)
         self.review_summary.setAccessibleName("Complete reviewed session")
         self.review_summary.setMinimumHeight(92)
@@ -198,9 +207,7 @@ class SessionPanelBuilder:
 
         self.start_group = QGroupBox("4  Start")
         start_layout = QVBoxLayout(self.start_group)
-        self.start_summary = QLabel(
-            "Start stays locked until the worker has reviewed this exact candidate. Final approval requires the displayed exact-scope phrase."
-        )
+        self.start_summary = QLabel(START_PROMPT)
         self.start_summary.setObjectName("settingsDescription")
         self.start_summary.setWordWrap(True)
         self.start_button = QPushButton("Review first")
@@ -283,7 +290,6 @@ class SessionPanelBuilder:
         self.paper_local_ai.toggled.connect(self.paper_ai_model.setEnabled)
         self.paper_local_ai.toggled.connect(self._refresh_controls)
         self.paper_ai_model.textChanged.connect(self._refresh_controls)
-        # The status and optional MCP connection live in Session details.
         research_layout.addStretch()
         return self.research_panel
 
@@ -333,9 +339,10 @@ class SessionPanelBuilder:
         layout.setContentsMargins(14, 12, 14, 14)
         title = QLabel("Activity")
         title.setObjectName("dialogTitle")
-        self.activity = QListWidget()
+        self._activity_log = deque(maxlen=200)
+        self.activity = QTextEdit()
+        self.activity.setReadOnly(True)
         self.activity.setAccessibleName("Session activity")
-        self.activity.setAlternatingRowColors(True)
         layout.addWidget(title)
         layout.addWidget(self.activity, 1)
         self._log("info", "Ready. Connect to begin; no worker was started by opening this window.")

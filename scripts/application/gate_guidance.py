@@ -6,7 +6,7 @@ from typing import Any
 GATE_GUIDANCE: dict[str, tuple[str, str]] = {
     "Historical source": (
         "Synthetic scenarios are useful for testing software behavior, but they are not observations of a market.",
-        "Import a lawful QQQ/TQQQ/SQQQ history file or deliberately enable community market data. A deterministic scenario can never pass this gate.",
+        "Import a lawful QQQ/TQQQ/SQQQ history file or request community history with `--source remote --allow-market-data --acknowledge-community-data`. A deterministic scenario can never pass this gate.",
     ),
     "Trading-session coverage": (
         "The evidence must cover every hour in which the selected route is allowed to trade.",
@@ -108,10 +108,10 @@ def promotion_overview(gates: Iterable[object]) -> str:
     failed = [str(_value(gate, "name", "Unknown")) for gate in values if not _value(gate, "passed", False)]
     prefix = (
         f"{passed}/{len(values)} independent gates passed. This is not a progress score: every gate must pass "
-        "before GRANDE Alpha can create a live-review certificate."
+        "before a historical research certificate is recorded, and that certificate does not authorize trading."
     )
     if not failed:
-        return prefix + " A certificate still grants no standing order authority."
+        return prefix
     preview = ", ".join(failed[:5])
     if len(failed) > 5:
         preview += f", and {len(failed) - 5} more"
@@ -125,4 +125,4 @@ def promotion_overview(gates: Iterable[object]) -> str:
         if synthetic
         else ""
     )
-    return f"{prefix}{source_note} Current blockers: {preview}. Select a row for the exact reason and next step."
+    return f"{prefix}{source_note} Current blockers: {preview}."

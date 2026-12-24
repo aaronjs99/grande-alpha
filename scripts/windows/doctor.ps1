@@ -1,3 +1,4 @@
+[CmdletBinding()]
 param([switch]$Full, [switch]$Broker)
 
 $ErrorActionPreference = 'Stop'

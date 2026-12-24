@@ -52,6 +52,14 @@ def check_desktop() -> dict:
         if comparison.run_button.isEnabled() or window._tasks:
             raise RuntimeError("The strategy comparison unexpectedly started work on opening")
         comparison.reject()
+        window._show_trade_history()
+        trades = window._trades_dialog
+        trades.resize(370, 620)
+        for _ in range(3):
+            app.processEvents()
+        if trades._task is not None or trades.export_button.isEnabled() or window._tasks:
+            raise RuntimeError("Trade history unexpectedly loaded a file on opening")
+        trades.reject()
 
         async def check_journal():
             window._show_paper_journal()

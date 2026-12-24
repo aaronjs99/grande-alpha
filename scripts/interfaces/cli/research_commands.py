@@ -8,16 +8,15 @@ from typing import Any
 
 from grande_alpha.application.gate_guidance import gate_detail, promotion_overview
 from grande_alpha.configuration.config import load_config
-from grande_alpha.data.data_readiness import (
-    load_audited_csv_dataset,
-)
+from grande_alpha.data.data_readiness import load_audited_csv_dataset
+from grande_alpha.data.runtime_trace_readiness import runtime_trace_readiness
 from grande_alpha.domain.product import PRODUCT_PLANS, configured_upgrade_url, current_entitlement
 from grande_alpha.domain.terminology import TERM_HELP
 from grande_alpha.interfaces.cli.cli_table import format_table
-from grande_alpha.interfaces.cli.data_commands import _load_json_object, _runtime_trace_readiness
 from grande_alpha.interfaces.cli.parser_common import output_options, source_options
 from grande_alpha.interfaces.cli.render import print_json as _json
 from grande_alpha.interfaces.cli.render import sandbox_metric_rows as _sandbox_metric_rows
+from grande_alpha.interfaces.cli.runtime_trace_commands import _load_json_object
 from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.bar_replay import SandboxReplayEngine
 from grande_alpha.research.historical_models import HistoricalBundle
@@ -33,6 +32,8 @@ from grande_alpha.research.sandbox_models import SandboxConfig
 
 
 def add_research_commands(root_commands) -> None:
+    from grande_alpha.interfaces.cli.daily_commands import add_daily_commands
+    from grande_alpha.interfaces.cli.decision_commands import add_decision_commands
     from grande_alpha.interfaces.cli.worker_cli import add_research_mcp_command
     from grande_alpha.research.portfolio_replay import command_replay as command_portfolio_replay
     from grande_alpha.research.qualification import command_qualification_check
@@ -47,6 +48,8 @@ def add_research_commands(root_commands) -> None:
     research = root_commands.add_parser("research", help="Replay and evidence tools; no broker orders")
     commands = research.add_subparsers(dest="research_command", required=True)
     add_research_mcp_command(commands)
+    add_daily_commands(commands)
+    add_decision_commands(commands)
 
     from grande_alpha.research.strategy_selection import command_compare
     strategies = commands.add_parser("strategies", help="Fixed, cost-stressed shortlist; never enables trading")
@@ -149,7 +152,7 @@ async def _bundle_from_args(
             start=args.start,
             end=args.end,
         )
-        readiness = _runtime_trace_readiness(
+        readiness = runtime_trace_readiness(
             bundle,
             quote_row_count=row_count,
             range_start=args.start,
@@ -197,8 +200,8 @@ async def _bundle_from_args(
 
         return await AlpacaHistoricalDataProvider().fetch(config.lookback_days, args.interval,
                                                         market_hours=config.market_hours)
-    if not app_config.data.remote_market_data_enabled:
-        raise RuntimeError("Community remote market data is disabled in Settings & Permissions")
+    if not app_config.data.remote_market_data_enabled and not args.allow_market_data:
+        raise RuntimeError("Use --allow-market-data to permit this community history download")
     if not args.acknowledge_community_data:
         raise RuntimeError(
             "Remote research requires --acknowledge-community-data; no broker or account data is sent"
@@ -290,8 +293,7 @@ def command_evidence_run(args: argparse.Namespace) -> int:
     bundle = asyncio.run(_bundle_from_args(args, config, require_evidence_ready=True))
     store = AuditStore()
     try:
-        lab = run_evidence_lab(bundle, config, store, note=args.note)
-        promotion = store.research_promotion(lab.promotion_id)
+        promotion = store.research_promotion(run_evidence_lab(bundle, config, store, note=args.note))
         if promotion is None:
             raise RuntimeError("Evidence completed but its local receipt could not be reloaded")
         _print_evidence(promotion, args)

@@ -12,8 +12,12 @@ complete option list. The six top-level groups are `broker`, `data`, `research`,
 .\grande.ps1 cli config upgrade
 ```
 
-Reading a configuration path does not create or upgrade it. Settings are saved in named `broker`,
-`data`, `strategy`, `execution`, `risk`, `storage`, and `desktop` sections. An existing flat file
+Reading a configuration path does not create or upgrade it, and a `--path` that does not exist is
+an error. `config show` lists saved preferences. Only `data.remote_market_data_enabled` currently
+changes behavior. Use `session status` for live connection and trading state.
+
+Settings are saved in named `data`, `strategy`, `execution`, `risk`, `storage`, and `desktop`
+sections. A `broker` section saved by an older version is accepted and ignored. An existing flat file
 requires the explicit `config upgrade` command, which validates it and retains a timestamped
 backup before replacing it. Unknown sections and settings are rejected. Mixed execution
 limits live in a separately approved candidate file and require an explicit account, universe,
@@ -22,8 +26,10 @@ dollar defaults. Saved `risk.default_max_*` preferences are unfilled in a new in
 never grant live limits; existing saved values remain readable but are not execution authority.
 The desktop edits a chosen candidate copy and requires review before Start.
 Never store an API key, OAuth token, or account password in configuration or the repository.
-Settings reads, saves and explicit upgrades reject duplicate JSON fields and nonfinite values;
-UTF-8 files with a byte-order mark are accepted. Ambiguous existing files remain untouched.
+Settings reads and explicit upgrades reject duplicate JSON fields and nonfinite values;
+UTF-8 files with or without a byte-order mark, and UTF-16 files with one (as written by Windows
+PowerShell's `>`), are accepted. Candidate, research-input and manifest files follow the same rules.
+Ambiguous existing files remain untouched.
 
 The Alpha Vantage key can be stored with a hidden prompt:
 
@@ -34,9 +40,14 @@ The Alpha Vantage key can be stored with a hidden prompt:
 
 `data earnings fetch` caches successful raw responses and reserves one local quota unit *before*
 each external request. The default is at most 25 attempts in a rolling 24-hour window, with a
-12-hour cache. A failed request still consumes its reservation. This is a local safeguard, not a
-provider guarantee. Exact future earnings consensus must be captured before the announcement;
-old post-event estimates cannot be relabeled as pre-event evidence.
+12-hour cache. A failed request still consumes its reservation. The live worker waits an hour
+before repeating a failed request and asks for the least recently requested data first, so later
+symbols also get a turn. This is a local safeguard, not a provider guarantee. Exact future earnings
+consensus must be captured before the announcement; old post-event estimates cannot be relabeled as pre-event evidence.
+
+`broker forget` removes the stored Robinhood sign-in from this computer and reports whether there
+was one. It refuses while the worker is running and does not revoke access at Robinhood; remove that
+in your Robinhood account settings.
 
 ## Research and records
 
@@ -50,21 +61,69 @@ old post-event estimates cannot be relabeled as pre-event evidence.
 .\grande.ps1 cli records upgrade-execution-store --audit C:\private\GRANDEAlpha\grande_alpha.db --legacy-equity C:\private\GRANDEAlpha\equity_v1.db --backup-dir C:\private\GRANDEAlpha\upgrade-backups
 ```
 
+Daily research and the decision log (see [research](RESEARCH.md#daily-trend-research)):
+
+```powershell
+.\grande.ps1 cli research daily download --allow-market-data --acknowledge-community-data
+.\grande.ps1 cli research daily state --dataset C:\path\printed\by\download.json
+.\grande.ps1 cli research daily compare --dataset C:\path\printed\by\download.json --output C:\private\daily-report.json
+.\grande.ps1 cli research daily compare --dataset C:\private\daily-prices.csv
+.\grande.ps1 cli research decisions record --symbol TQQQ --stance long --note "Reason"
+.\grande.ps1 cli research decisions record-plan --input C:\private\plan.json
+.\grande.ps1 cli research decisions score --csv C:\private\prices.csv
+.\grande.ps1 cli research decisions report
+.\grande.ps1 cli research decisions list
+```
+
+Only `daily download` uses the network, and both of its flags are required each time. `--output`
+never overwrites a file. `daily state` and `daily compare` read a saved download or your own `.csv`
+with `date,symbol,open,high,low,close` columns and a QQQ, TQQQ and SQQQ row for every session, for
+example `2025-01-02,QQQ,100.00,101.00,99.00,100.50`; [research](RESEARCH.md#daily-trend-research)
+lists its rules. Decisions are kept in `decision-outcomes.db` in the local data folder;
+`report` and `list` open it read-only.
+
 Research targets and replay fills are not broker orders. Saved activity and
 notifications remain local. `records notifications --unread` reads the on-device inbox;
 `--ack <id>` acknowledges one entry. GRANDE Alpha sends no notification email. See
 [research](RESEARCH.md) for data provenance and cost assumptions.
+
+CSV timestamps need a UTC offset, such as `2026-01-06T14:30:00Z`, or epoch seconds. Replay rejects
+times and dates without one; `data audit` reports such a file as not ready.
+
 Records lists, status and evidence inspection open existing databases read-only. Missing records
 stay absent, and incompatible databases report an error instead of being initialized or migrated.
 Acknowledging a notification and saving research remain explicit writes.
+
+`records trades` reports realized results from your own Robinhood account-activity CSV exports:
+
+```powershell
+.\grande.ps1 cli records trades C:\private\2024.csv C:\private\2025.csv --by month
+.\grande.ps1 cli records trades C:\private\2025.csv --lots-csv C:\private\closed-lots.csv
+```
+
+Pass every export of **one** account, ideally from its opening and as downloaded, not cut or merged;
+rows repeated in overlapping files are counted once, even when a description or number format
+changed. If the file that ends later lacks a share row the other has for dates they share, or each
+lacks one of the other's, repeated and separate trades cannot be told apart, so every symbol traded
+on the differing dates is left out; one export covering that period settles it. `--by` accepts
+`symbol`, `month`, `year` or `holding`, and `--json` prints the full report. Sales are matched
+first-in, first-out and use the net amount, so sale fees are included. A result is one symbol's
+sales on one day, because the export has no times. When the files do not prove the cost (transferred
+shares, sales larger than the recorded shares, unclear splits), the sales are listed as excluded and
+stay out of every total. An unreadable row, a share movement with no quantity or paid for in cash,
+or half of a reverse split is listed as a problem, and that symbol's results are all left out.
+Shares bought before the first row are noticed only when a sale exceeds the recorded shares, so a
+partial history can still give wrong results. The command reads the files only: it contacts no
+broker, opens no GRANDE database and writes nothing except a new `--lots-csv` file, which never
+replaces an existing one. The report is printed first; a failed save still exits with code 2.
+Options, dividends and wash sales are not included; this is not a tax record. Robinhood does not
+document the export's codes, so compare the open positions it lists with your account.
 
 `research sandbox run --no-save` skips the records database entirely. Missing sandbox settings
 use defaults; an existing invalid `sandbox_config.json` reports an error and keeps the file
 intact. Correct or explicitly replace that file before retrying; invalid input never silently
 selects a different strategy. Counts require integers, switches require booleans, and numeric
 settings must be finite.
-Sandbox settings saves validate first and replace the file atomically; an interrupted write leaves
-the previous settings intact.
 The separate `grande-alpha-mcp` entry point is a local stdio research interface, not a broker
 session runner. It cannot place orders or grant authority and needs explicit per-worker-session
 enablement in the desktop or `research mcp enable` CLI command. Configure the compatible client
@@ -87,7 +146,8 @@ own account, symbols, limits, and earnings database, then review and approve the
 ```
 
 The runner requires `--candidate`, `--authorization`, and `--earnings-database`. It uses internal broker-quote and stored-earnings inputs;
-there is no manually refreshed research-file argument. First authorization displays the exact
+there is no manually refreshed research-file argument. `--poll-seconds` sets the time between
+strategy checks: 5 by default and at most 360, because price history needs six samples in 30 minutes. Start and resume refuse a longer interval that an earlier version saved, and ask for a new review. First authorization displays the exact
 account, universe and limits and requires a typed phrase in an interactive terminal. It may be
 approved before the market opens. The command starts a user-owned hidden worker. Closing the
 starting terminal does not prove that worker stopped. Source implementation does not establish
@@ -109,6 +169,22 @@ stop fence even if worker communication fails. `research mcp enable|disable|stat
 separate read-only research bridge.
 Use `session revoke` to stop and revoke the exact account permit. `session recovery-ack` clears a
 manual recovery pause; it does not reset that trading day's loss.
+`session resolve-order` lists orders whose outcome is unresolved; run `session connect` first. With
+a reference, it records an uncertain order as never received by the broker, after trading is
+stopped, a typed phrase in an interactive terminal, and a fresh check of broker orders and holdings.
+Exit `1` means the broker evidence did not allow it; the reasons are printed and nothing changes.
+
+`session connect`, `session review` and `session run` never continue a live session left running by
+a crash or restart: they refuse to start the worker until you use `session stop` or `session resume`.
+`session resume` shows the saved account and scope, requires a typed phrase in an interactive
+terminal, then starts the worker with recovery. If a worker is already reachable it only reports
+status. Exit `0` means a live session is marked running; follow it with `session status`, because the
+permit, account lease and unresolved orders are still checked after the worker starts.
+
+Worker errors show GRANDE Alpha's own guidance, including which broker field it could not use. A
+failure that could quote broker, credential or file text is reported by type only; `worker.log` in
+the data directory records its operation and location. The broker library's own log lines, which can
+quote broker replies, are left out of `worker.log`.
 
 ## Command migration
 

@@ -13,11 +13,18 @@ development launcher; the command line and desktop entrypoints are `grande-alpha
 | Domain records and policy | `domain/market_models.py`, `domain/account_models.py`, `domain/order_models.py`, `domain/crypto_models.py`, `domain/policy.py` | Market observations, account snapshots, order records, and shared exchange-time rules have separate validation boundaries |
 | Market and earnings inputs | `data/live_data.py`, `data/earnings_feed.py`, `data/dataset_manifest.py`, `data/csv_inspection.py`, `research/historical_models.py`, `research/historical.py`, `research/historical_source.py`, `research/historical_storage.py`, `domain/market_calendar.py` | Shared history records and provenance are separate from transformations, provider acquisition, file storage, and fresh broker observations |
 | Strategy and replay | `strategy/`, `data/earnings.py`, `research/sandbox_models.py`, `research/sandbox_execution.py`, `research/bar_replay.py`, `research/runtime_replay.py`, `research/runtime_trace.py`, `research/runtime_trace_provenance.py`, `research/evidence_contract.py`, `research/evidence_search.py`, `research/evidence_promotion.py`, `research/evidence_replay.py`, `research/evidence_statistics.py` | Replay coordination, virtual fills, source provenance, experiment search, and qualification are separate; research results do not authorize orders |
+| Past trades | `data/robinhood_activity.py`, `research/trade_history.py`, `interfaces/cli/trade_commands.py`, `ui/trade_history.py` | Reads the owner's CSV exports only; no broker, database or order access, and unknown costs stay out of totals |
 | Mixed execution | `execution/mixed_engine.py`, `execution/equity_execution.py`, `execution/equity_ledger.py` | Exact-scope permit, limits, one durable reference per intent, fill reconciliation, and stop state |
-| Persistence | `persistence/`, `persistence/execution_authority.py`, `persistence/execution_orders.py`, `persistence/execution_risk.py`, `persistence/research_fund.py`, `persistence/research_holdouts.py`, `persistence/research_evidence.py`, `execution/authorization.py` | Focused records share one SQLite transaction manager where authorization, orders, fills, and daily risk must remain consistent |
+| Persistence | `persistence/`, `persistence/execution_authority.py`, `persistence/execution_risk.py`, `persistence/research_holdouts.py`, `persistence/research_evidence.py`, `execution/authorization.py` | Focused records share one SQLite transaction manager where authorization, orders, fills, and daily risk must remain consistent |
 | Research agent | `research/agent_runtime.py`, `research/agent_source_analysis.py`, `research/agent_quote_screening.py`, `research/agent_analyst.py`, `research/agent_bridge.py`, `research/agent_mcp.py` | The coordinator delegates source analysis and quote screening; optional AI remains research-only with a separate per-session MCP mailbox |
 | Local worker controls | `execution/session_worker.py`, `execution/worker_control.py`, `execution/worker_ipc.py`, `execution/worker_process.py` | User-started hidden mixed worker and authenticated local controls; installed and provider acceptance remain outstanding |
-| Interfaces | `cli.py`, `interfaces/cli/`, `app.py`, `ui/session_window.py`, `ui/session_panels.py`, `ui/session_setup.py`, `ui/session_status.py`, `ui/session_lifecycle.py` | CLI prompts and output stay in interface adapters; the desktop composes focused setup, status, panel, and exit components |
+| Interfaces | `cli.py`, `interfaces/cli/`, `app.py`, `ui/session_window.py`, `ui/session_panels.py`, `ui/session_setup.py`, `ui/session_status.py`, `ui/session_lifecycle.py`, `ui/themes.py` | CLI prompts and output stay in interface adapters; the desktop composes focused setup, status, panel, and exit components with one light/dark stylesheet |
+
+Daily research is CLI-only and never imports broker or execution code. `research/daily_prices.py`
+downloads daily prices, reads saved or user-supplied files and validates both for
+`research/daily_regime.py` (state and fixed-rule comparison) and `research/decision_outcomes.py`
+(an append-only log in its own database). Their commands live in `interfaces/cli/daily_commands.py`
+and `interfaces/cli/decision_commands.py`.
 
 Runtime-trace input qualification lives in `data/runtime_trace_readiness.py` and
 accepts a recorded `HistoricalBundle`, row count, requested date range, and optional
@@ -33,22 +40,23 @@ the research MCP and the broker's trading MCP are separate protocols and permiss
 The research bridge cannot inherit a trading grant, and its prompts and proposals cannot reach
 an order path. Headless code must not import Qt; the desktop dependency set is optional.
 
-Antonio's `ui/agent_card.py` and `ui/agent_desk.py` presentation components are restored from
-`tony-dev` commit `6864716`; that branch is already in `master`'s ancestry. `ui/research_desk.py`
-adapts them to shared-worker status instead of restoring the retired controller. The setup
-form remains in `session_panels.py`, now in a dialog. The main Stop stays outside the desk scroll.
+The Agent desk is `ui/research_desk.py`, which shows shared-worker status with the presentation
+components in `ui/agent_card.py` and `ui/agent_desk.py`. The setup form in `ui/session_panels.py`
+opens in a dialog. The main Stop stays outside the desk scroll.
 `research/desk_snapshot.py` allows only bounded metrics, 160 recent equity marks, six stages,
 and twelve handoff events across IPC. The complete virtual journal remains in the worker.
 Offline views freeze and mark prior data as last reported. `research/agent_chat.py` and
 `ui/desk_chat.py` provide read-only loopback conversation with no control or order callback.
 
-Desktop worker startup passes `--no-recovery`. Under the process lock, this mode refuses saved
+Desktop and CLI worker startup passes `--no-recovery`; only the CLI's `session resume`, after a typed
+confirmation, starts a worker that may recover saved live intent. Under the process lock, this mode refuses saved
 live intent before creating a runtime or IPC server, and skips live recovery entirely. This
-prevents an intent changed after a stale desktop probe from being recovered by a demo click.
+prevents an intent changed after a stale desktop probe from being recovered by a demo click or a
+CLI connect.
 An already-running worker keeps its own state; paper start is still rejected during live activity.
 
 The offline replay executor is `strategy/quote_simulation.py`. It creates virtual fills and has no
-broker connection; persisted checkpoint records retain their historical `shadow_*` names. It is
+broker connection; its records retain their historical `shadow_*` names. It is
 not the retired broker-connected live-shadow route.
 
 The research MCP starts disabled each worker session. An explicit desktop or CLI opt-in creates a
@@ -70,13 +78,72 @@ also block concurrent Start during cleanup.
 
 1. Reconcile the exact broker account, positions, orders, and executable quotes.
 2. Build a deterministic decision. A stock with missing point-in-time earnings data stays in
-   cash; missing stock allocation is not shifted to leveraged ETFs.
+   cash; missing stock allocation is not shifted to leveraged ETFs. Data that cannot be
+   evaluated is reported as unavailable, never as a neutral signal (see below).
 3. Check the exact approved account, strategy revision, universe, order route, financial limits,
    data freshness, broker permissions, market window, and daily loss state independently.
 4. Record an order intent and stable reference before any external placement call.
 5. Review and submit only through the connected broker's supported contract.
-6. Reconcile order and fill truth. An uncertain placement remains unresolved; it is never
-   blindly retried. Repeated fills are deduplicated by broker identity.
+6. Reconcile order and fill truth. A placement never waits for a browser sign-in. If one is
+   interrupted, times out or is cancelled, the broker connection closes so that it cannot be sent
+   later. An uncertain placement remains unresolved; it is never blindly retried. Repeated fills are
+   deduplicated by broker identity. An exact order reference or an already recorded order ID
+   identifies an order whatever its timestamps say. An order dated more than five seconds before its
+   ticket writes an audit warning to correct this computer's clock.
+
+A read, order review or cancellation that times out closes the connection. A dropped connection, a
+server error or an HTTP 404, which means that Robinhood no longer knows the connection, also ends
+it. The next request that is not a placement opens a new one within ten seconds, without a browser
+sign-in. A read or review may then be asked again; a cancellation is never repeated, because its
+outcome is unknown. A placement is refused on a lost connection and never opens one. The new
+connection must offer exactly the same tools. Changed tools, a required sign-in or another refusal
+end the session. A server that answers a new connection with HTTP 404 may be restarting, so that is
+waited out like an outage for ten minutes and then ends the session. Nothing reopens after Stop, a
+disconnect or a failed placement until the user acts.
+
+Every GRANDE process of one user shares the stored sign-in, and a refresh may replace its refresh
+token. The file lock `sign-in.lock` in the application-data folder lets one process at a time read,
+refresh and save it. A process that cannot get the lock within 20 seconds refreshes nothing and
+reports an outage.
+
+A cycle that cannot act yet reports a waiting status, sends nothing and renews no authority. It
+waits for its own open order (`WAITING_ON_ORDER`, with one audit warning after five minutes), for
+positions that trail a fill by up to 30 seconds (`WAITING_ON_POSITION`), for a current market
+snapshot (`WAITING_ON_DATA`), and for a temporary read or review failure before an order is reserved
+(`READ_UNAVAILABLE`). An unknown, foreign, duplicate or missing order, or any other position
+difference, still ends the session. Holdings worth one cent or less may be too small to sell and
+count as flat.
+
+A cycle sends at most one order, and due exits come first. An exit that is blocked by its own
+quote, eligibility or sellable shares gives way to the next due exit, never to a buy, and
+`RISK_BLOCKED` names each blocked symbol. The exit tried first in a cycle, sent or not, is tried
+last afterwards. Every due exit therefore gets a first turn with fresh quotes, however slow the
+eligibility checks are and even if the broker keeps rejecting another one. While the order rate limit
+holds every exit back, the first keeps its turn. Quote age and spread are checked for the symbol being
+sold; a buy needs them for every holding, because its exposure limit depends on them.
+
+The broker adapter leaves out a symbol whose own quote row is unusable, for example untraded,
+inactive, one-sided, crossed or without venue times. A malformed response or duplicate symbols
+still end the session. A holding without a quote is named in `WAITING_ON_DATA` and bars every buy.
+The day's profit and loss is not observed until it can be priced again, and other holdings can
+still exit.
+
+When quotes or price history are missing, `plan()` receives the regime `unavailable` or lists the
+stock in `data_unavailable`. It then keeps that holding and opens nothing, while thesis and
+holding-age exits still apply. The limit is `MAX_BLIND_HOLD_MINUTES`, 45 minutes of
+regular-session time, after which an exit with reason `DATA_UNAVAILABLE` is due. Like every
+order, it still needs a fresh quote for that symbol. The total is stored per account and symbol
+in `equity_v1_blind_holds`. Each plan adds the session time since that session last checked the
+holding, using the local market calendar, so polling cannot reset it and closed hours do not
+count. It survives a restart, but time with no session running is not added. Only complete data
+clears it. A gap of more than 15 minutes in QQQ or stock price history starts a new 30-minute
+warm-up of at least six samples.
+
+While that warm-up is under way, meaning a usable sample arrived within the last 15 minutes, the
+limit is `MAX_WARMING_HOLD_MINUTES`, 90 minutes. The clock keeps running through the warm-up, so
+90 minutes is the hard limit however often data comes and goes. It covers a 45-minute outage, the
+warm-up, and the slowest accepted poll interval of 360 seconds. A replay frame that does not list
+`warming_up` symbols uses the 45-minute limit.
 
 Ordinary Stop or Revoke blocks new automatic submissions. A loss stop blocks new entries while
 allowing an already-authorized, inventory-backed risk-reducing exit. Neither Stop nor window
@@ -87,9 +154,16 @@ operation; open orders and positions must be checked at the broker after an outa
 
 The mixed engine uses a process lease, immutable account/order references, and an exact-scope
 permit. A process restart must reacquire the lease and reconcile unresolved orders before it can
-act. Approval does not expand when a strategy or limit changes. Loss recovery deadlines are stored
-separately from the daily loss latch, so restarting cannot shorten a delay or erase that day's
-loss. Alpha Vantage requests are reserved in a local rolling daily budget before a network call.
+act. A ticket recorded but never sent is released once the new session holds the lease. An order
+left `unknown` or `submitting` blocks the account until broker records identify it or a user
+resolves it with `session resolve-order`. That needs stopped trading, a typed phrase and fresh
+broker orders and positions, and is refused if any of them could be the order. Without our
+reference, that means any unfinished order for the same symbol and side, or a finished one dated
+later than five minutes before the ticket. The resulting
+state, `resolved_absent`, still counts toward daily limits and writes an audit receipt. Approval
+does not expand when a strategy or limit changes. Loss recovery deadlines are stored separately
+from the daily loss latch, so restarting cannot shorten a delay or erase that day's loss. Alpha
+Vantage requests are reserved in a local rolling daily budget before a network call.
 
 Application data belongs to the current user and must not be deleted during upgrades. Broker
 OAuth and data-provider keys belong in the operating-system credential store, not the repository.

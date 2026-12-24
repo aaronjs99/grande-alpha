@@ -77,26 +77,27 @@ try {
             (Join-Path $env:WINDIR 'System32'),
             $env:WINDIR
         ) -join [IO.Path]::PathSeparator
-    & $BuildPython -I -m PyInstaller --noconfirm --clean --windowed --name GRANDEAlpha `
-        --workpath $BuildOutput --distpath $DistributionOutput --specpath $SpecOutput `
-        --paths $StageRoot `
-        --icon $IconIco --add-data "${IconPng};grande_alpha/assets" `
-        --collect-all keyring `
-        --collect-submodules grande_alpha `
-        --collect-data rfc3987_syntax `
-        --exclude-module matplotlib `
-        --exclude-module IPython --exclude-module black `
-        --exclude-module nbformat --exclude-module tkinter `
-        --hidden-import mcp.client.auth.oauth2 --hidden-import mcp.client.streamable_http `
-        --hidden-import mcp.shared.auth `
-        (Join-Path $ProjectRoot 'scripts\app.py')
-    $BuildExitCode = $LASTEXITCODE
+        & $BuildPython -I -m PyInstaller --noconfirm --clean --windowed --name GRANDEAlpha `
+            --workpath $BuildOutput --distpath $DistributionOutput --specpath $SpecOutput `
+            --paths $StageRoot `
+            --icon $IconIco --add-data "${IconPng};grande_alpha/assets" `
+            --collect-all keyring `
+            --collect-submodules grande_alpha `
+            --collect-data rfc3987_syntax `
+            --exclude-module matplotlib `
+            --exclude-module IPython --exclude-module black `
+            --exclude-module nbformat --exclude-module tkinter `
+            --hidden-import mcp.client.auth.oauth2 --hidden-import mcp.client.streamable_http `
+            --hidden-import mcp.shared.auth `
+            (Join-Path $ProjectRoot 'scripts\app.py')
+        $BuildExitCode = $LASTEXITCODE
     } finally {
         $env:PATH = $SavedAnalysisPath
     }
     if ($BuildExitCode -ne 0) { throw "PyInstaller failed with exit code $BuildExitCode" }
+    if (-not (Test-Path -LiteralPath $Executable)) { throw "PyInstaller completed without producing $Executable" }
     $DesktopReport = Join-Path $StageRoot 'desktop-check.json'
-    $DesktopCheckProcess = Start-Process -FilePath (Join-Path $DistributionOutput 'GRANDEAlpha\GRANDEAlpha.exe') `
+    $DesktopCheckProcess = Start-Process -FilePath $Executable `
         -ArgumentList '--check-desktop', '--report', "`"$DesktopReport`"" -WindowStyle Hidden -PassThru
     if (-not $DesktopCheckProcess.WaitForExit(30000)) {
         $DesktopCheckProcess.Kill()
@@ -132,21 +133,10 @@ try {
         }
     }
 }
-if ($BuildExitCode -ne 0) {
-    throw "PyInstaller failed with exit code $BuildExitCode"
-}
-$Executable = Join-Path $DistributionOutput 'GRANDEAlpha\GRANDEAlpha.exe'
-if (-not (Test-Path -LiteralPath $Executable)) {
-    throw "PyInstaller completed without producing $Executable"
-}
 $Distribution = Split-Path -Parent $Executable
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'LICENSE') -Destination $Distribution
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'NOTICE') -Destination $Distribution
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'PRIVACY.md') -Destination $Distribution
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'SECURITY.md') -Destination $Distribution
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'SUPPORT.md') -Destination $Distribution
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'CODE_OF_CONDUCT.md') -Destination $Distribution
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'CONTRIBUTING.md') -Destination $Distribution
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'README.md') -Destination $Distribution
+foreach ($Document in @('LICENSE', 'NOTICE', 'README.md', 'PRIVACY.md', 'SECURITY.md', 'SUPPORT.md',
+    'CODE_OF_CONDUCT.md', 'CONTRIBUTING.md')) {
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot $Document) -Destination $Distribution
+}
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'docs') -Destination $Distribution -Recurse -Force
-Write-Host "Built: $ProjectRoot\dist\GRANDEAlpha\GRANDEAlpha.exe" -ForegroundColor Green
+Write-Host "Built: $Executable" -ForegroundColor Green

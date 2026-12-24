@@ -9,6 +9,7 @@ from grande_alpha.interfaces.cli.cli_table import format_table
 from grande_alpha.interfaces.cli.parser_common import output_options
 from grande_alpha.interfaces.cli.render import print_json as _json
 from grande_alpha.interfaces.cli.render import sandbox_metric_rows as _sandbox_metric_rows
+from grande_alpha.interfaces.cli.trade_commands import add_trade_command
 from grande_alpha.persistence.store import AuditStore
 
 
@@ -55,6 +56,8 @@ def add_record_commands(root_commands) -> None:
     output_options(receipts)
     receipts.set_defaults(func=command_receipts)
 
+    add_trade_command(commands)
+
 
 def command_status(args: argparse.Namespace) -> int:
     """Summarize historical local records; session status comes from the worker."""
@@ -74,7 +77,7 @@ def command_status(args: argparse.Namespace) -> int:
                 f"{passes} research checks; does not authorize trading",
             ],
             ["Local records", str(store.path) if store is not None else "Not initialized",
-             "Use session status for the active worker" if store is not None else "No local records database exists"],
+             "Use session status for the active worker" if store is not None else "No local records have been written"],
         ]
         if args.json:
             _json({row[0]: {"value": row[1], "explanation": row[2]} for row in rows})

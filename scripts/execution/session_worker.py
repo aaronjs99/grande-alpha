@@ -7,6 +7,7 @@ import contextlib
 from typing import Any
 
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerState
+from grande_alpha.execution.worker_ipc import failure_text
 
 
 class SessionWorker:
@@ -46,10 +47,13 @@ class SessionWorker:
 
     async def handle(self, operation: str, payload: dict) -> dict:
         if operation in {
-            "connect", "review", "authorize", "start", "recovery_ack",
+            "connect", "review", "authorize", "start", "recovery_ack", "resolve_order",
             "research_enable", "research_paper_start",
-        } and (self._stopping or self._shutting_down):
-            raise RuntimeError("The worker is stopping; wait for cleanup before starting another session")
+        }:
+            if self._stopping or self._shutting_down:
+                raise RuntimeError("The worker is stopping; wait for cleanup before starting another session")
+            if hasattr(self.runtime, "allow_reopen"):
+                self.runtime.allow_reopen(True)
         if operation == "status":
             return self.status()
         if operation == "connect":
@@ -64,10 +68,7 @@ class SessionWorker:
                 raise ValueError("Review requires exact candidate, permit, data and interval fields")
             if self.control.current().running:
                 raise RuntimeError("Stop trading before reviewing another candidate")
-            if hasattr(self.runtime, "stop_research"):
-                await self.runtime.stop_research()
-            elif hasattr(self.runtime, "disable_research"):
-                self.runtime.disable_research()
+            await self.runtime.stop_research()
             summary = await self.runtime.review(payload)
             state = self.control.review(
                 account=summary["account"], scope_digest=summary["scope_digest"],
@@ -99,10 +100,10 @@ class SessionWorker:
                 raise RuntimeError("Start scope differs from the reviewed scope")
             if type(payload["expected_generation"]) is not int or payload["expected_generation"] != state.generation:
                 raise RuntimeError("Worker control changed since review; review and approve again")
+            state.require_supported_interval()
             if self.runtime.permit(state) is not True:
                 raise RuntimeError("Exact user permit was not verified")
-            if hasattr(self.runtime, "stop_research"):
-                await self.runtime.stop_research()
+            await self.runtime.stop_research()
             if self._stopping or self._shutting_down:
                 raise RuntimeError("Start was cancelled because the worker is stopping")
             state = self.control.start(state.scope_digest, expected_generation=payload["expected_generation"])
@@ -125,6 +126,17 @@ class SessionWorker:
             if payload:
                 raise ValueError("Recovery acknowledgement does not accept extra fields")
             return self.runtime.recovery_ack(self.control.current())
+        if operation == "resolve_order":
+            state = self.control.current()
+            if not payload:
+                return {"unresolved": self.runtime.unresolved_orders(state)}
+            if set(payload) != {"ref", "phrase"} or not isinstance(payload["ref"], str):
+                raise ValueError("Resolving an order requires its reference and the exact phrase")
+            if state.running or (self._task is not None and not self._task.done()):
+                raise RuntimeError("Stop trading before resolving an order")
+            if payload["phrase"] != f"RESOLVE {payload['ref']}":
+                raise RuntimeError("Order resolution was declined")
+            return await self.runtime.resolve_order(state, payload["ref"])
         if operation == "research_enable":
             if payload:
                 raise ValueError("Research enable does not accept extra fields")
@@ -132,9 +144,7 @@ class SessionWorker:
         if operation == "research_disable":
             if payload:
                 raise ValueError("Research disable does not accept extra fields")
-            if hasattr(self.runtime, "stop_research"):
-                return await self.runtime.stop_research()
-            return self.runtime.disable_research()
+            return await self.runtime.stop_research()
         if operation == "research_paper_start":
             required = {
                 "source", "initial_cash", "trade_cash", "loop_demo", "news_enabled",
@@ -181,7 +191,7 @@ class SessionWorker:
             # Stop or a newer review/start already superseded this runner.
             return
         if error is not None:
-            self._last_error = f"{type(error).__name__}: {error}"
+            self._last_error = f"{type(error).__name__}: {failure_text('live session', error)}"
             self._phase = "Error"
         else:
             self._phase = "Stopped"
@@ -196,6 +206,7 @@ class SessionWorker:
         if not state.running:
             return
         try:
+            state.require_supported_interval()
             if self.runtime.permit(state) is not True:
                 raise RuntimeError("Recovered user permit was not verified")
             self._launch(state, recover=True)
@@ -208,16 +219,15 @@ class SessionWorker:
         self._stopping += 1
         try:
             self.control.stop()
+            if hasattr(self.runtime, "allow_reopen"):
+                self.runtime.allow_reopen(False)
             task = self._task
-            if hasattr(self.runtime, "stop_research"):
-                with contextlib.suppress(Exception):
-                    await self.runtime.stop_research()
-            elif hasattr(self.runtime, "disable_research"):
-                with contextlib.suppress(Exception):
-                    self.runtime.disable_research()
+            if task is not None and not task.done():
+                task.cancel()  # First, so a waiting order cannot go out while research stops.
+            with contextlib.suppress(Exception):
+                await self.runtime.stop_research()
             self._phase = "Stopped"
             if task is not None and not task.done():
-                task.cancel()
                 try:
                     await asyncio.wait_for(task, timeout=5)
                 except (asyncio.CancelledError, TimeoutError):

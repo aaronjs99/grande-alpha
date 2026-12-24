@@ -10,7 +10,11 @@ from grande_alpha.configuration.config import data_dir
 from grande_alpha.execution.candidate_profile import candidate_template
 from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError
 from grande_alpha.execution.worker_process import launch_worker
-from grande_alpha.execution.worker_status import disconnected_worker_status, stop_existing_worker
+from grande_alpha.execution.worker_status import (
+    disconnected_worker_status,
+    saved_live_session,
+    stop_existing_worker,
+)
 
 
 def add_session_commands(root_commands) -> None:
@@ -34,11 +38,17 @@ def add_session_commands(root_commands) -> None:
     connect.add_argument("--authenticate", action="store_true", help="Permit interactive broker login")
     connect.set_defaults(func=command_worker_control)
 
+    resume = commands.add_parser(
+        "resume", help="Interactively restart the worker and continue its saved live trading session"
+    )
+    resume.set_defaults(func=command_worker_resume)
+
     review = commands.add_parser("review", help="Review exact autonomous candidate and broker account")
     review.add_argument("--candidate", required=True)
     review.add_argument("--authorization", required=True)
     review.add_argument("--earnings-database", required=True)
-    review.add_argument("--poll-seconds", type=float, default=5.0)
+    review.add_argument("--poll-seconds", type=float, default=5.0,
+                        help="Seconds between strategy checks, at most 360 (default 5)")
     review.set_defaults(func=command_worker_control)
 
     for name, description in (
@@ -51,11 +61,18 @@ def add_session_commands(root_commands) -> None:
         command = commands.add_parser(name, help=description)
         command.set_defaults(func=command_worker_control)
 
+    resolve = commands.add_parser(
+        "resolve-order", help="List uncertain orders, or interactively record one the broker never received"
+    )
+    resolve.add_argument("ref", nargs="?", help="Order reference; omit to list unresolved orders")
+    resolve.set_defaults(func=command_resolve_order)
+
     run = commands.add_parser("run", help="Interactively review, authorize, and start the shared worker")
     run.add_argument("--candidate", required=True, help="Mixed stock/ETF candidate JSON")
     run.add_argument("--authorization", required=True, help="Exact-scope authorization path")
     run.add_argument("--earnings-database", required=True, help="Earnings observation database")
-    run.add_argument("--poll-seconds", type=float, default=5.0)
+    run.add_argument("--poll-seconds", type=float, default=5.0,
+                     help="Seconds between strategy checks, at most 360 (default 5)")
     run.set_defaults(func=command_worker_run)
 
 
@@ -69,8 +86,9 @@ def add_research_mcp_command(research_commands) -> None:
 
 
 def _client(*, launch: bool) -> LocalControlClient:
+    """Launching never recovers a saved live session; only `session resume` may."""
     target = data_dir()
-    return launch_worker(target) if launch else LocalControlClient(target)
+    return launch_worker(target, recover_existing=False) if launch else LocalControlClient(target)
 
 
 def _show(value: dict) -> None:
@@ -116,6 +134,28 @@ def command_worker_run(args) -> int:
     _show(client.request("start", {"scope_digest": review["scope_digest"],
                                    "expected_generation": review["generation"]}))
     return 0
+
+
+def command_worker_resume(_args) -> int:
+    """Recover a saved running session after a crash or restart, or report a live worker."""
+    target = data_dir()
+    try:
+        status = LocalControlClient(target).request("status", {}, timeout_seconds=3)
+    except (LocalControlError, OSError, TimeoutError):
+        saved = saved_live_session(target)
+        if not saved["running"]:
+            raise RuntimeError("No saved live session is marked running; use session run") from None
+        phrase = f"RESUME {saved['scope_digest']}"
+        _approval(
+            f"The saved session for account {saved['account']} continues real-money autonomous orders within "
+            "its approved scope, after the permit, account lease and unresolved orders are checked.",
+            phrase,
+        )
+        if saved_live_session(target) != saved:
+            raise RuntimeError("The saved session changed during approval; check session status") from None
+        status = launch_worker(target, recover_existing=True).request("status", {})
+    _show({**status, "worker_reachable": True, "status_source": "worker"})
+    return 0 if status["running"] else 1
 
 
 def command_worker_control(args) -> int:
@@ -170,6 +210,34 @@ def command_worker_control(args) -> int:
     raise ValueError("Unsupported worker command")
 
 
+def command_resolve_order(args) -> int:
+    """Record an uncertain order as absent after fresh broker checks; never cancels anything."""
+    client = _client(launch=False)
+    try:
+        client.request("status", {}, timeout_seconds=3)
+    except (LocalControlError, OSError, TimeoutError):
+        raise RuntimeError("The local worker is not running or did not answer; run session connect first, "
+                           "then session resolve-order") from None
+    listed = client.request("resolve_order", {})
+    if args.ref is None:
+        _show(listed)
+        return 0
+    ticket = next((row for row in listed["unresolved"] if row["ref"] == args.ref), None)
+    if ticket is None:
+        raise ValueError("No unresolved order has that reference")
+    _show(ticket)
+    phrase = f"RESOLVE {args.ref}"
+    _approval(
+        "Check your broker's own order history first. This records that the broker never received the order "
+        "shown, so trading can start again. It is refused if any broker order or holding could be this one, "
+        "and the attempt still counts toward daily limits.",
+        phrase,
+    )
+    result = client.request("resolve_order", {"ref": args.ref, "phrase": phrase}, timeout_seconds=90)
+    _show(result)
+    return 0 if result["resolved"] else 1
+
+
 def command_worker_stop(_args) -> int:
     """Fence submissions even if the broker or worker control channel is unresponsive."""
     target = data_dir()
@@ -177,7 +245,7 @@ def command_worker_stop(_args) -> int:
         result = LocalControlClient(target).request("stop", {}, timeout_seconds=8)
         _show(result)
         return 0
-    except (LocalControlError, OSError, TimeoutError) as error:
+    except Exception as error:  # Windows pipe and credential errors share no common base class.
         _show({**stop_existing_worker(target), "broker_cleanup_verified": False,
                "worker_response": str(error)})
         return 0
