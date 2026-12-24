@@ -26,4 +26,4 @@ class VerifiedBrokerEligibility:
             raise RuntimeError("Broker review returned order warnings; placement is locked")
         # A successful dollar-notional review establishes fractional eligibility for
         # this exact ticket; a quantity ticket does not need fractional eligibility.
-        return True, intent.dollar_amount is None or review is not None
+        return True, True

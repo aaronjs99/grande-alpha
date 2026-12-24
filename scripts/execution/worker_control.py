@@ -23,6 +23,12 @@ class WorkerState:
     earnings_database: str = ""
     poll_seconds: float = 5.0
 
+    def require_supported_interval(self) -> None:
+        """Refuse a review saved before the longest interval was limited."""
+        if not 0 < self.poll_seconds <= MAX_POLL_SECONDS:
+            raise RuntimeError(f"The reviewed decision interval is longer than {MAX_POLL_SECONDS} seconds; "
+                               "review again with a shorter one")
+
 
 class WorkerControlStore:
     """Keep start and stop state visible across processes and crashes.

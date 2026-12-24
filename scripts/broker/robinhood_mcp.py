@@ -6,7 +6,6 @@ import itertools
 from typing import Any
 
 from grande_alpha.broker.base import Broker, BrokerError, LocalBrokerError
-from grande_alpha.broker.crypto import RobinhoodCrypto
 from grande_alpha.broker.discovery import RobinhoodDiscovery
 from grande_alpha.broker.oauth import CredentialTokenStorage
 from grande_alpha.broker.robinhood_contract import (
@@ -24,7 +23,6 @@ from grande_alpha.broker.robinhood_transport import RobinhoodTransport
 from grande_alpha.configuration.config import MCP_URL
 from grande_alpha.domain.account_models import Account, EquityTradability, Portfolio, Position
 from grande_alpha.domain.clock import utc_now
-from grande_alpha.domain.crypto_models import CryptoOrder, CryptoOrderIntent, CryptoPosition, CryptoReview
 from grande_alpha.domain.market_models import Quote
 from grande_alpha.domain.order_models import BrokerExecution, BrokerOrder, OrderIntent, OrderReview
 from grande_alpha.research.agent_models import Instrument
@@ -39,7 +37,6 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         self.storage = CredentialTokenStorage()
         self._tools: dict[str, dict[str, Any]] = {}
         self._tool_contracts: dict[str, dict[str, Any]] = {}
-        self._agent_tool_contracts: dict[str, dict[str, Any]] = {}
         self._requests: asyncio.PriorityQueue[tuple[int, int, object | None]] | None = None
         self._request_sequence = itertools.count()
         self._worker: asyncio.Task[None] | None = None
@@ -47,14 +44,8 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         self._accepting_calls = False
         self._lost = False
         self._reopen_contract: str | None = None
+        self._not_found_since: float | None = None
         self._lifecycle_lock = asyncio.Lock()
-        self._crypto = RobinhoodCrypto(
-            lambda name, args: self._call(name, args), lambda: self._tools, lambda: self.get_accounts(),
-        )
-
-
-
-
 
     async def discover_crypto(self) -> list[Instrument]:
         return await RobinhoodDiscovery(self._call, self._tools).currency_pairs()
@@ -66,33 +57,6 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
 
     async def discover_equities(self, scan_id: str) -> list[Instrument]:
         return await RobinhoodDiscovery(self._call, self._tools).scan(scan_id)
-
-    async def get_scans(self) -> list[tuple[str, str]]:
-        return await RobinhoodDiscovery(self._call, self._tools).scans()
-
-    async def get_crypto_positions(self, account_number: str) -> list[CryptoPosition]:
-        return await self._crypto.positions(account_number)
-
-    async def get_crypto_orders(self, account_number: str, *, order_id: str = "") -> list[CryptoOrder]:
-        return await self._crypto.orders(account_number, order_id=order_id)
-
-    async def review_crypto_order(self, account_number: str, intent: CryptoOrderIntent) -> CryptoReview:
-        return await self._crypto.preview(account_number, intent)
-
-    async def place_crypto_order(self, review: CryptoReview) -> CryptoOrder:
-        return await self._crypto.place(review)
-
-    async def cancel_crypto_order(self, account_number: str, order_id: str) -> bool:
-        return await self._crypto.cancel(account_number, order_id)
-
-
-
-
-
-
-
-
-
 
     async def get_accounts(self) -> list[Account]:
         data = await self._call("get_accounts", {})
@@ -454,7 +418,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         try:
             quote.validate()
         except ValueError as exc:
-            raise BrokerError(f"Robinhood review quote_data is invalid: {exc}") from exc
+            raise LocalBrokerError(f"Robinhood review quote_data is invalid: {exc}") from exc
         return OrderReview(
             intent=intent,
             market_data_disclosure=disclosure,

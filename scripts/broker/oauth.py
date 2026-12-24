@@ -9,6 +9,7 @@ import os
 import secrets
 import threading
 import time
+from collections.abc import AsyncGenerator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -22,6 +23,9 @@ from mcp.shared.auth import (
     ProtectedResourceMetadata,
 )
 
+from grande_alpha.configuration.config import data_dir
+from grande_alpha.execution.process_lock import ProcessLock
+
 KEYRING_SERVICE = "GRANDEAlpha.RobinhoodMCP"
 LEGACY_KEYRING_SERVICE = "MomentumTrader.RobinhoodMCP"
 CHUNKED_CREDENTIAL_PREFIX = "GRANDE_ALPHA_CREDENTIAL_V1:"
@@ -30,6 +34,7 @@ CHUNKED_CREDENTIAL_PREFIX = "GRANDE_ALPHA_CREDENTIAL_V1:"
 CHUNK_CHARACTERS = 900
 # Refresh slightly early, so a token cannot lapse between the local check and the provider's.
 EXPIRY_MARGIN_SECONDS = 60.0
+SIGN_IN_LOCK_SECONDS = 20.0
 
 
 class CredentialTokenStorage(TokenStorage):
@@ -198,29 +203,83 @@ class CredentialTokenStorage(TokenStorage):
 
 
 class StoredOAuthProvider(OAuthClientProvider):
-    """Let the SDK refresh a cached sign-in instead of asking for a new browser login."""
+    """Let the SDK refresh a cached sign-in instead of asking for a new browser login.
+
+    Every process of this user shares one stored sign-in, and each refresh replaces it. The lock
+    covers a refresh from reading the stored token until the new one is saved. The SDK runs these
+    methods inside its own lock, so one provider never holds the file for two requests at once.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._shared = ProcessLock(data_dir() / "sign-in.lock")
+        self._refresh_request: Any = None
+
+    async def _lock_sign_in(self) -> None:
+        deadline = time.monotonic() + SIGN_IN_LOCK_SECONDS
+        while not self._shared.acquire():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Another GRANDE Alpha program is still renewing the Robinhood sign-in")
+            await asyncio.sleep(.05)
+
+    async def async_auth_flow(self, request: Any) -> AsyncGenerator[Any, Any]:
+        """Run the SDK's flow, and free the shared sign-in if a refresh is abandoned."""
+        flow = super().async_auth_flow(request)
+        refreshing = False
+        try:
+            outgoing = await flow.__anext__()
+            while True:
+                refreshing = refreshing or outgoing is self._refresh_request
+                response = yield outgoing
+                outgoing = await flow.asend(response)
+        except StopAsyncIteration:
+            return
+        finally:
+            if refreshing:
+                self._shared.release()
+            await flow.aclose()
 
     async def _initialize(self) -> None:
-        await super()._initialize()
-        await self.context.storage.restore_context(self.context)
+        await self._lock_sign_in()
+        try:
+            await super()._initialize()
+            await self.context.storage.restore_context(self.context)
+        finally:
+            self._shared.release()
+
+    async def _handle_token_response(self, response: Any) -> None:
+        await self._lock_sign_in()
+        try:
+            await super()._handle_token_response(response)
+        finally:
+            self._shared.release()
 
     async def _refresh_token(self) -> Any:
         """Refresh with the stored token when another process has already rotated ours."""
-        stored = await self.context.storage.get_tokens()
-        if (stored is not None and stored.refresh_token and self.context.current_tokens is not None
-                and stored.refresh_token != self.context.current_tokens.refresh_token):
-            self.context.current_tokens = stored
-        return await super()._refresh_token()
+        await self._lock_sign_in()
+        try:
+            stored = await self.context.storage.get_tokens()
+            if (stored is not None and stored.refresh_token and self.context.current_tokens is not None
+                    and stored.refresh_token != self.context.current_tokens.refresh_token):
+                self.context.current_tokens = stored
+            self._refresh_request = await super()._refresh_token()
+        except BaseException:
+            self._shared.release()
+            raise
+        return self._refresh_request
 
     async def _handle_refresh_response(self, response: Any) -> bool:
-        previous = self.context.current_tokens
-        refreshed = await super()._handle_refresh_response(response)
-        tokens = self.context.current_tokens
-        if refreshed and tokens is not None and not tokens.refresh_token and previous is not None:
-            # An omitted refresh token means the current one stays valid (RFC 6749 section 6).
-            tokens.refresh_token = previous.refresh_token
-            await self.context.storage.set_tokens(tokens)
-        return refreshed
+        try:
+            previous = self.context.current_tokens
+            refreshed = await super()._handle_refresh_response(response)
+            tokens = self.context.current_tokens
+            if refreshed and tokens is not None and not tokens.refresh_token and previous is not None:
+                # An omitted refresh token means the current one stays valid (RFC 6749 section 6).
+                tokens.refresh_token = previous.refresh_token
+                await self.context.storage.set_tokens(tokens)
+            return refreshed
+        finally:
+            self._shared.release()
 
 
 class OAuthCallbackServer:

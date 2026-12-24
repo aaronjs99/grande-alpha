@@ -178,10 +178,6 @@ class BrokerOrder:
             ):
                 raise ValueError("Broker last-transaction timestamp is implausibly in the future")
 
-    @property
-    def first_execution_at(self) -> datetime | None:
-        return min((item.timestamp for item in self.executions), default=None)
-
 
 @dataclass(frozen=True)
 class OrderIntent:
@@ -196,14 +192,6 @@ class OrderIntent:
     market_hours: str = "regular_hours"
     time_in_force: str = "gfd"
     created_at: datetime = field(default_factory=utc_now)
-
-    @property
-    def estimated_notional(self) -> float:
-        if self.dollar_amount is not None:
-            return float(self.dollar_amount)
-        if self.quantity is not None and self.limit_price is not None:
-            return float(self.quantity * self.limit_price)
-        return 0.0
 
     def _validate_symbol(self) -> None:
         if self.symbol not in {"TQQQ", "SQQQ"}:
@@ -283,15 +271,3 @@ class OrderReview:
     checks: dict[str, Any]
     quote: Quote
     raw: dict[str, Any]
-
-    @property
-    def estimated_execution_price(self) -> float:
-        """Conservative preview price for the reviewed side; never a fill guarantee."""
-
-        return self.quote.ask if self.intent.side == "buy" else self.quote.bid
-
-    @property
-    def estimated_notional(self) -> float:
-        if self.intent.quantity is not None:
-            return float(self.intent.quantity) * self.estimated_execution_price
-        return float(self.intent.dollar_amount or 0.0)

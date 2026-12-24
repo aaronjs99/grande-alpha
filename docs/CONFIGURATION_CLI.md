@@ -150,7 +150,7 @@ own account, symbols, limits, and earnings database, then review and approve the
 
 The runner requires `--candidate`, `--authorization`, and `--earnings-database`. It uses internal broker-quote and stored-earnings inputs;
 there is no manually refreshed research-file argument. `--poll-seconds` sets the time between
-strategy checks: 5 by default and at most 360, because price history needs six samples in 30 minutes. First authorization displays the exact
+strategy checks: 5 by default and at most 360, because price history needs six samples in 30 minutes. Start and resume refuse a longer interval that an earlier version saved, and ask for a new review. First authorization displays the exact
 account, universe and limits and requires a typed phrase in an interactive terminal. It may be
 approved before the market opens. The command starts a user-owned hidden worker. Closing the
 starting terminal does not prove that worker stopped. Source implementation does not establish

@@ -3,23 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
 
-from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable
+from grande_alpha.broker.base import BrokerReadUnavailable
 
 T = TypeVar("T")
 
 
 def is_transient_read_error(exc: BaseException) -> bool:
-    """Whether a failed read may succeed later. It says nothing about a submission."""
-    if isinstance(exc, (ConnectionError, TimeoutError, OSError, BrokerReadUnavailable)):
-        return True
-    if isinstance(exc, BrokerError):
-        message = str(exc).casefold()
-        return "timed out" in message or bool(re.search(r"\b(?:429|502|503|504)\b", message))
-    return False
+    """Whether a failed read may succeed later. The type decides, never text that an order could share."""
+    return isinstance(exc, (OSError, BrokerReadUnavailable))  # Includes connection errors and timeouts.
 
 
 async def read_with_backoff(operation: Callable[[], Awaitable[T]], *, attempts: int = 3) -> T:

@@ -10,12 +10,13 @@ import asyncio
 import contextlib
 import copy
 import hashlib
+import itertools
 import json
 import math
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
 from grande_alpha.broker.base import order_is_terminal
@@ -157,7 +158,8 @@ class MixedExecutionEngine:
         self._digest = self.digest()
         self._data_checked_at: dict[str, datetime] = {}
         self._reported_open: set[str] = set()
-        self._exit_sent_at: dict[str, datetime] = {}
+        self._exit_turns: dict[str, int] = {}  # The turn each exit last used; the lowest goes first.
+        self._next_turn = itertools.count(1)
 
     def digest(self):
         return mixed_candidate_digest(self.scope, self.policy, self.thresholds)
@@ -543,9 +545,7 @@ class MixedExecutionEngine:
                     reviews = [r for r in allocation["rebalance_reviews"] if r["review_rebalance"] and abs(r["delta_usd"]) > RESIDUE_USD]
                     reviews.sort(key=lambda r: r["symbol"])
                     sells = [r for r in reviews if r["delta_usd"] < 0]
-                    # The latest sent goes last, so an exit the broker keeps refusing cannot use every turn.
-                    never = datetime.min.replace(tzinfo=UTC)
-                    sells.sort(key=lambda r: self._exit_sent_at.get(r["symbol"], never))
+                    sells.sort(key=lambda r: self._exit_turns.get(r["symbol"], 0))
                     blocked = [f"{symbol}: no usable quote" for symbol in _without_quote(positions, quotes)]
                     if blocked and not sells:
                         return {"status": "WAITING_ON_DATA", "submitted": False, "reasons": blocked}
@@ -556,6 +556,13 @@ class MixedExecutionEngine:
                     if not reviews:
                         return {"status": "NO_TICKET", "submitted": False}
                     for selected in sells or reviews:
+                        symbol = selected["symbol"]
+                        first = bool(sells) and selected is sells[0]
+                        turn = self._exit_turns.get(symbol, 0)
+                        if first:
+                            # Only the first exit is sure of fresh quotes when reads are slow, so being first uses
+                            # up its turn, sent or not. Every due exit is therefore first within a few cycles.
+                            self._exit_turns[symbol] = next(self._next_turn)
                         try:
                             intent, now, notional = await self._approved_ticket(selected, snapshot, research_request, theses)
                             break
@@ -564,7 +571,12 @@ class MixedExecutionEngine:
                             # A blocked exit gives way only to another exit, and a buy only when it is capped.
                             if not sells and reasons != ["ALLOCATION_ENVELOPE"]:
                                 raise
-                            blocked += [f"{selected['symbol']}: {reason}" for reason in reasons]
+                            blocked += [f"{symbol}: {reason}" for reason in reasons]
+                            if sells and "ORDER_RATE_LIMIT" in reasons:
+                                # The limit holds every exit back, so this one keeps its turn until it lifts.
+                                if first:
+                                    self._exit_turns[symbol] = turn
+                                return {"status": "RISK_BLOCKED", "submitted": False, "reasons": blocked}
                     else:
                         return {"status": "RISK_BLOCKED", "submitted": False, "reasons": blocked}
                     ref = intent.ref_id
@@ -575,7 +587,7 @@ class MixedExecutionEngine:
                     self.ledger.mark_submitting(ref, submitted_at=now, notional=notional)
                     attempted = True
                     if intent.side == "sell":
-                        self._exit_sent_at[intent.symbol] = now
+                        self._exit_turns[intent.symbol] = next(self._next_turn)
                     self._check()
                     order = await self.broker.place_order(account.account_number, intent)
                     self._observe(ref, order)
