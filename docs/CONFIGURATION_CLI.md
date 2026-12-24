@@ -14,11 +14,10 @@ complete option list. The six top-level groups are `broker`, `data`, `research`,
 
 Reading a configuration path does not create or upgrade it, and a `--path` that does not exist is
 an error. `config show` lists saved preferences. Only `data.remote_market_data_enabled` currently
-changes behavior; `broker.broker_connection_enabled` and `broker.live_trading_enabled` are legacy
-and unused. Use `session status` for live connection and trading state.
+changes behavior. Use `session status` for live connection and trading state.
 
-Settings are saved in named `broker`, `data`, `strategy`, `execution`, `risk`, `storage`, and
-`desktop` sections. An existing flat file
+Settings are saved in named `data`, `strategy`, `execution`, `risk`, `storage`, and `desktop`
+sections. A `broker` section saved by an older version is accepted and ignored. An existing flat file
 requires the explicit `config upgrade` command, which validates it and retains a timestamped
 backup before replacing it. Unknown sections and settings are rejected. Mixed execution
 limits live in a separately approved candidate file and require an explicit account, universe,
@@ -27,7 +26,7 @@ dollar defaults. Saved `risk.default_max_*` preferences are unfilled in a new in
 never grant live limits; existing saved values remain readable but are not execution authority.
 The desktop edits a chosen candidate copy and requires review before Start.
 Never store an API key, OAuth token, or account password in configuration or the repository.
-Settings reads, saves and explicit upgrades reject duplicate JSON fields and nonfinite values;
+Settings reads and explicit upgrades reject duplicate JSON fields and nonfinite values;
 UTF-8 files with or without a byte-order mark, and UTF-16 files with one (as written by Windows
 PowerShell's `>`), are accepted. Candidate, research-input and manifest files follow the same rules.
 Ambiguous existing files remain untouched.

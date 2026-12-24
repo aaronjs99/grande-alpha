@@ -5,10 +5,8 @@ from __future__ import annotations
 import argparse
 import sys
 
-from platformdirs import user_data_path
-
 from grande_alpha import __version__
-from grande_alpha.configuration.config import APP_NAME
+from grande_alpha.configuration.config import data_dir
 from grande_alpha.interfaces.cli.broker_cli import add_broker_commands
 from grande_alpha.interfaces.cli.config_cli import add_config_commands
 from grande_alpha.interfaces.cli.data_commands import add_data_commands
@@ -49,10 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        print(
-            f"Local data directory: {user_data_path(APP_NAME, appauthor=False)}",
-            file=sys.stderr,
-        )
+        print(f"Local data directory: {data_dir()}", file=sys.stderr)
         return 2
 
 

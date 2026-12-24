@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 
 from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.evidence_contract import (
@@ -8,16 +8,12 @@ from grande_alpha.research.evidence_contract import (
     FINAL_HOLDOUT_PURGE_SESSIONS,
     FINAL_HOLDOUT_SESSIONS,
     MIN_TOTAL_EVIDENCE_SESSIONS,
-    PromotionReport,
-    SensitivityPoint,
-    WalkForwardResult,
     strategy_fingerprint,
     tested_risk_envelope,
 )
 from grande_alpha.research.evidence_promotion import promotion_report
 from grande_alpha.research.evidence_search import candidate_grid, parameter_sweep, walk_forward
 from grande_alpha.research.evidence_statistics import (
-    RandomControl,
     cost_stress,
     cost_stressed_config,
     forced_flatten_count,
@@ -26,20 +22,7 @@ from grande_alpha.research.evidence_statistics import (
 from grande_alpha.research.historical import split_final_holdout
 from grande_alpha.research.historical_models import HistoricalBundle
 from grande_alpha.research.sandbox import SandboxReplayRunner
-from grande_alpha.research.sandbox_models import SandboxConfig, SandboxResult
-
-
-@dataclass(frozen=True)
-class EvidenceLabResult:
-    base: SandboxResult
-    sensitivity: list[SensitivityPoint]
-    walk_forward: WalkForwardResult | None
-    random_control: RandomControl
-    report: PromotionReport
-    registered_trial_count: int
-    promotion_id: int
-    holdout: SandboxResult | None = None
-    holdout_id: int | None = None
+from grande_alpha.research.sandbox_models import SandboxConfig
 
 
 def _quality_allows_holdout_reservation(bundle: HistoricalBundle) -> bool:
@@ -62,8 +45,8 @@ def run_evidence_lab(
     store: AuditStore,
     *,
     note: str = "",
-) -> EvidenceLabResult:
-    """Run and record the shared GUI/CLI evidence pipeline without any broker access."""
+) -> int:
+    """Run and record the evidence pipeline without any broker access; return its receipt ID."""
 
     config.validate()
     replay_runner = SandboxReplayRunner.for_evidence_bundle(bundle)
@@ -131,7 +114,7 @@ def run_evidence_lab(
         )
         total_trial_count = store.research_trial_count(development.dataset_hash)
         stressed = cost_stress(development, config, replay_runner)
-        random_control = random_entry_control(
+        random_percentile = random_entry_control(
             development,
             config,
             base.return_pct,
@@ -161,7 +144,7 @@ def run_evidence_lab(
             points,
             stressed,
             walk,
-            random_control,
+            random_percentile,
             total_trial_count=total_trial_count,
             evidence_sessions=evidence_development_sessions,
             evidence_quality=development.quality,
@@ -200,7 +183,7 @@ def run_evidence_lab(
             points,
             stressed,
             walk,
-            random_control,
+            random_percentile,
             total_trial_count=total_trial_count,
             holdout_result=holdout_result,
             holdout_id=holdout_id if holdout_result is not None else None,
@@ -242,14 +225,4 @@ def run_evidence_lab(
         },
         "warning" if not report.passed else "info",
     )
-    return EvidenceLabResult(
-        base,
-        points,
-        walk,
-        random_control,
-        report,
-        total_trial_count,
-        promotion_id,
-        holdout_result,
-        holdout_id,
-    )
+    return promotion_id

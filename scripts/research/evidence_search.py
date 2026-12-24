@@ -5,40 +5,18 @@ from collections.abc import Iterable
 from dataclasses import replace
 
 from grande_alpha.research.evidence_contract import (
-    ComparisonRow,
     SensitivityPoint,
     WalkForwardFold,
     WalkForwardResult,
 )
-from grande_alpha.research.evidence_replay import _run_replay, _sessions, _subset
+from grande_alpha.research.evidence_replay import _run_replay, _sessions
+from grande_alpha.research.historical import subset_sessions
 from grande_alpha.research.historical_models import HistoricalBundle
 from grande_alpha.research.sandbox import SandboxReplayRunner
 from grande_alpha.research.sandbox_models import SandboxConfig
 
 
-def compare_configs(
-    bundle: HistoricalBundle,
-    configs: dict[str, SandboxConfig],
-    replay_runner: SandboxReplayRunner | None = None,
-) -> list[ComparisonRow]:
-    rows = []
-    for name, config in configs.items():
-        result = _run_replay(bundle, config, replay_runner)
-        rows.append(
-            ComparisonRow(
-                name,
-                result.return_pct,
-                result.max_drawdown_pct,
-                result.profit_factor,
-                result.round_trips,
-                result.exposure_pct,
-                result.total_execution_cost,
-            )
-        )
-    return rows
-
-
-def candidate_grid(base: SandboxConfig, compact: bool = True) -> list[SandboxConfig]:
+def candidate_grid(base: SandboxConfig) -> list[SandboxConfig]:
     if base.strategy_name in {"close_momentum", "first_half_hour_momentum"}:
         return [
             replace(base, close_momentum_bps=value)
@@ -90,28 +68,21 @@ def candidate_grid(base: SandboxConfig, compact: bool = True) -> list[SandboxCon
     thresholds = sorted(
         {max(0.5, base.trend_threshold_bps / 2), base.trend_threshold_bps, base.trend_threshold_bps * 2}
     )
-    stops = (
-        [base.hard_stop_pct]
-        if compact
-        else [base.hard_stop_pct * 0.75, base.hard_stop_pct, base.hard_stop_pct * 1.25]
-    )
     configs = []
     for fast in fast_values:
         for slow in slow_values:
             if fast >= slow:
                 continue
             for threshold in thresholds:
-                for stop in stops:
-                    configs.append(
-                        replace(
-                            base,
-                            fast_ema=fast,
-                            slow_ema=slow,
-                            warmup_bars=max(base.warmup_bars, slow + 2),
-                            trend_threshold_bps=threshold,
-                            hard_stop_pct=stop,
-                        )
+                configs.append(
+                    replace(
+                        base,
+                        fast_ema=fast,
+                        slow_ema=slow,
+                        warmup_bars=max(base.warmup_bars, slow + 2),
+                        trend_threshold_bps=threshold,
                     )
+                )
     return configs
 
 
@@ -153,8 +124,6 @@ def _candidate_label(config: SandboxConfig) -> str:
     return f"EMA {config.fast_ema}/{config.slow_ema}; threshold {config.trend_threshold_bps:.1f} bps"
 
 
-
-
 def walk_forward(
     bundle: HistoricalBundle,
     candidates: list[SandboxConfig],
@@ -177,25 +146,19 @@ def walk_forward(
         train_names = names[cursor : cursor + train_sessions]
         test_start = cursor + train_sessions + purge_sessions
         test_names = names[test_start : test_start + test_sessions]
-        train_bundle = _subset(bundle, train_names)
-        test_bundle = _subset(bundle, test_names)
+        train_bundle = subset_sessions(bundle, train_names)
+        test_bundle = subset_sessions(bundle, test_names)
         scored = []
         for config in candidates:
             result = _run_replay(train_bundle, config, replay_runner)
             score = result.return_pct - 0.5 * result.max_drawdown_pct
-            scored.append((score, config, result))
-        _, selected, train_result = max(scored, key=lambda item: item[0])
+            scored.append((score, config))
+        _, selected = max(scored, key=lambda item: item[0])
         test_result = _run_replay(test_bundle, selected, replay_runner)
         folds.append(
             WalkForwardFold(
-                train_names[0],
-                train_names[-1],
-                test_names[0],
-                test_names[-1],
                 selected,
-                train_result.return_pct,
                 test_result.return_pct,
-                test_result.max_drawdown_pct,
                 test_result.profit_factor,
                 test_result.round_trips,
                 test_result.expectancy,
@@ -206,9 +169,6 @@ def walk_forward(
     return WalkForwardResult(
         folds,
         sum(value > 0 for value in test_returns) / len(test_returns) * 100.0,
-        statistics.fmean(test_returns),
-        statistics.median(test_returns),
-        max(fold.test_drawdown_pct for fold in folds),
         sum(fold.test_round_trips for fold in folds),
         statistics.median(fold.test_profit_factor for fold in folds),
         statistics.median(fold.test_expectancy for fold in folds),

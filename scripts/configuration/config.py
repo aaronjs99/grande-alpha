@@ -2,55 +2,28 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import shutil
-import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
 
 from platformdirs import user_data_path
 
+from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.domain.execution_profile import execution_profile
 from grande_alpha.strategy.core import STRATEGY_NAMES
 
 APP_NAME = "GRANDEAlpha"
-DISPLAY_NAME = "GRANDE Alpha"
-LEGACY_APP_NAME = "MomentumTrader"
 MCP_URL = "https://agent.robinhood.com/mcp/trading"
-ONBOARDING_VERSION = 1
-DISCLOSURE_VERSION = "2026-08"
-CADENCE_VERSION = 6
 CONFIG_SCHEMA_VERSION = 1
 
-CONFIG_SECTIONS = {
-    "broker": ("broker_connection_enabled", "live_trading_enabled"),
-    "data": ("remote_market_data_enabled", "market_history_retention_days",
-             "poll_seconds", "reconcile_seconds", "bar_seconds"),
-    "strategy": ("strategy_name", "trade_every_bars", "warmup_bars", "fast_ema",
-                 "slow_ema", "trend_threshold_bps", "momentum_bars", "hard_stop_pct",
-                 "take_profit_pct", "max_hold_minutes", "no_trade_open_minutes",
-                 "no_trade_close_minutes"),
-    "execution": ("market_hours", "order_type", "time_in_force", "limit_offset_bps",
-                  "settlement_model", "default_session_minutes"),
-    "risk": ("default_max_order_notional", "default_max_daily_notional",
-             "default_max_total_exposure", "default_max_daily_loss", "default_max_trades",
-             "default_max_orders_per_minute", "default_max_spread_bps",
-             "default_max_quote_age_seconds"),
-    "storage": ("personal_ledger_enabled",),
-    "desktop": ("onboarding_version", "disclosure_version"),
-}
+# Older versions saved these but nothing read them. Existing files still load; the values are dropped.
+RETIRED_SETTINGS = {"broker": ("broker_connection_enabled", "live_trading_enabled")}
 
 
 class ConfigUpgradeRequired(RuntimeError):
     """Raised when a saved configuration needs the explicit upgrade operation."""
-
-
-@dataclass
-class BrokerConfig:
-    broker_connection_enabled: bool = False
-    live_trading_enabled: bool = False
 
 
 @dataclass
@@ -114,7 +87,6 @@ class DesktopConfig:
 
 
 SECTION_TYPES = {
-    "broker": BrokerConfig,
     "data": DataConfig,
     "strategy": StrategyConfig,
     "execution": ExecutionConfig,
@@ -122,6 +94,7 @@ SECTION_TYPES = {
     "storage": StorageConfig,
     "desktop": DesktopConfig,
 }
+CONFIG_SECTIONS = {section: tuple(item.name for item in fields(kind)) for section, kind in SECTION_TYPES.items()}
 SETTING_SECTION = {name: section for section, names in CONFIG_SECTIONS.items() for name in names}
 
 
@@ -129,8 +102,6 @@ SETTING_SECTION = {name: section for section, names in CONFIG_SECTIONS.items() f
 class AppConfig:
     """Saved preferences for research and desktop use, not a live trading permit."""
 
-    cadence_version: int = CADENCE_VERSION
-    broker: BrokerConfig = field(default_factory=BrokerConfig)
     data: DataConfig = field(default_factory=DataConfig)
     strategy: StrategyConfig = field(default_factory=StrategyConfig)
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
@@ -141,16 +112,11 @@ class AppConfig:
     def _setting(self, name: str) -> object:
         return getattr(getattr(self, SETTING_SECTION[name]), name)
 
-    @property
-    def trade_seconds(self) -> int:
-        return self.data.bar_seconds * self.strategy.trade_every_bars
-
     def validate_cadence(self) -> None:
         for section, section_type in SECTION_TYPES.items():
             if not isinstance(getattr(self, section), section_type):
                 raise ValueError(f"{section} must be a {section_type.__name__}")
-        for name in ("broker_connection_enabled", "live_trading_enabled",
-                     "remote_market_data_enabled", "personal_ledger_enabled"):
+        for name in ("remote_market_data_enabled", "personal_ledger_enabled"):
             if type(self._setting(name)) is not bool:
                 raise ValueError(f"{name} must be true or false")
         if not isinstance(self.desktop.disclosure_version, str):
@@ -243,6 +209,13 @@ def config_path() -> Path:
     return data_dir() / "config.json"
 
 
+def _drop_retired(saved: dict, names: tuple[str, ...]) -> None:
+    """Remove settings no longer used, still refusing a damaged value."""
+    for name in names:
+        if type(saved.pop(name, False)) is not bool:
+            raise ValueError(f"{name} must be true or false")
+
+
 def load_config(path: Path | None = None) -> AppConfig:
     """Read the saved configuration without writing defaults or silently upgrading it."""
     path = path or config_path()
@@ -257,6 +230,13 @@ def load_config(path: Path | None = None) -> AppConfig:
         )
     if type(raw["schema_version"]) is not int or raw["schema_version"] != CONFIG_SCHEMA_VERSION:
         raise ValueError(f"Unsupported configuration schema version (expected {CONFIG_SCHEMA_VERSION})")
+    for section, names in RETIRED_SETTINGS.items():
+        retired = raw.pop(section, {})
+        if not isinstance(retired, dict):
+            raise ValueError(f"Configuration section '{section}' must be an object")
+        _drop_retired(retired, names)
+        if retired:
+            raise ValueError(f"Unknown {section} settings: {', '.join(sorted(retired))}")
     unknown = set(raw) - {"schema_version", *CONFIG_SECTIONS}
     if unknown:
         raise ValueError(f"Unknown configuration sections: {', '.join(sorted(unknown))}")
@@ -282,11 +262,7 @@ def load_config(path: Path | None = None) -> AppConfig:
 def config_document(config: AppConfig) -> dict:
     """Serialize one validated settings object without duplicating its defaults."""
     config.validate_cadence()
-    values = asdict(config)
-    grouped = {section: {name: values[section][name] for name in names}
-               for section, names in CONFIG_SECTIONS.items()}
-    grouped["schema_version"] = CONFIG_SCHEMA_VERSION
-    return grouped
+    return {**asdict(config), "schema_version": CONFIG_SCHEMA_VERSION}
 
 
 def migrate_config_payload(raw: dict) -> dict:
@@ -316,28 +292,8 @@ def migrate_config_payload(raw: dict) -> dict:
         upgraded.setdefault("strategy_name", "cash")
     if version < 6 and upgraded.get("market_history_retention_days", 90) == 90:
         upgraded["market_history_retention_days"] = 240
-    upgraded["cadence_version"] = CADENCE_VERSION
+    upgraded.pop("cadence_version", None)
     return upgraded
-
-
-def save_config(config: AppConfig, path: Path | None = None, *, _upgrading: bool = False) -> None:
-    """Atomically persist a validated configuration to an explicitly writable location."""
-    document = config_document(config)
-    path = path or (ensure_data_dir() / "config.json")
-    if path.exists() and not _upgrading:
-        # A normal settings save must never replace an old or malformed file
-        # before the operator has a validated, backed-up upgrade.
-        load_config(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pending = path.with_name(f"{path.name}.{uuid.uuid4().hex}.pending")
-    try:
-        with pending.open("x", encoding="utf-8") as stream:
-            json.dump(document, stream, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-        pending.replace(path)
-    finally:
-        pending.unlink(missing_ok=True)
 
 
 def upgrade_config(path: Path | None = None) -> Path | None:
@@ -359,18 +315,19 @@ def upgrade_config(path: Path | None = None) -> Path | None:
     if "schema_version" in raw:
         raise ValueError(f"Unsupported configuration schema version (expected {CONFIG_SCHEMA_VERSION})")
     migrated = migrate_config_payload(raw)
-    allowed = {"cadence_version", *SETTING_SECTION}
-    unknown = set(migrated) - allowed
+    for names in RETIRED_SETTINGS.values():
+        _drop_retired(migrated, names)
+    unknown = set(migrated) - set(SETTING_SECTION)
     if unknown:
         raise ValueError(f"Unknown configuration settings: {', '.join(sorted(unknown))}")
     sections = {
         section: SECTION_TYPES[section](**{name: migrated[name] for name in names if name in migrated})
         for section, names in CONFIG_SECTIONS.items()
     }
-    config = AppConfig(cadence_version=migrated["cadence_version"], **sections)
-    config.validate_cadence()
+    config = AppConfig(**sections)
+    document = config_document(config)
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     backup = path.with_name(f"{path.stem}.{timestamp}.backup{path.suffix}")
     shutil.copy2(path, backup)
-    save_config(config, path, _upgrading=True)
+    write_text_atomic(path, json.dumps(document, indent=2), overwrite=True)
     return backup

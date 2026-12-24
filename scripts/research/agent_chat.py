@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+from grande_alpha.configuration.json_inputs import unique_object
 from grande_alpha.research.agent_models import AgentSettings
 from grande_alpha.research.desk_snapshot import PAPER_AMOUNTS, PAPER_COUNTS, TEAM
 from grande_alpha.research.local_ollama import LocalOllamaClient
@@ -13,19 +14,10 @@ CHAT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["re
                "properties": {"reply": {"type": "string", "minLength": 1, "maxLength": 4000}}}
 
 
-def _unique_fields(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate response fields")
-        result[key] = value
-    return result
-
-
 def parse_chat_reply(raw: str) -> str:
     if not isinstance(raw, str) or len(raw) > 16000:
         raise ValueError("The local AI reply was too large or incomplete")
-    data = json.loads(raw, object_pairs_hook=_unique_fields)
+    data = json.loads(raw, object_pairs_hook=unique_object)
     if not isinstance(data, dict) or set(data) != {"reply"}:
         raise ValueError("The local AI reply did not match the read-only chat format")
     reply = data["reply"]

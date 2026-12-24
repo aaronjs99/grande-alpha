@@ -17,7 +17,7 @@ def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _invalid_constant(value: str) -> None:
+def reject_constant(value: str) -> None:
     raise ValueError(f"Nonfinite JSON constant: {value}")
 
 
@@ -29,5 +29,5 @@ def load_json(path: Path, *, max_bytes: int) -> Any:
     # Windows PowerShell 5.1 redirection writes UTF-16 with a byte-order mark.
     encoding = "utf-16" if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
     return json.loads(
-        raw.decode(encoding), object_pairs_hook=unique_object, parse_constant=_invalid_constant
+        raw.decode(encoding), object_pairs_hook=unique_object, parse_constant=reject_constant
     )
