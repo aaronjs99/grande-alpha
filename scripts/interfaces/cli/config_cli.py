@@ -96,6 +96,8 @@ def command_config_upgrade(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2, sort_keys=True))
     elif backup:
         print(f"Upgraded {target}; backup retained at {backup}")
+    elif target.exists():
+        print(f"{target} is already current; it was not changed.")
     else:
         print(f"No saved configuration exists at {target}; defaults were not written.")
     return 0

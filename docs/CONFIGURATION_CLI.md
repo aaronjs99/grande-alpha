@@ -124,8 +124,6 @@ use defaults; an existing invalid `sandbox_config.json` reports an error and kee
 intact. Correct or explicitly replace that file before retrying; invalid input never silently
 selects a different strategy. Counts require integers, switches require booleans, and numeric
 settings must be finite.
-Sandbox settings saves validate first and replace the file atomically; an interrupted write leaves
-the previous settings intact.
 The separate `grande-alpha-mcp` entry point is a local stdio research interface, not a broker
 session runner. It cannot place orders or grant authority and needs explicit per-worker-session
 enablement in the desktop or `research mcp enable` CLI command. Configure the compatible client

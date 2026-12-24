@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import shutil
 import subprocess
@@ -108,7 +110,7 @@ def check_records(directory: Path) -> None:
     unknown.close()
     rejected(lambda: AuditStore.read_existing(started))
 
-    from grande_alpha.interfaces.cli.config_cli import command_config_show
+    from grande_alpha.interfaces.cli.config_cli import command_config_show, command_config_upgrade
 
     absent = directory / "absent.json"
     rejected(lambda: command_config_show(SimpleNamespace(path=absent, json=True, width=None)))
@@ -123,6 +125,9 @@ def check_records(directory: Path) -> None:
     original = saved.read_bytes()
     require("broker" not in current and config_document(load_config(saved)) == current, "A retired setting is still in use")
     require(upgrade_config(saved) is None and saved.read_bytes() == original, "Reading older settings rewrote them")
+    with contextlib.redirect_stdout(io.StringIO()) as shown:
+        command_config_upgrade(SimpleNamespace(path=saved, json=False))
+    require("already current" in shown.getvalue(), "Upgrading a current configuration said that none exists")
     for damaged in ({"live_trading_enabled": "yes"}, {"other": True}, []):
         saved.write_text(json.dumps({**current, "broker": damaged}), encoding="utf-8")
         rejected(lambda: load_config(saved))

@@ -11,7 +11,7 @@ def write_text_atomic(path: Path, text: str, *, overwrite: bool = False) -> None
     """Write ``text`` in one step; without ``overwrite`` an existing file is never replaced."""
     if not path.parent.is_dir():
         raise FileNotFoundError(f"Folder does not exist: {path.parent}")
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".pending", dir=path.parent)
+    descriptor, temporary = tempfile.mkstemp(prefix=".saving-", suffix=".pending", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as output:
             output.write(text)
