@@ -51,8 +51,8 @@ The checklist covers:
   kept out of totals, unchanged source files, no overwritten export and malformed files.
 - A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
   complete journal pagination, exact CSV export, interrupted-save protection, failure status,
-  cleared error banners, readable warnings and activity in both themes, cancelled comparisons, unavailable-cache recovery, local
-  history-download controls and Stop.
+  cleared error banners, readable warnings and activity in both themes, cancelled comparisons,
+  unavailable-cache recovery, local history-download controls and Stop.
 
 All data is disposable. These checks never read the operator's profile, connect a broker,
 submit an order or load an AI model. Add a regression only when it protects an important

@@ -31,7 +31,8 @@ Keep credentials in Windows Credential Manager, not a JSON file or a Git commit.
 
 The Agent desk shows **virtual** equity, paper P&L, simulated fills, closed-trade win rate, a chart
 of recent marks, recent activity and six research modules: NOVA (stocks), ORIN (crypto), VELA
-(analysis), KADE (data checks), RUNE (paper fills) and ZARA (portfolio).
+(analysis), KADE (data checks), RUNE (paper fills) and ZARA (portfolio). **STOP** stays visible while
+the desk scrolls.
 
 **Start paper** opens the Paper setup tab with editable $1,000 starting cash and $100 per entry.
 These defaults apply only to virtual money. Press **Start virtual paper** to run the synthetic demo,

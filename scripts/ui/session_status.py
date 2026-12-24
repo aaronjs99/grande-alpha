@@ -368,7 +368,7 @@ class SessionStatus:
         """Draw the newest-first log in the current theme's colours."""
         position = self.activity.verticalScrollBar().value()
         self.activity.setHtml("".join(
-            f'<p style="margin: 0 0 7px 0; color: {color(shade)}">{escape(line)}</p>'
+            f'<p style="margin: 0 0 7px 0; white-space: pre-wrap; color: {color(shade)}">{escape(line)}</p>'
             for shade, line in self._activity_log
         ))
         self.activity.verticalScrollBar().setValue(position)

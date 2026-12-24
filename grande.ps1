@@ -52,7 +52,7 @@ function Get-TaskOptions([string[]]$Switches = @(), [string[]]$Values = @()) {
             $Options[$Name] = $true
         } elseif ($Argument.StartsWith('-') -and $Name -in $Values) {
             $Index++
-            if ($Index -ge $Given.Count) { throw "Option -$Name needs a value." }
+            if ($Index -ge $Given.Count -or $Given[$Index].StartsWith('-')) { throw "Option -$Name needs a value." }
             $Options[$Name] = $Given[$Index]
         } else {
             $Known = @($Switches + $Values | ForEach-Object { "-$_" }) -join ', '

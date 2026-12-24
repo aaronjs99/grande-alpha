@@ -79,8 +79,9 @@ def _check_launcher(directory: Path) -> None:
             "The launcher did not pass its named build options on")
     require(launch("build") == (0, "|False") and launch("install", "-Packaged") == (0, "True"),
             "The launcher changed the default build or install options")
-    require(all(launch("build", *wrong)[0] != 0 for wrong in (("-Unknown",), ("-PythonExecutable",), (python,))),
-            "The launcher accepted a build option it does not know")
+    require(all(launch("build", *wrong)[0] != 0 for wrong in (
+                ("-Unknown",), ("-PythonExecutable",), ("-PythonExecutable", "-PreparedEnvironment"), (python,))),
+            "The launcher accepted an unknown build option or a missing value")
 
 
 def check_inputs(directory: Path) -> None:

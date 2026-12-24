@@ -41,8 +41,9 @@ SIP history, or **Open file** for an existing JSON cache, then **Compare**. Alpa
 native 1m or 5m QQQ/TQQQ/SQQQ bars for up to 60 calendar days of completed regular sessions.
 It requests split-adjusted prices (not dividend-adjusted), follows every pagination token,
 bounds response sizes and retained data, and streams cache writes to an atomic replacement. A
-failed or cancelled write does not publish partial history. Sparse/misaligned symbols are rejected; gaps and zero-volume
-rows remain visible to the existing quality checks rather than being interpolated.
+failed or cancelled write does not publish partial history. Sparse/misaligned symbols are
+rejected; gaps and zero-volume rows remain visible to the existing quality checks rather than
+being interpolated.
 
 The free plan excludes the latest 15 minutes; GRANDE leaves a 16-minute margin and does not
 use delayed history as a live quote feed. No provider response sets research-use, redistribution
@@ -276,7 +277,8 @@ behavior require separate evidence.
 
 ### Local desk chat
 
-**AI chat** is a plain-text conversation beside the shared worker. An explicit Send uses `http://127.0.0.1:11434/api/chat`, with redirects and environment proxies disabled.
+**AI chat** is a plain-text conversation beside the shared worker. An explicit Send
+uses `http://127.0.0.1:11434/api/chat`, with redirects and environment proxies disabled.
 It sends only bounded paper metrics, six module stages, recent research events and up to four
 conversation messages. Broker account identifiers, real balances/positions/orders, credentials,
 source documents, prompts and local paths are excluded. Replies are advisory; the format rejects
