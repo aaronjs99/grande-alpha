@@ -92,6 +92,7 @@ class DeskChatDialog(QDialog):
             self.status.setText(f"Local chat unavailable: {error}")
         finally:
             self._set_busy(False)
+            self.entry.setFocus()  # Disabling the entry moved the focus away.
 
     def _set_busy(self, busy: bool) -> None:
         for widget in (self.entry, self.model, self.send_button, self.clear_button):

@@ -179,6 +179,9 @@ class SessionPanelBuilder:
         support_form.addRow("Earnings data", earnings_row)
         self.poll_seconds = QDoubleSpinBox()
         self.poll_seconds.wheelEvent = lambda event: event.ignore()  # Scrolling the page must not edit it.
+        # Accept either decimal sign; Qt drops the other one, which turned 2.5 into 25 on a German PC.
+        point, validate = self.poll_seconds.locale().decimalPoint(), self.poll_seconds.validate
+        self.poll_seconds.validate = lambda text, at: validate(text.replace(",", point).replace(".", point), at)
         self.poll_seconds.setRange(0.25, MAX_POLL_SECONDS)
         self.poll_seconds.setDecimals(2)
         self.poll_seconds.setValue(5.0)

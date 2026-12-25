@@ -526,7 +526,8 @@ async def check_transport(directory: Path) -> None:
             for each in pair:
                 each.storage.oauth_context.token_expiry_time = 1.0
             prompts, before = len(browser), grants.count("refresh_token")
-            answers = await asyncio.gather(*(each.get_accounts() for each in pair), return_exceptions=True)
+            with patch.dict(robinhood_transport.TOOL_TIMEOUT_SECONDS, {"get_accounts": 5.0}):  # One waits for the other.
+                answers = await asyncio.gather(*(each.get_accounts() for each in pair), return_exceptions=True)
             require(answers == [[], []] and len(browser) == prompts and grants.count("refresh_token") == before + 2,
                     f"Two processes collided while refreshing the sign-in: {answers}")
             # A lock that is never freed is an outage: nothing is refreshed, and the sign-in survives.
@@ -763,6 +764,7 @@ async def check_control(directory: Path) -> None:
                           lambda path, control: BrokerSessionRuntime(path, control=control, broker_factory=lambda _: broker)):
             serving = asyncio.create_task(worker_process.serve(target))
             while not (target / "worker-control.sock").exists():
+                require(not serving.done(), "The worker did not start")
                 await asyncio.sleep(.05)
             _, idle = await asyncio.open_unix_connection(target / "worker-control.sock")
             connecting = asyncio.create_task(asyncio.to_thread(client.request, "connect", {}, 6))

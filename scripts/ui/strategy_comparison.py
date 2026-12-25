@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import tempfile
 from pathlib import Path
 from threading import Event
 
@@ -23,6 +21,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.research.strategy_selection import compare_strategies, load_strategy_dataset
 
 
@@ -218,13 +217,7 @@ class StrategyComparisonDialog(QDialog):
                                               (target.exists() and target.samefile(self.path))):
                     raise ValueError("Choose a separate report file; the source history is preserved")
                 encoded = json.dumps(self.report, indent=2, allow_nan=False) + "\n"
-                descriptor, temporary = tempfile.mkstemp(prefix=".strategy-report-", dir=target.parent)
-                try:
-                    with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-                        output.write(encoded)
-                    os.replace(temporary, target)
-                finally:
-                    Path(temporary).unlink(missing_ok=True)
+                write_text_atomic(target, encoded, overwrite=True)
                 self.status.setText(f"Saved {target.name}. This report does not approve trading.")
             except (OSError, ValueError) as error:
                 self.status.setText(f"Report was not saved: {error}")

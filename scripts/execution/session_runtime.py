@@ -485,7 +485,7 @@ class BrokerSessionRuntime:
             except RuntimeError:
                 earnings_client = None
             else:
-                earnings_client = AlphaVantageEarningsClient(key)
+                earnings_client = AlphaVantageEarningsClient(key, timeout_seconds=10)
             source = LiveDataService(
                 self.data_dir / "market_v1.db", self.broker, earnings, scope, policy,
                 thresholds, earnings_client=earnings_client,

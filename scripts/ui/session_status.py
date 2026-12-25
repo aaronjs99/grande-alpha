@@ -219,8 +219,11 @@ class SessionStatus:
             self.monitor_cycle_time.setText("")
 
         data_time = self._age_text(status.get("last_data_at"))
+        coverage = status.get("data_coverage")
         self.monitor_data.setText(
-            "No market snapshot reported yet"
+            "This computer's clock is slow, so current quotes cannot be used. Synchronize it now."
+            if isinstance(coverage, dict) and coverage.get("clock_slow") is True
+            else "No market snapshot reported yet"
             if data_time is None
             else f"Latest snapshot {data_time}"
         )

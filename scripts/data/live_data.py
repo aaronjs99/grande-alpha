@@ -86,6 +86,7 @@ class LiveDataService:
         # flight is current, and one stamped ahead of this clock is unusable for now.
         now = utc_now()
         fresh = {}
+        clock_slow = any((quote.latest_book_timestamp or now) > now for quote in quotes.values())
         for symbol, quote in quotes.items():
             quote.validate()
             # Quotes too old for the signal rules are missing data, not a failed signal.
@@ -161,4 +162,4 @@ class LiveDataService:
                 "coverage": {"market_history_ready": market_vol is not None,
                              "stock_events": len(events), "stock_risk": len(risk),
                              "earnings_observations": observation_coverage,
-                             "missing": sorted(set(missing))}}
+                             "clock_slow": clock_slow, "missing": sorted(set(missing))}}

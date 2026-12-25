@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import sqlite3
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from grande_alpha.execution.equity_execution import symbol_valid
 KEYRING_SERVICE = "GRANDE Alpha"
 KEYRING_ACCOUNT = "alpha_vantage_api_key"
 FAILED_REQUEST_BACKOFF = timedelta(hours=1)
+# A trading cycle waits for the refresh and has 30 seconds in all to read quotes and consider exits.
+REFRESH_SECONDS = 5
 
 # The provider takes its key in the URL, and httpx logs every URL at INFO.
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -231,14 +234,17 @@ class EarningsObservationStore:
         requested = {(symbol, dataset): self._last_request(symbol, dataset, now=observed)
                      for symbol in results for dataset in ("EARNINGS", "EARNINGS_ESTIMATES")}
         never = datetime.min.replace(tzinfo=UTC)
+        started = time.monotonic()
         for symbol, dataset in sorted(requested, key=lambda pair: (requested[pair] or never, pair)):
             kind = "actual" if dataset == "EARNINGS" else "consensus"
             last = requested[symbol, dataset]
             # A successful request leaves a cached response, so this one failed.
-            if (last is not None and observed - last < backoff
+            failed = last is not None and observed - last < backoff
+            if ((failed or time.monotonic() - started > REFRESH_SECONDS)
                     and self.cached_observation(symbol, dataset, now=observed, max_age=cache_age) is None):
                 results[symbol][dataset] = {"status": "retry_later", "quarterly_facts": 0,
-                                            "reason": "The last earnings request failed; waiting before another"}
+                                            "reason": "The last earnings request failed; waiting before another" if failed
+                                            else "The earnings provider is slow; the next cycle continues"}
                 continue
             try:
                 raw, cached, remaining = await self.fetch_cached(

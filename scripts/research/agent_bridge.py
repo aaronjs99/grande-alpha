@@ -32,7 +32,7 @@ class AgentBridge:
     def _connect(self):
         if not self.path.is_file():
             raise BridgeUnavailable("Open GRANDE and enable the research MCP connection first")
-        db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=rw", uri=True, timeout=0.1)
+        db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=rw", uri=True, timeout=1)
         db.row_factory = sqlite3.Row
         return db
 

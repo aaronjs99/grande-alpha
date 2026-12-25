@@ -101,11 +101,13 @@ class HistoricalDataProvider:
             / f"yahoo_{market_hours}_{interval}_{days}d_{utc_now().date().isoformat()}.json"
         )
         if use_cache and cache_path.exists():
+            from grande_alpha.research.daily_prices import FINAL_BAR_DELAY
             from grande_alpha.research.historical_storage import load_bundle
 
             cached = load_bundle(cache_path)
-            # A file saved during the session ends mid-day; replace it once that session has closed.
-            if not _session_closed_between(cached.downloaded_at, utc_now(), market_hours):
+            # A file saved before a session's bars were final ends too early; replace it once they are.
+            delay = FINAL_BAR_DELAY if interval == "1d" else timedelta()
+            if not _session_closed_between(cached.downloaded_at - delay, utc_now() - delay, market_hours):
                 return cached
         headers = {"User-Agent": f"GRANDE-Alpha/{__version__} research client"}
         async with httpx.AsyncClient(timeout=self.timeout_seconds, headers=headers) as client:

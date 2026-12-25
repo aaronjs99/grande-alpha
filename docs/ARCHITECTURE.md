@@ -135,9 +135,9 @@ regular-session time, after which an exit with reason `DATA_UNAVAILABLE` is due.
 order, it still needs a fresh quote for that symbol. The total is stored per account and symbol
 in `equity_v1_blind_holds`. Each plan adds the session time since that session last checked the
 holding, using the local market calendar, so polling cannot reset it and closed hours do not
-count. It survives a restart, but time with no session running is not added. Only complete data
-clears it. A gap of more than 15 minutes in QQQ or stock price history starts a new 30-minute
-warm-up of at least six samples.
+count. It survives a restart, but time with no session running or the computer asleep is not added.
+Only complete data clears it. A gap of more than 15 minutes in QQQ or stock price history starts a
+new 30-minute warm-up of at least six samples.
 
 While that warm-up is under way, meaning a usable sample arrived within the last 15 minutes, the
 limit is `MAX_WARMING_HOLD_MINUTES`, 90 minutes. The clock keeps running through the warm-up, so

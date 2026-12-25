@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.24.3 - 2026-12-25
+
+**Live sessions**
+
+- A computer clock running up to two seconds slow no longer hides current quotes. Half a second was
+  enough to stop a holding from being sold and to hide its loss from the daily loss stop. The
+  session monitor now says when the clock is too slow to use any quote.
+- Time asleep no longer counts as time without market data, so waking the computer cannot sell a
+  holding for that reason. As after a restart, price history is collected again first.
+- A slow or silent earnings provider no longer delays trading, including a sale that is due, by
+  minutes. Each check spends a few seconds on earnings and continues with the next one.
+- An unusable quote is no longer reported as a daily loss stop.
+
+**Files on Windows**
+
+- Saving into a folder that refuses new files fails at once with a message. It used to hang, and
+  could freeze the session worker when writing a permit.
+- A new trading candidate can be saved on drives formatted as exFAT or FAT32.
+- Ctrl+C stops `session connect`, `review` and `run` at once instead of after up to five minutes.
+
+**Research**
+
+- Evidence Lab checks the warm-up length before it uses up the one-time holdout dates.
+- Daily CSV bars not stamped during the regular session are refused. They replayed wrongly without
+  a warning.
+- Daily replay exposure no longer counts sessions in which a position was only sold at the open, and
+  a file downloaded just after the close is replaced once that session's bar is final.
+- The optional Bluesky search asks for each symbol separately, because Bitcoin posts crowded out
+  the funds.
+
+**Slow computers**
+
+- Opening the paper journal no longer ends a running paper session with a false disk space error,
+  and a slow disk no longer switches off the research MCP connection.
+- The app waits up to 30 seconds for its background worker to start, instead of 10 or 12.
+
+**Desktop and verification**
+
+- The decision cadence accepts both 2.5 and 2,5. Depending on the computer's language, one of them
+  used to become 25 seconds.
+- The chat box keeps the keyboard focus after a reply.
+- `verify` works when the Windows user name contains an accented letter.
+- `verify` no longer fails at random on a slower computer. One sign-in check allowed 0.3 seconds for
+  work that needs almost that long on a fast one.
+
 ## 0.24.2 - 2026-12-25
 
 **Live sessions**

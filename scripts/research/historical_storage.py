@@ -3,12 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 from typing import Any
 
+from grande_alpha.configuration.atomic_files import open_pending
 from grande_alpha.domain.market_models import Bar, Quote
 from grande_alpha.research.historical import assess_quality
 from grande_alpha.research.historical_models import (
@@ -97,7 +97,7 @@ def save_bundle(bundle: HistoricalBundle, path: Path, *, cancelled: Event | None
         "market_hours": bundle.market_hours,
         "provenance": bundle.provenance.as_dict() if bundle.provenance is not None else None,
     }
-    descriptor, temporary = tempfile.mkstemp(prefix=".history-", dir=path.parent)
+    descriptor, temporary = open_pending(path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
             output.write(json.dumps(payload, separators=(",", ":"), allow_nan=False)[:-1] + ',"frames":[')

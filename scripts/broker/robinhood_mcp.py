@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
+from datetime import timedelta
 from typing import Any
 
 from grande_alpha.broker.base import Broker, BrokerError, LocalBrokerError
@@ -145,6 +146,11 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             raise BrokerError(f"Robinhood quote for {symbol} is not actively listed")
         bid_time = _required_datetime(item.get("venue_bid_time"), field=f"{symbol} venue bid timestamp")
         ask_time = _required_datetime(item.get("venue_ask_time"), field=f"{symbol} venue ask timestamp")
+        # Later checks accept no book ahead of this clock, so a clock running one second slow would hide
+        # every quote and block exits. Allow it the two seconds that the connection check allows.
+        now = utc_now()
+        bid_time, ask_time = (now if now < value <= now + timedelta(seconds=2) else value
+                              for value in (bid_time, ask_time))
         regular_time = _datetime(item.get("venue_last_trade_time"))
         extended_time = _datetime(item.get("venue_last_non_reg_trade_time"))
         venue_times = [value for value in (regular_time, extended_time) if value is not None]

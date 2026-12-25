@@ -404,7 +404,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             self._launch_in_progress = True
             try:
                 self._client = await asyncio.to_thread(
-                    self._launcher, self.data_dir, timeout_seconds=12, recover_existing=False
+                    self._launcher, self.data_dir, recover_existing=False
                 )
             finally:
                 self._launch_in_progress = False
@@ -597,8 +597,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             if self._status.get("worker_reachable") is not True:
                 self._launch_in_progress = True
                 try:
-                    self._client = await asyncio.to_thread(self._launcher, self.data_dir,
-                                                          timeout_seconds=12, recover_existing=False)
+                    self._client = await asyncio.to_thread(self._launcher, self.data_dir, recover_existing=False)
                 finally:
                     self._launch_in_progress = False
                 self._worker_seen = True

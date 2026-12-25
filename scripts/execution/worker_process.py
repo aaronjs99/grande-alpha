@@ -60,7 +60,7 @@ async def serve(runtime_data_dir: Path, *, recover_existing: bool = True) -> int
                 lock.release()
 
 
-def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: float = 10,
+def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: float = 30,
                   recover_existing: bool = True) -> LocalControlClient:
     """Return the existing worker or start one hidden for this user."""
     target = Path(runtime_data_dir or data_dir()).resolve()

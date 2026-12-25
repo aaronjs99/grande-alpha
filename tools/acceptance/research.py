@@ -263,6 +263,9 @@ async def _check_earnings(directory: Path) -> None:
         coverage = await refresh("outage.db", {"AAPL"}, None, timedelta(seconds=5), 120)
     require(len(calls) == 2 and coverage["AAPL"]["EARNINGS"]["status"] == "retry_later",
             "A short earnings outage used the daily request budget")
+    with patch("grande_alpha.data.earnings_feed.time", SimpleNamespace(monotonic=lambda: 6 * len(calls))):
+        await refresh("slow.db", {"AAPL", "MSFT"}, None, timedelta(seconds=5), 2)
+    require(len(calls) == 2, "A slow earnings provider held up a trading cycle")
     symbols = {f"S{letter}" for letter in "ABCDEFGHIJKLMNOP"}
     await refresh("rotation.db", symbols, None, timedelta(hours=3), 24)
     require({symbol for symbol, _ in calls} == symbols, "Later symbols never received an earnings request")
@@ -322,6 +325,20 @@ async def _check_replay(directory: Path) -> None:
         run_evidence_lab(bundle, SandboxConfig(), None)
     except ValueError as error:
         require("intraday" in str(error), f"Daily bars reached the one-use holdout: {error}")
+    midnight = [replace(frame, start=frame.start - timedelta(hours=9, minutes=30)) for frame in frames]
+    require_declared_interval(bundle)
+    rejected(lambda: require_declared_interval(replace(bundle, frames=midnight)))
+    carried = SandboxReplayEngine(SandboxConfig(trend_threshold_bps=1, force_flat_at_end=False)).run(bundle)
+    require(math.isclose(carried.exposure_pct, 100 * sum(point.position_symbol is not None for point in carried.equity_curve) / len(frames)),
+            "Daily replay exposure counted a session whose position was sold at its open")
+    # A warm-up longer than a five-session test block is refused before the one-use holdout is reserved.
+    hourly = [ReplayFrame(start, *(bar(symbol, start, 100.0, 0.0) for symbol in ("QQQ", "TQQQ", "SQQQ")))
+              for frame in frames for start in (frame.start + timedelta(hours=hour) for hour in range(7))]
+    hourly = replace(bundle, frames=hourly, interval="60m", quality=assess_quality(hourly, "60m"))
+    with (patch.object(HistoricalBundle, "evidence_provenance_eligible", True),
+          patch("grande_alpha.research.research_service._quality_allows_holdout_reservation", return_value=True)):
+        rejected(lambda: run_evidence_lab(hourly, SandboxConfig(slow_ema=34, warmup_bars=36), None))
+        rejected(lambda: run_evidence_lab(hourly, SandboxConfig(), None), (AttributeError,))  # Reaches the reservation.
     # A rejected good-for-day order waits for a new delayed signal; a GTC order is retried next session.
     attempts = [len(SandboxReplayEngine(SandboxConfig(
         trend_threshold_bps=1, rejection_rate_pct=100, order_type="limit", latency_bars=2, initial_cash=5000,
@@ -395,9 +412,9 @@ async def _check_sources() -> None:
 
     def bluesky(request):
         # The live search reads the word OR as text to find, and | as either.
-        posts = [{"uri": f"at://did:plc:fixture/app.bsky.feed.post/{number}",
+        posts = [{"uri": f"at://did:plc:fixture/app.bsky.feed.post/{term[1:]}",
                   "record": {"text": f"{term} moved", "createdAt": now.isoformat()}}
-                 for number, term in enumerate(request.url.params["q"].replace('"', "").split(" | ")) if " " not in term]
+                 for term in request.url.params["q"].replace('"', "").split(" | ") if " " not in term]
         return httpx.Response(200, json={"posts": posts})
 
     sources = ResearchSources(clock=lambda: now)
