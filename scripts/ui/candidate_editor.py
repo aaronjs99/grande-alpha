@@ -142,6 +142,7 @@ class CandidateEditor(QDialog):
             self.inputs[key] = control
             self._add_field(form, label, control)
         self.recovery_unit = QComboBox()
+        self.recovery_unit.wheelEvent = lambda event: event.ignore()  # Scrolling the page must not edit it.
         self.recovery_unit.addItems(("manual", "minutes", "hours", "days", "weeks", "months", "years"))
         if self.recovery_unit.findText(scope["loss_recovery_unit"]) < 0:
             raise ValueError("Unknown loss recovery unit")

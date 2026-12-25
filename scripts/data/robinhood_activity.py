@@ -185,7 +185,8 @@ def _disagreements(exports: list[tuple[str, set]]):
     An export lists everything in its dates, so of two exports the later one repeats every row the
     earlier one has in the dates they share. If it lacks one, a repeated row cannot be told from a
     separate one on those days. When both end on the same day either may be the later one, so they
-    conflict only if each has a row the other lacks.
+    conflict only if each has a row the other lacks. An export that ends no earlier and has every row
+    of both settles it.
     """
     dated = [(name, rows, {key[0] for key, _copy in rows}) for name, rows in exports if rows]
     for pair in combinations(dated, 2):
@@ -193,7 +194,9 @@ def _disagreements(exports: list[tuple[str, set]]):
         start, end = max(min(left_days), min(right_days)), max(left_days)
         only_left, only_right = ({row for row in rows if start <= row[0][0] <= end}
                                  for rows in (left - right, right - left))
-        if only_left and (only_right or max(right_days) > end):
+        shared = {row for row in left | right if start <= row[0][0] <= end}
+        settled = any(shared <= rows and max(days) >= max(right_days) for _name, rows, days in dated)
+        if only_left and not settled and (only_right or max(right_days) > end):
             unclear = {key[0] for key, _copy in only_left | only_right}
             symbols = {key[1] for key, _copy in left | right if key[0] in unclear}
             when = f"{len(unclear)} dates from {min(unclear)} to {max(unclear)}" if len(unclear) > 1 else min(unclear)
@@ -225,6 +228,7 @@ def read_activity(paths: list[Path]) -> ActivityFile:
     """
     merged: dict[tuple[tuple, int], tuple[str, tuple[str, ...]]] = {}
     exports: list[tuple[str, set]] = []
+    read = []
     problems, unreadable, accounts, total = [], set(), set(), 0
     for path in map(Path, paths):
         records, damaged, types = _read_file(path)
@@ -236,13 +240,16 @@ def read_activity(paths: list[Path]) -> ActivityFile:
             # Its columns cannot be trusted, so distrust every symbol it could refer to.
             unreadable |= {field for field in fields if _SYMBOL.match(field)}
         total += len(records)
-        copies: Counter = Counter()
+        copies, size = Counter(), Counter(_row_key(fields)[0] for _place, fields in records)
         exports.append((path.name, set()))
         for place, fields in records:
             key = _row_key(fields)
             copies[key] += 1
-            merged.setdefault((key, copies[key]), (place, fields))
+            read.append(((str(key[0]), -size[key[0]]), (key, copies[key]), (place, fields)))
             exports[-1][1].add((key, copies[key]))
+    # Oldest day first. A later export can add rows within a day, so the longest list of a day sets its order.
+    for _order, row, source in sorted(read, key=lambda item: item[0]):
+        merged.setdefault(row, source)
     rows, share_rows, other, days = [], set(), {}, []
     for row, (place, fields) in merged.items():
         symbol, code = fields[3].upper(), fields[5].upper()
@@ -260,9 +267,12 @@ def read_activity(paths: list[Path]) -> ActivityFile:
         if item is not None:
             rows.append(item)
             share_rows.add(row)
+            if code == "SOFF":  # the row does not name the parent, whose cost partly belongs to these shares
+                problems.append(f"{place}: {symbol}: shares from a spin-off; the parent's cost is not reduced, "
+                                "so its later results are too low")
     rows, unmatched = _without_cancelled_buys(rows)
     for item in unmatched:
-        problems.append(f"{item.symbol}: the buy cancelled on {item.day} is not in these files")
+        problems.append(f"{item.symbol}: the cancelled buy on {item.day} matches no buy of that day in these files")
         unreadable.add(item.symbol)
     legs = defaultdict(set)
     for item in rows:

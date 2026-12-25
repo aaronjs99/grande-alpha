@@ -72,7 +72,8 @@ class SaleDay:
     def pnl(self) -> Decimal:
         if self.unknown:
             raise ValueError("A sale with an unknown cost has no realized result")
-        return sum((lot.pnl for lot in self.lots), Decimal(0))
+        # Rounded, or the division residue of a break-even sale would count as a win or a loss.
+        return round(sum((lot.pnl for lot in self.lots), Decimal(0)), 6)
 
 
 @dataclass(frozen=True)
@@ -122,7 +123,8 @@ class _Position:
     """One symbol's lots, plus its sales since the recorded position was last zero.
 
     Doubt covers that whole stretch: shares missing from the files would have been sold first, so
-    earlier matches in it are wrong too. It clears at zero, when no doubtful share is left.
+    earlier matches in it are wrong too. Shares that arrive without a cost or leave by transfer cast
+    doubt only from that day. It clears at zero, when no doubtful share is left.
     """
 
     def __init__(self, symbol: str, *, unreadable: bool, cash_in_lieu: list[date]):
@@ -132,6 +134,7 @@ class _Position:
         self.proceeds: dict[date, Decimal] = defaultdict(Decimal)
         self.permanent_doubt = LISTED_PROBLEM if unreadable else ""
         self.doubt = self.permanent_doubt
+        self.doubt_from = date.max
         self.cash_in_lieu = cash_in_lieu
         self.shortage_day: date | None = None
         self.known: list[SaleDay] = []
@@ -166,14 +169,16 @@ class _Position:
     def settle(self) -> None:
         """File the pending sales as known or excluded, and start again from zero."""
         for day, lots in self.sales.items():
-            if self.doubt:
+            if self.permanent_doubt or day >= self.doubt_from:
                 self.excluded.append(SaleDay(self.symbol, day, self.proceeds[day], (), self.doubt))
             else:
                 self.known.append(SaleDay(self.symbol, day, self.proceeds[day], tuple(lots)))
         self.sales, self.proceeds, self.doubt = {}, defaultdict(Decimal), self.permanent_doubt
+        self.doubt_from = date.max
 
-    def _question(self, reason: str) -> None:
+    def _question(self, reason: str, since: date = date.min) -> None:
         self.doubt = self.doubt or reason
+        self.doubt_from = min(self.doubt_from, since)
 
     def _take(self, day: date, quantity: Decimal) -> list[tuple[date, Decimal, Decimal]]:
         """Remove the oldest shares, returning (opened, quantity, cost) for each lot used."""
@@ -207,7 +212,7 @@ class _Position:
 
     def _add_without_cost(self, day: date, quantity: Decimal) -> None:
         self.lots.append(_Lot(day, quantity, Decimal(0)))
-        self._question(NO_COST)
+        self._question(NO_COST, day)
 
     def _remove(self, day: date, quantity: Decimal) -> None:
         if abs(self.held - quantity) <= SPLIT_ROUNDING:
@@ -215,7 +220,7 @@ class _Position:
             return
         self._take(day, quantity)
         if self.lots:
-            self._question(PARTIAL_TRANSFER)
+            self._question(PARTIAL_TRANSFER, day)
 
     def _split(self, day: date, *, removed: Decimal, added: Decimal) -> None:
         """Scale every lot and keep its cost; otherwise treat the rows as unexplained share moves."""

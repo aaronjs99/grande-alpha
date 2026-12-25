@@ -384,10 +384,12 @@ class SessionStatus:
         self.activity.verticalScrollBar().setValue(position)
 
     def _show_error(self, message: str) -> None:
-        self.banner.setText(message)
-        self.banner.setVisible(True)
+        for banner in (self.banner, self.setup_banner):
+            banner.setText(message)
+            banner.setVisible(True)
         self._log("error", message)
 
     def _clear_banner(self) -> None:
-        self.banner.clear()
-        self.banner.setVisible(False)
+        for banner in (self.banner, self.setup_banner):
+            banner.clear()
+            banner.setVisible(False)

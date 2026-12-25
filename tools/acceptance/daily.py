@@ -73,6 +73,7 @@ def check_daily_research(directory: Path) -> None:
         compare_daily,
         daily_state,
     )
+    from grande_alpha.research.historical_source import HistoricalDataProvider
 
     frames = daily_fixture(320)
     last = frames[-1].start.date()
@@ -104,6 +105,12 @@ def check_daily_research(directory: Path) -> None:
             "Differing live timestamps lost the newest completed session")
     rejected(lambda: download(directory / "refused.json", lambda _request: httpx.Response(429)))
     require(not (directory / "refused.json").exists() and len(requests) == 6, "A refused download saved or re-requested data")
+    with (patch("grande_alpha.research.historical_source.utc_now", lambda: evening),
+          patch("grande_alpha.research.historical_source.httpx.AsyncClient",
+                lambda real=httpx.AsyncClient, **options: real(transport=httpx.MockTransport(yahoo), **options))):
+        replay = asyncio.run(HistoricalDataProvider().fetch(600, "1d", use_cache=False))
+    require([frame.start for frame in replay.frames] == [frame.start for frame in frames],
+            "Differing live timestamps cost a daily replay its newest session")
 
     whole = load_daily(save_history(directory / "whole.json", frames, evening), now=evening)
     partial = load_daily(save_history(directory / "partial.json", frames, midday), now=evening + timedelta(days=9))

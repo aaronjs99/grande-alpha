@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.24.2 - 2026-12-25
+
+**Live sessions**
+
+- A holding's quote that is too old or too wide to trade on no longer counts as a loss. One such
+  quote could trip the daily loss stop. Buying still waits until every holding has a usable quote.
+- A session continues after the computer slept between checks, unless something else took over the
+  account. Correcting a fast computer clock no longer ends a session either.
+- When a session ends by itself during a check, the status says so instead of showing a plain Stopped.
+  If local records cannot be written, for example on a full disk, the status says that the session
+  ended and saves it as soon as it can.
+- If the account's holdings differ from GRANDE's records, the error names the symbol and both
+  quantities. The user guide explains why GRANDE needs an account of its own.
+
+**Trade history**
+
+- A break-even sale of a fractional position no longer stops the whole report.
+- The order in which overlapping files are chosen no longer changes the results, and one export
+  covering a disputed period now settles it.
+- A free share or a transfer out no longer hides earlier sales whose cost is known.
+- A spin-off is listed as a problem, because the parent's cost is not reduced.
+
+**Research**
+
+- The optional Bluesky search returns posts. It never found any before.
+- Replays refuse a CSV whose bars do not match `--interval`, which gave inflated Sharpe and Sortino
+  ratios, and print their warnings. Daily replays report exposure and include the newest session.
+- Evidence Lab refuses daily bars before it uses up the one-time holdout dates, and an early close
+  no longer stops an hourly run.
+- A refused Yahoo download explains itself in plain words everywhere.
+
+**Desktop and command line**
+
+- Running a research command before first opening the app no longer disables Start virtual paper and Connect.
+- Scrolling a setup page no longer changes settings under the pointer.
+- Enter sends a chat message instead of clearing the conversation.
+- Setup shows failures in its own window, and the paper journal uses the same demo time as the chart.
+- Redirected output on Windows no longer fails on characters outside its code page.
+
 ## 0.24.1 - 2026-12-24
 
 - Trade history understands Robinhood's `BCXL` rows, which cancel a buy, usually to add it again at a

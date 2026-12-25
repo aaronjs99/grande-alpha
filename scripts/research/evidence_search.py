@@ -148,8 +148,10 @@ def walk_forward(
         test_names = names[test_start : test_start + test_sessions]
         train_bundle = subset_sessions(bundle, train_names)
         test_bundle = subset_sessions(bundle, test_names)
+        # An early close can leave an hourly test block too short for a slow candidate.
+        usable = [config for config in candidates if len(test_bundle.frames) >= config.warmup_bars + 3]
         scored = []
-        for config in candidates:
+        for config in usable or candidates:
             result = _run_replay(train_bundle, config, replay_runner)
             score = result.return_pct - 0.5 * result.max_drawdown_pct
             scored.append((score, config))

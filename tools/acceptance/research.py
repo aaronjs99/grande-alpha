@@ -281,13 +281,18 @@ async def _check_replay(directory: Path) -> None:
 
     import httpx
 
-    from grande_alpha.data.data_readiness import audit_csv_dataset, load_audited_csv_dataset
+    from grande_alpha.data.data_readiness import (
+        audit_csv_dataset,
+        load_audited_csv_dataset,
+        require_declared_interval,
+    )
     from grande_alpha.domain.market_models import Bar
     from grande_alpha.domain.policy import market_session_allowed, session_bounds
     from grande_alpha.research.bar_replay import SandboxReplayEngine
     from grande_alpha.research.historical import assess_quality
     from grande_alpha.research.historical_models import HistoricalBundle, ReplayFrame
     from grande_alpha.research.historical_source import HistoricalDataProvider, load_csv_history
+    from grande_alpha.research.research_service import run_evidence_lab
     from grande_alpha.research.sandbox_models import SandboxConfig
 
     def bar(symbol, start, price, change):
@@ -309,8 +314,14 @@ async def _check_replay(directory: Path) -> None:
                               dataset_hash=quality.dataset_hash, quality=quality)
     result = SandboxReplayEngine(SandboxConfig(trend_threshold_bps=1)).run(bundle)
     require(result.round_trips > 0, "Default daily replay could never trade")
+    require(math.isclose(result.exposure_pct, 100 * result.round_trips / len(frames)),
+            "Daily replay exposure ignored positions held from open to close")
     require(result.net_pnl != 0 and math.isclose(sum(result.daily_pnl.values()), result.net_pnl, abs_tol=1e-6),
             "Daily profit and loss does not add up to the replay total")
+    try:
+        run_evidence_lab(bundle, SandboxConfig(), None)
+    except ValueError as error:
+        require("intraday" in str(error), f"Daily bars reached the one-use holdout: {error}")
     # A rejected good-for-day order waits for a new delayed signal; a GTC order is retried next session.
     attempts = [len(SandboxReplayEngine(SandboxConfig(
         trend_threshold_bps=1, rejection_rate_pct=100, order_type="limit", latency_bars=2, initial_cash=5000,
@@ -346,6 +357,8 @@ async def _check_replay(directory: Path) -> None:
 
     write_csv("Z")
     require(load_csv_history(source).frames[0].start == datetime(2026, 1, 6, 14, 30, tzinfo=UTC), "CSV times moved")
+    require_declared_interval(load_csv_history(source))
+    rejected(lambda: require_declared_interval(load_csv_history(source, "5m")))
     write_csv("")
     rejected(lambda: load_csv_history(source))
     rejected(lambda: load_audited_csv_dataset(source, "1m"))
@@ -373,6 +386,28 @@ async def _check_replay(directory: Path) -> None:
                     "History saved during the session was reused after the close, or a complete day was downloaded again")
 
 
+async def _check_sources() -> None:
+    import httpx
+
+    from grande_alpha.research.agent_sources import ResearchSources
+
+    real_client, now = httpx.AsyncClient, datetime(2026, 1, 6, 15, tzinfo=UTC)
+
+    def bluesky(request):
+        # The live search reads the word OR as text to find, and | as either.
+        posts = [{"uri": f"at://did:plc:fixture/app.bsky.feed.post/{number}",
+                  "record": {"text": f"{term} moved", "createdAt": now.isoformat()}}
+                 for number, term in enumerate(request.url.params["q"].replace('"', "").split(" | ")) if " " not in term]
+        return httpx.Response(200, json={"posts": posts})
+
+    sources = ResearchSources(clock=lambda: now)
+    with patch("grande_alpha.research.agent_sources.httpx.AsyncClient",
+               lambda **options: real_client(transport=httpx.MockTransport(bluesky), **options)):
+        await sources.refresh(("AAPL", "BTC"), social=True, news=False)
+    require(sorted(item["title"] for item in sources.summary()["items"]) == ["$AAPL moved", "$BTC moved"],
+            "The social search did not ask for each symbol separately")
+
+
 async def check_research(directory: Path) -> None:
     # Quotes slower than the 5s poll, then slower than the 15s freshness limit while holding.
     require(await _paper_cadence(10) == ["buy", "sell"], "Paper orders never filled when a quote repeated between polls")
@@ -380,3 +415,4 @@ async def check_research(directory: Path) -> None:
     _check_paper_intents()
     await _check_earnings(directory)
     await _check_replay(directory)
+    await _check_sources()

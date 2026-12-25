@@ -148,6 +148,11 @@ profit certificates.
 **Stop trading** blocks new local submissions. It does not reverse a sent order, cancel an
 accepted order, or sell a filled position. Check the broker directly after a disconnection, unresolved placement, or shutdown.
 
+Use an account that only GRANDE trades. It records its own fills, never yours, so any other holding,
+a sale you make yourself, or a stock split ends each session at its first check. The error names the
+symbol with both quantities. GRANDE can trade that account again only when the broker's quantity
+equals the recorded one, which takes a trade of the difference in the broker's own app.
+
 When closing the desktop, choose **Keep running in tray**, **Stop and exit** or **Cancel**. The tray choice leaves the already-started worker running; it is not a Windows
 scheduler or startup service. Stop-and-exit completes even when broker cleanup cannot be verified,
 and retains local records for later reconciliation. When it has a warning to show, the app stays

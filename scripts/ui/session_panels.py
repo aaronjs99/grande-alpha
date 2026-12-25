@@ -178,6 +178,7 @@ class SessionPanelBuilder:
         earnings_row = self._path_row(self.earnings_edit, self._choose_earnings_database)
         support_form.addRow("Earnings data", earnings_row)
         self.poll_seconds = QDoubleSpinBox()
+        self.poll_seconds.wheelEvent = lambda event: event.ignore()  # Scrolling the page must not edit it.
         self.poll_seconds.setRange(0.25, MAX_POLL_SECONDS)
         self.poll_seconds.setDecimals(2)
         self.poll_seconds.setValue(5.0)
@@ -244,6 +245,7 @@ class SessionPanelBuilder:
         paper_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self._setup_forms.append(paper_form)
         self.paper_source = QComboBox()
+        self.paper_source.wheelEvent = lambda event: event.ignore()
         self.paper_source.addItem("Synthetic demo", "demo")
         self.paper_source.addItem("Current broker quotes", "broker_quotes")
         self.paper_initial_cash = QLineEdit("1000")

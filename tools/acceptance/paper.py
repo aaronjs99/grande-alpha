@@ -45,6 +45,29 @@ def _check_themes(window, failure: str) -> None:
     window.setup_dialog.hide()
 
 
+def _check_controls(window) -> None:
+    """The mouse wheel scrolls a setup page without editing it, and Enter sends a chat message."""
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication, QPushButton
+
+    from grande_alpha.ui.candidate_editor import CandidateEditor
+
+    editor = CandidateEditor(window.data_dir, window)
+    for control, value in ((window.poll_seconds, window.poll_seconds.value), (window.paper_source, window.paper_source.currentIndex),
+                           (editor.recovery_unit, editor.recovery_unit.currentIndex)):
+        before = value()
+        for turn in (120, -120, -120):
+            QApplication.sendEvent(control, QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, turn), Qt.MouseButton.NoButton,
+                                                        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+            require(value() == before, "Scrolling a setup page changed a live-session setting")
+    editor.deleteLater()
+    chat = window._chat_dialog
+    chat.show()
+    require([button.text() for button in chat.findChildren(QPushButton) if button.isDefault()] == ["Send"], "Enter in chat does not send")
+    chat.hide()
+
+
 def check_journal(directory: Path, paper: dict) -> dict:
     path = directory / "agent-paper.db"
     journal = read_journal(path, session_id=paper["session_id"], limit=2)
@@ -95,6 +118,8 @@ async def check_paper(directory: Path) -> None:
             failure = "Fixture failure from an earlier attempt that is too long for one narrow line. " * 3
             window._show_error(failure)
             _check_themes(window, failure)
+            require(window.setup_banner.text() == failure and not window.setup_banner.isHidden(), "Setup hid a failure started there")
+            _check_controls(window)
             await window._start_paper()
             require(window.banner.isHidden() and not window.banner.text(), "A new paper start kept an old error on screen")
             await asyncio.wait_for(runtime.research.agent._task, timeout=8)
@@ -164,7 +189,8 @@ async def check_paper(directory: Path) -> None:
             dialog._render(journal)
             dialog._set_busy(False)
             require(dialog.table.rowCount() == 4 and dialog.export_button.isEnabled(), "Saved journal did not render")
-            require(dialog.table.horizontalHeaderItem(1).text() == "Demo time", "Demo time label regressed")
+            require(dialog.table.horizontalHeaderItem(1).text() == "Demo time"
+                    and dialog.table.item(0, 1).text().split()[1].startswith("08:"), "The journal and the chart show different demo times")
             dialog.reject()
             window.paper_loop_demo.setChecked(True)
             await window._start_paper()
@@ -283,6 +309,32 @@ async def check_trades(directory: Path) -> None:
         report = json.loads(trades(first, second, "--json"))
         require(report["totals"]["realized_pnl"] == "100.00" and report["duplicate_rows"] == 2 and report["complete"],
                 f"A reformatted overlap changed the results: {new!r}")
+
+    def known(*paths):
+        report = json.loads(trades(*paths, "--json"))
+        return {group["group"]: group["realized_pnl"] for group in report["groups"]}, report["complete"]
+
+    def fills(symbol, *events):
+        return [row(day, symbol, *event) for day, *event in events]
+
+    # 5.00 bought and sold as 1.00 + 4.00 leaves a tiny division residue, which is neither a win nor a loss.
+    even = export("even.csv", *fills("EVEN", ("1/2/2024", "Buy", "1", "$10.00", "($10.00)"), ("1/3/2024", "Sell", "1", "$12.00", "$12.00"),
+                                     ("1/4/2024", "Buy", "0.010647", "$469.63", "($5.00)"), ("1/5/2024", "Sell", "0.002129", "$469.63", "$1.00"),
+                                     ("1/5/2024", "Sell", "0.008518", "$469.63", "$4.00")))
+    require(known(even) == ({"EVEN": "2.00"}, True), "A break-even sale of a fraction broke the report")
+    # A correction posted after the older export keeps its place in the day, whichever file comes first.
+    day = fills("LATE", ("3/1/2024", "Buy", "10", "$10.10", "($101.00)"), ("3/1/2024", "BCXL", "10", "$10.10", "$101.00"),
+                ("3/1/2024", "Buy", "10", "$10.00", "($100.00)"), ("3/1/2024", "Buy", "10", "$12.00", "($120.00)"),
+                ("3/4/2024", "Sell", "10", "$11.00", "$110.00"))
+    older, newer = export("older.csv", day[0], day[3]), export("newer.csv", *day)
+    require(known(older, newer) == known(newer, older) == ({"LATE": "10.00"}, True), "The order of the files changed the results")
+    # Shares that arrive or leave later say nothing about an earlier sale; a spin-off's parent is flagged.
+    earned = (("6/1/2022", "Buy", "10", "$10.00", "($100.00)"), ("6/2/2022", "Sell", "5", "$30.00", "$150.00"))
+    moved = export("moved.csv", *fills("GIFT", *earned, ("6/1/2023", "REC", "1"), ("6/2/2023", "Sell", "6", "$10.00", "$60.00")),
+                   *fills("LEFT", *earned, ("6/1/2023", "ACATO", "4"), ("6/2/2023", "Sell", "1", "$10.00", "$10.00")))
+    require(known(moved) == ({"GIFT": "100.00", "LEFT": "100.00"}, False), "A later share movement hid an earlier result")
+    require(known(export("spun.csv", *fills("PARENT", *earned), *fills("CHILD", ("6/1/2022", "SOFF", "1")))) == ({"PARENT": "100.00"}, False),
+            "A spin-off's parent looked fully known")
     # Each file has a row the other lacks, so a repeated fill and a separate one look the same.
     second.write_text(text.replace("1,000.00", "1,000.02"), encoding="utf-8")
     # A later export repeats every earlier row in the dates they share, so a missing one is a conflict too.
@@ -292,6 +344,8 @@ async def check_trades(directory: Path) -> None:
     unclear = {"ACME": (first, second), "GONE": (later, earlier)}
     require(json.loads(trades(earlier, export("whole.csv", *buys, sale), "--json"))["complete"],
             "An older export of the same dates made a full history unknown")
+    require(known(earlier, later, directory / "whole.csv") == ({"GONE": "2.00"}, True), "One full export did not settle a disagreement")
+    unclear["AGAIN"] = (earlier, export("again.csv", *buys[:2]), later)  # A copy of one side settles nothing.
     buy = ("Buy", "100", "$10.00", "($1,000.00)"), ("Sell", "5", "$10.00", "$50.00")
     for symbol, *event in (("CASH", "MRGS", "10S", "", "$1,500.00"), ("BLANK", "SPL", ""), ("ZERO", "ACATI", "0"),
                            ("ADDED", "SPR", "5"), ("OTHER", "BCXL", "100", "$9.00", "$900.00"), ("REMOVED", "SPR", "100S")):
@@ -299,11 +353,15 @@ async def check_trades(directory: Path) -> None:
                                   row("3/3/2024", symbol, *buy[0]), row("3/4/2024", symbol, *buy[1])),)
     for symbol, paths in unclear.items():
         report = json.loads(trades(*paths, "--json"))
-        require(not report["groups"] and not report["complete"] and symbol in report["excluded"]["symbols"]
-                and symbol in str(report["problems"]), f"An undecidable history was reported as known: {symbol}")
+        require(not report["groups"] and not report["complete"] and {symbol, "GONE"} & set(report["excluded"]["symbols"])
+                and symbol.replace("AGAIN", "GONE") in str(report["problems"]), f"An undecidable history was reported as known: {symbol}")
     odd = export("odd.csv", row("3/1/2024", "ODD", "", "5", "", "$9.00"))
     require("code (blank) with a share quantity is not recognised" in trades(odd, "--json"),
             "An unknown code was described as a share movement")
+    # A redirected Windows console cannot show every character in a path.
+    with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="cp1252")):
+        require(cli(["records", "trades", str(first), "--lots-csv", str(directory / "\u682a.csv")]) == 0,
+                "A saved file was reported as a failure")
     lots = directory / "none.csv"
     require("REMOVED" in trades(*paths, "--lots-csv", lots, code=2) and not lots.exists()
             and "+$100.00" in trades(first, "--lots-csv", target, code=2) and target.read_bytes() == saved,

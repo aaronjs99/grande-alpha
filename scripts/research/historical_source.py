@@ -57,17 +57,23 @@ class HistoricalDataProvider:
     ) -> list[Bar]:
         period2 = int(utc_now().timestamp()) + 60
         period1 = period2 - days * 24 * 60 * 60
-        response = await client.get(
-            YAHOO_CHART_URL.format(symbol=symbol),
-            params={
-                "period1": period1,
-                "period2": period2,
-                "interval": interval,
-                "includePrePost": "true" if include_pre_post else "false",
-                "events": "div,splits",
-            },
-        )
-        response.raise_for_status()
+        try:
+            response = await client.get(
+                YAHOO_CHART_URL.format(symbol=symbol),
+                params={
+                    "period1": period1,
+                    "period2": period2,
+                    "interval": interval,
+                    "includePrePost": "true" if include_pre_post else "false",
+                    "events": "div,splits",
+                },
+            )
+            response.raise_for_status()
+        except httpx.HTTPStatusError as error:
+            raise RuntimeError(f"Yahoo returned HTTP {error.response.status_code} for {symbol}; nothing was saved. "
+                               "This source is unsupported and may refuse requests; try again later or supply your own CSV") from None
+        except httpx.HTTPError as error:
+            raise RuntimeError(f"Yahoo request for {symbol} failed ({type(error).__name__}); nothing was saved") from None
         return parse_yahoo_chart(response.json(), symbol)
 
     async def fetch(
@@ -108,6 +114,10 @@ class HistoricalDataProvider:
                 self._fetch_symbol(client, "TQQQ", days, interval, market_hours != "regular_hours"),
                 self._fetch_symbol(client, "SQQQ", days, interval, market_hours != "regular_hours"),
             )
+        if interval == "1d":
+            from grande_alpha.research.daily_prices import _completed_bars
+
+            qqq, tqqq, sqqq = (_completed_bars(bars, utc_now()) for bars in (qqq, tqqq, sqqq))
         frames = align_bars(qqq, tqqq, sqqq)
         if len(frames) < 30:
             raise ValueError(f"Only {len(frames)} aligned {interval} candles were available")

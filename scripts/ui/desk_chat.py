@@ -43,7 +43,6 @@ class DeskChatDialog(QDialog):
         self.entry.setPlaceholderText("Ask your team…")
         self.entry.setAccessibleName("Message to local research assistant")
         self.entry.setMaxLength(2000)
-        self.entry.returnPressed.connect(self.send)
         box.addWidget(self.entry)
         row = QHBoxLayout()
         self.clear_button = QPushButton("Clear")
@@ -57,6 +56,7 @@ class DeskChatDialog(QDialog):
         self.send_button = QPushButton("Send")
         self.send_button.setObjectName("primary")
         self.send_button.clicked.connect(self.send)
+        self.send_button.setDefault(True)  # Enter sends; otherwise it would press Clear.
         row.addWidget(self.send_button)
         box.addLayout(row)
 

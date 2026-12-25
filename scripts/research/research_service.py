@@ -49,6 +49,9 @@ def run_evidence_lab(
     """Run and record the evidence pipeline without any broker access; return its receipt ID."""
 
     config.validate()
+    if bundle.interval == "1d":
+        # A five-session test block holds five daily bars, fewer than any strategy warm-up.
+        raise ValueError("Evidence Lab needs intraday bars; no final holdout was reserved or evaluated")
     replay_runner = SandboxReplayRunner.for_evidence_bundle(bundle)
     sessions = bundle.quality.sessions if bundle.quality else 0
     development = bundle

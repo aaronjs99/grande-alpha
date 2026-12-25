@@ -110,7 +110,8 @@ on the differing dates is left out; one export covering that period settles it. 
 first-in, first-out and use the net amount, so sale fees are included. A result is one symbol's
 sales on one day, because the export has no times. When the files do not prove the cost (transferred
 shares, sales larger than the recorded shares, unclear splits), the sales are listed as excluded and
-stay out of every total. An unreadable row, a share movement with no quantity or paid for in cash,
+stay out of every total. After a spin-off the parent's cost is not reduced, which is listed as a
+problem. An unreadable row, a share movement with no quantity or paid for in cash,
 or half of a reverse split is listed as a problem, and that symbol's results are all left out.
 Shares bought before the first row are noticed only when a sale exceeds the recorded shares, so a
 partial history can still give wrong results. The command reads the files only: it contacts no

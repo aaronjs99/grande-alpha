@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from grande_alpha.research.paper.journal import read_journal, save_journal_csv
+from grande_alpha.ui.agent_desk import PACIFIC
 
 
 def _label(text=''):
@@ -152,7 +153,8 @@ class PaperJournalDialog(QDialog):
             return
         self.sessions.setCurrentIndex(self.sessions.findData(selected['session_id']))
         for row, fill in enumerate(result['fills']):
-            at = datetime.fromisoformat(fill['filled_at']).astimezone().strftime('%Y-%m-%d %H:%M:%S')
+            at = datetime.fromisoformat(fill['filled_at']).astimezone(PACIFIC if demo else None)
+            at = at.strftime('%Y-%m-%d %H:%M:%S')
             values = (str(fill['number']), at, fill['key'], fill['side'].upper(),
                       fill['quantity'], fill['price'], fill['realized_pnl'])
             for column, value in enumerate(values):
