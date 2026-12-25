@@ -280,6 +280,7 @@ class MixedExecutionEngine:
         if self._lease_owner is not None and not self.ledger.lease_active(
                 self.scope.account_number, self._lease_owner, now=utc_now()):
             self.ledger.acquire_lease(self.scope.account_number, self._lease_owner, now=utc_now())
+            self._data_checked_at.clear()  # As after a restart, the time asleep is not time without data.
 
     def _scope_current(self) -> bool:
         now = utc_now()
@@ -515,6 +516,8 @@ class MixedExecutionEngine:
                 recovery_unit=self.scope.loss_recovery_unit,
             )
             loss_stopped = loss["loss_latched"] or loss["recovery_blocked"]
+        elif intent.side == "buy":
+            raise _NotSent("RISK_BLOCKED", "QUOTE_NOT_EXECUTABLE")  # No loss was observed, so name no loss stop.
         decision = assess_ticket(intent, self.scope, account=account, portfolio=portfolio,
                                  positions=positions, quotes=quotes, now=now, reconciled_at=reconciled_at,
                                  tradable=tradable, fractional=fractional,

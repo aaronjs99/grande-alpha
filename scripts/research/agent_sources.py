@@ -169,7 +169,7 @@ class ResearchSources:
                 return bytes(data)
 
     async def refresh(self, symbols: tuple[str, ...], *, social: bool = False, news: bool = True) -> None:
-        # A single bounded search covers up to eight configured symbols; no firehose claims.
+        # Bounded searches cover up to eight configured symbols; no firehose claims.
         symbols = tuple(dict.fromkeys(symbols))[:8]
         key = (symbols, social, news)
         async with self._lock:
@@ -184,11 +184,11 @@ class ResearchSources:
                             body = await self._read(client, feed.url)
                             items = parse_feed(body, feed, self._clock())
                         else:
-                            body = await self._read(client, SOCIAL_ENDPOINT, params={
-                                # "|" means either; the word OR would be searched for as text.
-                                "q": " | ".join(f'"${s}"' for s in symbols), "sort": "latest", "limit": 30,
-                                "since": (self._clock() - MAX_NEWS_AGE).isoformat(), "lang": "en"})
-                            items = parse_social(body, self._clock())
+                            # One search per symbol: in a joint one, constant $BTC posts leave no room for the others.
+                            bodies = await asyncio.gather(*(self._read(client, SOCIAL_ENDPOINT, params={
+                                "q": f'"${symbol}"', "sort": "latest", "limit": 10,
+                                "since": (self._clock() - MAX_NEWS_AGE).isoformat(), "lang": "en"}) for symbol in symbols))
+                            items = [item for body in bodies for item in parse_social(body, self._clock())]
                         return items, {"source": name, "status": "OK", "fresh_items": len(items)}
                     except httpx.HTTPStatusError as exc:
                         return [], {"source": name, "status": f"Unavailable · HTTP {exc.response.status_code}", "fresh_items": 0}

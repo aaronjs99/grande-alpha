@@ -22,7 +22,7 @@ from grande_alpha.data.dataset_manifest import (
     provenance_from_manifest,
 )
 from grande_alpha.domain.clock import utc_now
-from grande_alpha.domain.policy import session_key
+from grande_alpha.domain.policy import market_session_allowed, session_key
 from grande_alpha.research.evidence_contract import (
     MIN_EVIDENCE_SESSIONS,
     MIN_TOTAL_EVIDENCE_SESSIONS,
@@ -100,6 +100,10 @@ def require_declared_interval(bundle: HistoricalBundle) -> HistoricalBundle:
     if observed != (None if bundle.interval == "1d" else interval_seconds(bundle.interval)):
         spacing = f"{observed:g} seconds apart" if observed else "one per session"
         raise ValueError(f"CSV bars are {spacing}, not {bundle.interval}; pass the matching --interval")
+    if bundle.interval == "1d":
+        for frame in bundle.frames:
+            if not market_session_allowed(frame.start, 0, 1):  # Replay would not trade it, or not sell at its close.
+                raise ValueError(f"Daily CSV bars must be stamped at the 9:30 a.m. Eastern open, not {frame.start.isoformat()}")
     return bundle
 
 

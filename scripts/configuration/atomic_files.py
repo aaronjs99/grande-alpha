@@ -3,15 +3,24 @@
 from __future__ import annotations
 
 import os
-import tempfile
+import secrets
 from pathlib import Path
+
+
+def open_pending(folder: Path) -> tuple[int, str]:
+    """Create a private file to fill and rename into place.
+
+    Not tempfile.mkstemp: on Windows it retries for hours in a folder that refuses new files.
+    """
+    path = str(folder / f".saving-{secrets.token_hex(8)}.pending")
+    return os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), path
 
 
 def write_text_atomic(path: Path, text: str, *, overwrite: bool = False) -> None:
     """Write ``text`` in one step; without ``overwrite`` an existing file is never replaced."""
     if not path.parent.is_dir():
         raise FileNotFoundError(f"Folder does not exist: {path.parent}")
-    descriptor, temporary = tempfile.mkstemp(prefix=".saving-", suffix=".pending", dir=path.parent)
+    descriptor, temporary = open_pending(path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as output:
             output.write(text)

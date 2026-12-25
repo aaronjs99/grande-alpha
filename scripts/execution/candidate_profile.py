@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from dataclasses import asdict, fields
 from datetime import datetime
 from pathlib import Path
 
+from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings import LIMITS, _number
 from grande_alpha.execution.equity_execution import EquityScope
@@ -84,18 +83,9 @@ def save_candidate_document(target: Path, document: dict, *, source_path: Path |
         raise ValueError("Choose a new file; the loaded source is preserved")
     if target.exists() and (not overwrite or not target.is_file()):
         raise ValueError("Confirm replacement of the existing destination or choose a new file")
-    encoded = (json.dumps(document, indent=2, allow_nan=False) + "\n").encode("utf-8")
-    if len(encoded) > 65_536:
+    text = json.dumps(document, indent=2, allow_nan=False) + "\n"
+    if len(text) > 65_536:
         raise ValueError("Candidate exceeds 64 KiB")
     target.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".candidate-", dir=target.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(encoded)
-        if overwrite:
-            os.replace(temporary, target)
-        else:
-            os.link(temporary, target)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    write_text_atomic(target, text, overwrite=overwrite)
     return target

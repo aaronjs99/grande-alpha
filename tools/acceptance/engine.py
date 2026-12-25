@@ -305,6 +305,12 @@ async def _engine_reads(directory: Path, clock: list) -> None:
             continue
         raise AssertionError(f"A malformed quote response was accepted: {bad}")
 
+    for ahead in (1.9, 2.1):  # A clock up to two seconds slow must not hide current quotes.
+        stamp = (clock[0] + timedelta(seconds=ahead)).isoformat()
+        changes = {"TQQQ": {"venue_bid_time": stamp, "venue_ask_time": stamp}}
+        quote = (await real.get_quotes(["TQQQ"]))["TQQQ"]
+        require((quote.latest_book_timestamp <= clock[0]) is (ahead < 2), f"A quote {ahead} seconds ahead was judged wrongly")
+
     # Discovery problems are described in GRANDE's own words, which status may show.
     async def unusable(_name, _arguments):
         return {"result": {"scan_id": "saved", "results": [{"instrument_type": "EQUITY"}]}, "results": [7]}
@@ -334,6 +340,7 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
         for lag in (9, -.3):
             broker.lags["QQQ"] = lag
             await desk.cycle("HOLDING_WITHOUT_DATA", "One unusable quote was not held through")
+            require((await desk.source.snapshot())["coverage"]["clock_slow"] is (lag < 0), "A slow computer clock was not reported")
         broker.lags.clear()
         await desk.cycle("NO_TICKET", "Restored data was not used")
 
@@ -597,7 +604,8 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
             desk.trend(.006)
             await desk.cycle("RESPONSE_RECORDED", "Entry failed")
             usable, desk.broker.prices["TQQQ"], desk.broker.lags["TQQQ"] = desk.broker.prices["TQQQ"], prices, lag
-            await desk.cycle("RISK_BLOCKED", "A buy ignored an unusable or losing quote")
+            blocked = await desk.cycle("RISK_BLOCKED", "A buy ignored an unusable or losing quote")
+            require(("DAILY_LOSS_STOP" in str(blocked["reasons"])) is (name == "loss"), f"A {name} quote was named wrongly: {blocked}")
             desk.broker.prices["TQQQ"], desk.broker.lags["TQQQ"] = usable, .02
             await desk.cycle(after, f"The daily loss stop misread a {name} quote")
         finally:
@@ -626,6 +634,22 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         except ExecutionLeaseBusy:
             pass
         require(len(statuses) == 3 and len(desk.broker.orders) == 1, f"Sleep ended a session or shared its account: {statuses}")
+    finally:
+        desk.close()
+
+    # Like a restart, waking after 100 minutes keeps the holding while price history is collected again.
+    desk = _EngineFixture(directory / "slept", clock)
+    try:
+        desk.trend(.006)
+        await desk.cycle("RESPONSE_RECORDED", "Entry failed")
+        statuses = []
+
+        def close_lid(result):
+            statuses.append(result["status"])
+            clock[0] += timedelta(minutes=100)
+
+        await run_cycles(desk.engine, desk.source.snapshot, poll_seconds=.05, max_cycles=2, cycle_reporter=close_lid)
+        require(statuses[1] == "HOLDING_WITHOUT_DATA" and len(desk.broker.orders) == 1, f"Time asleep sold a holding: {statuses}")
     finally:
         desk.close()
 
@@ -669,7 +693,7 @@ async def check_engine(directory: Path) -> None:
     async def immediate(_seconds):
         return None
 
-    modules = ("data.live_data", "execution.mixed_engine", "execution.session_runtime", "persistence.store")
+    modules = ("broker.robinhood_mcp", "data.live_data", "execution.mixed_engine", "execution.session_runtime", "persistence.store")
     with contextlib.ExitStack() as patches:
         for name in modules:
             patches.enter_context(patch(f"grande_alpha.{name}.utc_now", new=lambda: clock[0]))

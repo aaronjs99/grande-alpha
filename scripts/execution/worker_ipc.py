@@ -403,8 +403,10 @@ class LocalControlClient:
                 completed.set()
 
         threading.Thread(target=perform, name="grande-control-pipe", daemon=True).start()
-        if not completed.wait(timeout_seconds):
-            raise LocalControlError("Local control request timed out; its outcome is uncertain")
+        deadline = time.monotonic() + timeout_seconds
+        while not completed.wait(.2):  # In short steps: Windows holds Ctrl+C back until a wait returns.
+            if time.monotonic() >= deadline:
+                raise LocalControlError("Local control request timed out; its outcome is uncertain")
         if "error" in outcome:
             raise outcome["error"]
         return outcome["response"]

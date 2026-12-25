@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.configuration.json_inputs import load_json
 
 AUTHORIZATION_TERMS = {
@@ -36,16 +36,7 @@ def _replace_permit(path: Path, value: dict) -> None:
     """Replace one local permit atomically; never leave a half-written grant."""
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + "\n"
-    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_name, path)
-    finally:
-        if os.path.exists(temp_name):
-            os.unlink(temp_name)
+    write_text_atomic(path, payload, overwrite=True)
 
 
 def create_authorization(path: Path, account_number: str, scope_digest: str,

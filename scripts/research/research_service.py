@@ -12,6 +12,7 @@ from grande_alpha.research.evidence_contract import (
     tested_risk_envelope,
 )
 from grande_alpha.research.evidence_promotion import promotion_report
+from grande_alpha.research.evidence_replay import _sessions
 from grande_alpha.research.evidence_search import candidate_grid, parameter_sweep, walk_forward
 from grande_alpha.research.evidence_statistics import (
     cost_stress,
@@ -75,6 +76,11 @@ def run_evidence_lab(
             FINAL_HOLDOUT_PURGE_SESSIONS,
         )
         development = split.development
+        bars = [len(frames) for frames in _sessions(development).values()]
+        # The walk-forward test blocks: five sessions each, after 20 training sessions and one purged.
+        if min(sum(bars[day:day + 5]) for day in range(21, len(bars) - 4, 5)) < config.warmup_bars + 3:
+            raise ValueError(f"The {config.warmup_bars}-bar warm-up is too long for five sessions of {bundle.interval} "
+                             "bars; no final holdout was reserved or evaluated")
         holdout_bundle = split.holdout
         holdout_quality = holdout_bundle.quality
         holdout_quality_ok = bool(

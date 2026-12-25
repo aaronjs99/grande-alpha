@@ -105,8 +105,9 @@ Pass every export of **one** account, ideally from its opening and as downloaded
 rows repeated in overlapping files are counted once, even when a description or number format
 changed. If the file that ends later lacks a share row the other has for dates they share, or each
 lacks one of the other's, repeated and separate trades cannot be told apart, so every symbol traded
-on the differing dates is left out; one export covering that period settles it. `--by` accepts
-`symbol`, `month`, `year` or `holding`, and `--json` prints the full report. Sales are matched
+on the differing dates is left out; one export that covers every date they share and ends no earlier
+than either file settles it. `--by` accepts `symbol`, `month`, `year` or `holding`, and `--json`
+prints the full report. Sales are matched
 first-in, first-out and use the net amount, so sale fees are included. A result is one symbol's
 sales on one day, because the export has no times. When the files do not prove the cost (transferred
 shares, sales larger than the recorded shares, unclear splits), the sales are listed as excluded and

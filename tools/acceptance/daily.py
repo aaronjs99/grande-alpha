@@ -111,6 +111,15 @@ def check_daily_research(directory: Path) -> None:
         replay = asyncio.run(HistoricalDataProvider().fetch(600, "1d", use_cache=False))
     require([frame.start for frame in replay.frames] == [frame.start for frame in frames],
             "Differing live timestamps cost a daily replay its newest session")
+    closing, count = session_time(last, closing=True), len(requests)
+    with (patch("grande_alpha.research.historical_source.utc_now", lambda: moment[0]),
+          patch("grande_alpha.research.historical_source.data_dir", lambda: directory),
+          patch("grande_alpha.research.historical_source.httpx.AsyncClient",
+                lambda real=httpx.AsyncClient, **options: real(transport=httpx.MockTransport(yahoo), **options))):
+        for minutes, downloads in ((5, 1), (10, 1), (30, 2), (40, 2)):  # Final bars replace a file saved too early, once.
+            moment = [closing + timedelta(minutes=minutes)]
+            asyncio.run(HistoricalDataProvider().fetch(600, "1d"))
+            require(len(requests) == count + 3 * downloads, "A daily replay kept a file without its last session, or never reused one")
 
     whole = load_daily(save_history(directory / "whole.json", frames, evening), now=evening)
     partial = load_daily(save_history(directory / "partial.json", frames, midday), now=evening + timedelta(days=9))

@@ -75,6 +75,7 @@ class SandboxReplayEngine:
         closed_pnl: list[float] = []
         partial_trade_pnl = 0.0
         curve: list[EquityPoint] = []
+        held = 0
         recent_returns = {"TQQQS": deque(maxlen=30), "SQQQS": deque(maxlen=30)}
         previous_prices: dict[str, float] = {}
         previous_range_bps = {"TQQQS": 0.0, "SQQQS": 0.0}
@@ -191,6 +192,7 @@ class SandboxReplayEngine:
                 expired = bundle.interval == "1d" and self.contract.time_in_force == "gfd"
                 scheduled = None if complete or expired else (index + 1, scheduled[1], scheduled[2])
 
+            held += position is not None  # Counted after the opening fills and before any sale at the close.
             # Risk and signals consume this completed bar only after its open fills.
             marked_equity = self._equity(cash, unsettled_cash, position, frame)
             day_peak_equity[day] = max(day_peak_equity[day], marked_equity)
@@ -298,9 +300,6 @@ class SandboxReplayEngine:
             self.contract.initial_cash,
             self.contract.market_hours,
         )
-        held = {point.timestamp for point in curve if point.position_symbol is not None}
-        if bundle.interval == "1d":  # positions open and close within one daily bar
-            held |= {fill.timestamp for fill in fills}
         warnings = ["Historical replay is not evidence of future profitability"]
         if not closed_pnl:
             warnings.insert(0, "No complete virtual round trips occurred with these settings")
@@ -335,7 +334,7 @@ class SandboxReplayEngine:
             average_win=statistics.fmean(wins) if wins else 0.0,
             average_loss=statistics.fmean(losses) if losses else 0.0,
             turnover=turnover_dollars / self.contract.initial_cash,
-            exposure_pct=len(held) / len(curve) * 100.0,
+            exposure_pct=held / len(curve) * 100.0,
             max_drawdown_bars=max_drawdown_bars,
             sharpe=sharpe,
             sortino=sortino,
