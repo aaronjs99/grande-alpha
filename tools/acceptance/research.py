@@ -263,6 +263,9 @@ async def _check_earnings(directory: Path) -> None:
         coverage = await refresh("outage.db", {"AAPL"}, None, timedelta(seconds=5), 120)
     require(len(calls) == 2 and coverage["AAPL"]["EARNINGS"]["status"] == "retry_later",
             "A short earnings outage used the daily request budget")
+    with patch("grande_alpha.data.earnings_feed.time", SimpleNamespace(monotonic=lambda: 6 * len(calls))):
+        await refresh("slow.db", {"AAPL", "MSFT"}, None, timedelta(seconds=5), 2)
+    require(len(calls) == 2, "A slow earnings provider held up a trading cycle")
     symbols = {f"S{letter}" for letter in "ABCDEFGHIJKLMNOP"}
     await refresh("rotation.db", symbols, None, timedelta(hours=3), 24)
     require({symbol for symbol, _ in calls} == symbols, "Later symbols never received an earnings request")

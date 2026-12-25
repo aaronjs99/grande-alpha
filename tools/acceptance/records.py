@@ -38,10 +38,11 @@ def _check_launcher(directory: Path) -> None:
 
     def launch(*arguments):
         result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(directory / "grande.ps1"),
-                                 *arguments], capture_output=True, text=True, timeout=60)
+                                 *arguments], capture_output=True, text=True, errors="replace", timeout=60)
         return result.returncode, result.stdout.strip()
 
-    python = str(directory / "a folder" / "python.exe")
+    # Fixed text: PowerShell and Python use different code pages for a folder name with accents.
+    python = "C:\\a folder\\python.exe"
     require(launch("build", "-PythonExecutable", python, "-PreparedEnvironment") == (0, f"{python}|True"),
             "The launcher did not pass its named build options on")
     require(launch("build") == (0, "|False") and launch("install", "-Packaged") == (0, "True"),

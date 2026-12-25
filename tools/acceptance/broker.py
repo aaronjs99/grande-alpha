@@ -764,6 +764,7 @@ async def check_control(directory: Path) -> None:
                           lambda path, control: BrokerSessionRuntime(path, control=control, broker_factory=lambda _: broker)):
             serving = asyncio.create_task(worker_process.serve(target))
             while not (target / "worker-control.sock").exists():
+                require(not serving.done(), "The worker did not start")
                 await asyncio.sleep(.05)
             _, idle = await asyncio.open_unix_connection(target / "worker-control.sock")
             connecting = asyncio.create_task(asyncio.to_thread(client.request, "connect", {}, 6))

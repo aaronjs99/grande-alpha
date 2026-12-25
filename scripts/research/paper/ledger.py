@@ -68,7 +68,8 @@ class PaperLedger:
     """Separate durable sessions; reopening never starts or resumes simulation."""
 
     def __init__(self, path: Path | None = None) -> None:
-        self._db = sqlite3.connect(str(path) if path else ":memory:", timeout=0.1)
+        # An open journal can hold the file for longer than 0.1 s on a slow PC.
+        self._db = sqlite3.connect(str(path) if path else ":memory:", timeout=2)
         self._db.execute("CREATE TABLE IF NOT EXISTS paper_sessions (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         self._db.execute("CREATE TABLE IF NOT EXISTS paper_fills (session_id TEXT, number INTEGER, payload TEXT NOT NULL, PRIMARY KEY(session_id, number))")
         row = self._db.execute("SELECT payload FROM paper_sessions ORDER BY rowid DESC LIMIT 1").fetchone()

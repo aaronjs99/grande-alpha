@@ -111,7 +111,7 @@ class SessionWindowLifecycle:
         warning = ""
         try:
             if self._launch_in_progress and not self._worker_seen:
-                deadline = asyncio.get_running_loop().time() + 13
+                deadline = asyncio.get_running_loop().time() + 31  # Just past the launch limit.
                 while self._launch_in_progress and asyncio.get_running_loop().time() < deadline:
                     await asyncio.sleep(0.05)
                 if self._launch_in_progress:

@@ -49,6 +49,7 @@ def _check_controls(window) -> None:
     """The mouse wheel scrolls a setup page without editing it, and Enter sends a chat message."""
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtGui import QWheelEvent
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QPushButton
 
     from grande_alpha.ui.candidate_editor import CandidateEditor
@@ -62,6 +63,12 @@ def _check_controls(window) -> None:
                                                         Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
             require(value() == before, "Scrolling a setup page changed a live-session setting")
     editor.deleteLater()
+    cadence = window.poll_seconds.value()
+    for text in ("2.5", "2,5"):  # Either decimal sign works, whatever the computer's language.
+        window.poll_seconds.selectAll()
+        QTest.keyClicks(window.poll_seconds, text)
+        require(window.poll_seconds.value() == 2.5, f"Typing {text} seconds set {window.poll_seconds.value()}")
+    window.poll_seconds.setValue(cadence)
     chat = window._chat_dialog
     chat.show()
     require([button.text() for button in chat.findChildren(QPushButton) if button.isDefault()] == ["Send"], "Enter in chat does not send")

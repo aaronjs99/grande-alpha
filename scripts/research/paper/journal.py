@@ -160,7 +160,7 @@ def read_journal(path: Path, *, session_id: str | None = None, before: int | Non
     except FileNotFoundError:
         return result
     try:
-        with contextlib.closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True, timeout=.1)) as db:
+        with contextlib.closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True, timeout=5)) as db:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
             summaries = {}
