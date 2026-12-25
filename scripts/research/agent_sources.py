@@ -185,7 +185,8 @@ class ResearchSources:
                             items = parse_feed(body, feed, self._clock())
                         else:
                             body = await self._read(client, SOCIAL_ENDPOINT, params={
-                                "q": " OR ".join(f'"${s}"' for s in symbols), "sort": "latest", "limit": 30,
+                                # "|" means either; the word OR would be searched for as text.
+                                "q": " | ".join(f'"${s}"' for s in symbols), "sort": "latest", "limit": 30,
                                 "since": (self._clock() - MAX_NEWS_AGE).isoformat(), "lang": "en"})
                             items = parse_social(body, self._clock())
                         return items, {"source": name, "status": "OK", "fresh_items": len(items)}

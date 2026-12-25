@@ -228,6 +228,12 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             scroll.setFrameShape(QFrame.Shape.NoFrame)
             scroll.setWidget(widget)
             self.setup_tabs.addTab(scroll, title)
+        self.setup_banner = QLabel()  # The main window's banner is behind this dialog.
+        self.setup_banner.setObjectName("validationWarning")
+        self.setup_banner.setWordWrap(True)
+        self.setup_banner.setTextFormat(Qt.TextFormat.PlainText)
+        self.setup_banner.hide()
+        setup_layout.addWidget(self.setup_banner)
         setup_layout.addWidget(self.setup_tabs)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.setup_dialog.reject)

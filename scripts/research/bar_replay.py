@@ -298,6 +298,9 @@ class SandboxReplayEngine:
             self.contract.initial_cash,
             self.contract.market_hours,
         )
+        held = {point.timestamp for point in curve if point.position_symbol is not None}
+        if bundle.interval == "1d":  # positions open and close within one daily bar
+            held |= {fill.timestamp for fill in fills}
         warnings = ["Historical replay is not evidence of future profitability"]
         if not closed_pnl:
             warnings.insert(0, "No complete virtual round trips occurred with these settings")
@@ -332,7 +335,7 @@ class SandboxReplayEngine:
             average_win=statistics.fmean(wins) if wins else 0.0,
             average_loss=statistics.fmean(losses) if losses else 0.0,
             turnover=turnover_dollars / self.contract.initial_cash,
-            exposure_pct=sum(point.position_symbol is not None for point in curve) / len(curve) * 100.0,
+            exposure_pct=len(held) / len(curve) * 100.0,
             max_drawdown_bars=max_drawdown_bars,
             sharpe=sharpe,
             sortino=sortino,

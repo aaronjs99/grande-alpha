@@ -90,6 +90,11 @@ class EquityScope:
         validate_recovery(self.loss_recovery_delay, self.loss_recovery_unit)
 
 
+def quote_executable(quote: Quote, scope: EquityScope, now: datetime) -> bool:
+    return (quote.latest_book_timestamp <= now and quote.age_seconds(now) <= scope.max_quote_age_seconds
+            and quote.spread_bps <= scope.max_spread_bps)
+
+
 def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Account,
                   portfolio: Portfolio, positions: list[Position], quotes: dict[str, Quote],
                   now: datetime, reconciled_at: datetime, tradable: bool, fractional: bool,
@@ -146,8 +151,7 @@ def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Acc
         quote.validate()
         if quote.symbol != symbol or quote.book_timestamp is None or quote.latest_book_timestamp is None:
             raise ValueError("Exact bid and ask timestamps are required")
-        if (quote.latest_book_timestamp > now or quote.age_seconds(now) > scope.max_quote_age_seconds
-                or quote.spread_bps > scope.max_spread_bps):
+        if not quote_executable(quote, scope, now):
             reasons.append("QUOTE_NOT_EXECUTABLE")
         if symbol in by_symbol:
             exposure += by_symbol[symbol].quantity*quote.ask

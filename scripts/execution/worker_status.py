@@ -20,6 +20,9 @@ def _existing_database(data_dir: Path) -> Path:
 
 
 def _recorded_intent(connection: sqlite3.Connection) -> tuple[int, bool]:
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE name='worker_control'").fetchone() is None:
+        # Research commands create this database too; no worker has ever used it.
+        raise FileNotFoundError("No worker has been started here")
     row = connection.execute(
         "SELECT generation,running FROM worker_control WHERE id=1"
     ).fetchone()

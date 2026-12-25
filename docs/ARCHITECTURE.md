@@ -125,8 +125,8 @@ sold; a buy needs them for every holding, because its exposure limit depends on 
 The broker adapter leaves out a symbol whose own quote row is unusable, for example untraded,
 inactive, one-sided, crossed or without venue times. A malformed response or duplicate symbols
 still end the session. A holding without a quote is named in `WAITING_ON_DATA` and bars every buy.
-The day's profit and loss is not observed until it can be priced again, and other holdings can
-still exit.
+The day's profit and loss is not observed while a holding has no quote or one too old or too wide to
+trade on, and other holdings can still exit.
 
 When quotes or price history are missing, `plan()` receives the regime `unavailable` or lists the
 stock in `data_unavailable`. It then keeps that holding and opens nothing, while thesis and

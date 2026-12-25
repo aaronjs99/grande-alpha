@@ -110,6 +110,13 @@ def check_records(directory: Path) -> None:
     unknown.close()
     rejected(lambda: AuditStore.read_existing(started))
 
+    from grande_alpha.execution.worker_status import disconnected_worker_status
+
+    # A research command creates this database too, before any worker has run.
+    AuditStore(directory / "research" / "grande_alpha.db").close()
+    require(disconnected_worker_status(directory / "research") == disconnected_worker_status(directory / "unused"),
+            "Research records looked like an unreadable live session")
+
     from grande_alpha.interfaces.cli.config_cli import command_config_show, command_config_upgrade
 
     absent = directory / "absent.json"

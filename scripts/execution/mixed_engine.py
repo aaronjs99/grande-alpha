@@ -23,7 +23,12 @@ from grande_alpha.broker.base import order_is_terminal
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
-from grande_alpha.execution.equity_execution import EquityOrderIntent, EquityScope, assess_ticket
+from grande_alpha.execution.equity_execution import (
+    EquityOrderIntent,
+    EquityScope,
+    assess_ticket,
+    quote_executable,
+)
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
 from grande_alpha.strategy.mixed_portfolio import (
     RESIDUE_USD,
@@ -90,6 +95,7 @@ async def run_cycles(
         until = loop.time() + poll_seconds
         renewal = loop.time()
         while loop.time() < until:
+            engine.reclaim_lease()
             engine._check()
             if loop.time() >= renewal:
                 engine.heartbeat()
@@ -98,6 +104,7 @@ async def run_cycles(
 
     try:
         while True:
+            engine.reclaim_lease()
             engine.heartbeat()
             now = utc_now().astimezone(EASTERN)
             session = regular_session_times(now.date())
@@ -268,6 +275,12 @@ class MixedExecutionEngine:
         self._check()
         self.ledger.renew_lease(self.scope.account_number, self._lease_owner, now=utc_now())
 
+    def reclaim_lease(self) -> None:
+        """Between checks, take back a lease that lapsed while the computer slept, unless another engine holds it."""
+        if self._lease_owner is not None and not self.ledger.lease_active(
+                self.scope.account_number, self._lease_owner, now=utc_now()):
+            self.ledger.acquire_lease(self.scope.account_number, self._lease_owner, now=utc_now())
+
     def _scope_current(self) -> bool:
         now = utc_now()
         return self.scope.expires_at is None or now < self.scope.expires_at
@@ -352,7 +365,7 @@ class MixedExecutionEngine:
         usage = self.ledger.daily_usage(self.scope.account_number, day)
         legacy = self.audit.live_daily_usage(self.scope.account_number, day)
         ordered = usage["orders"]+legacy["submitted_orders"] > 0
-        if _without_quote(positions, quotes):
+        if not self._can_mark(positions, quotes):
             self.audit.carry_mixed_daily_pnl(self.scope.account_number, day, self.scope.max_daily_loss_usd,
                                              require_existing=ordered)
             return accounts[0], portfolio, positions, quotes, started
@@ -365,6 +378,10 @@ class MixedExecutionEngine:
             recovery_unit=self.scope.loss_recovery_unit,
         )
         return accounts[0], portfolio, positions, quotes, started
+
+    def _can_mark(self, positions, quotes) -> bool:
+        """A stale or wide quote is no observed loss. It bars every buy until a usable one is marked."""
+        return all(p.symbol in quotes and quote_executable(quotes[p.symbol], self.scope, utc_now()) for p in positions)
 
     def _require_no_open_order(self, orders) -> None:
         """Wait for a known order; anything unknown, foreign or missing stays fatal."""
@@ -397,7 +414,9 @@ class MixedExecutionEngine:
             current, change = inventory.get(symbol, 0), recent.get(symbol, 0)
             low, high = sorted((current-change, current))
             if change == 0 or not low-1e-8 <= actual.get(symbol, 0) <= high+1e-8:
-                raise RuntimeError("Account inventory does not match durable execution history")
+                raise RuntimeError(
+                    f"The broker reports {round(actual.get(symbol, 0), 6)} {symbol} but GRANDE recorded "
+                    f"{round(current, 6)}. It cannot trade this account until they match; see 'Stop, close, and recover' in the user guide")
         raise _NotSent("WAITING_ON_POSITION", *(f"{symbol} fill is not in the broker's positions yet" for symbol in differing))
 
     def _blind_minutes(self, request, positions, quotes) -> dict[str, float]:
@@ -441,10 +460,8 @@ class MixedExecutionEngine:
 
         as_of = _time(data["earnings"]["as_of"], "as_of")
         age = (utc_now()-as_of).total_seconds()
-        if age < 0:
-            raise RuntimeError("Allocation research snapshot is future-dated")
-        if age > self.scope.max_quote_age_seconds or any(_time(value, "opened_at") > as_of for value in opened.values()):
-            # Slow reads, or a fill newer than the research: the next poll brings a current one.
+        if not 0 <= age <= self.scope.max_quote_age_seconds or any(_time(value, "opened_at") > as_of for value in opened.values()):
+            # Slow reads, a corrected clock, or a fill newer than the research: the next poll brings a current one.
             raise _NotSent("WAITING_ON_DATA", "The market snapshot is older than the account data")
         result = plan(data)
         if not set(result["targets_usd"]) <= set(self.scope.allowed_symbols):
@@ -487,8 +504,8 @@ class MixedExecutionEngine:
         usage = self.ledger.daily_usage(account.account_number, day)
         recent_orders = self.ledger.orders_since(account.account_number, now - timedelta(minutes=1))
         legacy = self.audit.live_daily_usage(account.account_number, day)
-        loss_stopped = True  # Unknown while a holding has no price; only buys depend on it.
-        if not _without_quote(positions, quotes):
+        loss_stopped = True  # Unknown while a holding cannot be marked; only buys depend on it.
+        if self._can_mark(positions, quotes):
             pnl = self.ledger.mark_to_market_pnl(account.account_number, quotes)
             loss = self.audit.record_mixed_daily_pnl(
                 account.account_number, day, pnl["total_usd"], self.scope.max_daily_loss_usd,

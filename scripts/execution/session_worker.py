@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sqlite3
 from typing import Any
 
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerState
@@ -185,13 +186,23 @@ class SessionWorker:
         error = None if task.cancelled() else task.exception()
         if task is not self._task:
             return
+        try:
+            ended_itself = self.control.current().running
+            state = self.control.stop(expected_generation=generation)
+        except sqlite3.Error:
+            self._phase = "Error"
+            self._last_error = "The session ended, but local records cannot be written; check free disk space"
+            asyncio.get_running_loop().call_later(5, self._finished, task, generation)
+            return
         self._task = None
-        state = self.control.stop(expected_generation=generation)
         if state.running or state.generation != generation + 1:
             # Stop or a newer review/start already superseded this runner.
             return
         if error is not None:
             self._last_error = f"{type(error).__name__}: {failure_text('live session', error)}"
+            self._phase = "Error"
+        elif task.cancelled() and ended_itself:
+            self._last_error = "The approval, its time window or the account lease ended during a check"
             self._phase = "Error"
         else:
             self._phase = "Stopped"

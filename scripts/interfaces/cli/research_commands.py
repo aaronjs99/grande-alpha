@@ -8,7 +8,7 @@ from typing import Any
 
 from grande_alpha.application.gate_guidance import gate_detail, promotion_overview
 from grande_alpha.configuration.config import load_config
-from grande_alpha.data.data_readiness import load_audited_csv_dataset
+from grande_alpha.data.data_readiness import load_audited_csv_dataset, require_declared_interval
 from grande_alpha.data.runtime_trace_readiness import runtime_trace_readiness
 from grande_alpha.domain.product import PRODUCT_PLANS, configured_upgrade_url, current_entitlement
 from grande_alpha.domain.terminology import TERM_HELP
@@ -188,8 +188,9 @@ async def _bundle_from_args(
                     f"CSV evidence input is not ready: {failures}. Run `data audit` for details; "
                     "no final holdout was reserved or evaluated"
                 )
-            return bundle
-        return await asyncio.to_thread(load_csv_history, args.csv, args.interval)
+        else:
+            bundle = await asyncio.to_thread(load_csv_history, args.csv, args.interval)
+        return require_declared_interval(bundle)
     app_config = load_config()
     if args.source == "alpaca":
         if require_evidence_ready:
@@ -332,6 +333,8 @@ def command_sandbox_run(args: argparse.Namespace) -> int:
             args.width,
         )
     )
+    for warning in result.warnings:
+        print(f"Warning: {warning}")
     if args.fills:
         rows = result.fills[-args.fills :]
         print("\nVirtual fills")

@@ -303,13 +303,7 @@ async def download_daily(
     async with httpx.AsyncClient(timeout=provider.timeout_seconds, transport=transport,
                                  headers={"User-Agent": f"GRANDE-Alpha/{__version__} research client"}) as client:
         for symbol in SYMBOLS:
-            try:
-                bars = await provider._fetch_symbol(client, symbol, full_history_calendar_days(observed), "1d", False)
-            except httpx.HTTPStatusError as error:
-                raise RuntimeError(f"Yahoo returned HTTP {error.response.status_code} for {symbol}; nothing was saved. "
-                                   "This source is unsupported and may refuse requests; try again later or supply your own CSV") from None
-            except httpx.HTTPError as error:
-                raise RuntimeError(f"Yahoo request for {symbol} failed ({type(error).__name__}); nothing was saved") from None
+            bars = await provider._fetch_symbol(client, symbol, full_history_calendar_days(observed), "1d", False)
             series.append(_completed_bars(bars, observed))
     frames = align_bars(*series)
     if not frames:

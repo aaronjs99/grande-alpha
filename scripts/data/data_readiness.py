@@ -94,6 +94,15 @@ def _observed_cadence(bundle: HistoricalBundle) -> tuple[float | None, int, int]
     return float(cadence), count, len(deltas)
 
 
+def require_declared_interval(bundle: HistoricalBundle) -> HistoricalBundle:
+    """Refuse bars whose spacing contradicts the interval; replay sizes and annualizes by it."""
+    observed = _observed_cadence(bundle)[0]
+    if observed != (None if bundle.interval == "1d" else interval_seconds(bundle.interval)):
+        spacing = f"{observed:g} seconds apart" if observed else "one per session"
+        raise ValueError(f"CSV bars are {spacing}, not {bundle.interval}; pass the matching --interval")
+    return bundle
+
+
 def _manifest_checks(
     manifest: dict[str, Any] | None,
     bundle: HistoricalBundle,

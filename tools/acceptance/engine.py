@@ -582,6 +582,87 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
         desk.close()
 
 
+async def _engine_interruptions(directory: Path, clock: list) -> None:
+    """Unusable quotes, a corrected clock, sleep and an ended runner must neither mislead nor end a session needlessly."""
+    import sqlite3
+
+    from grande_alpha.execution.equity_ledger import ExecutionLeaseBusy
+    from grande_alpha.execution.mixed_engine import run_cycles
+
+    # A quote too wide or too old to trade on is no loss; the same price on a usable quote is.
+    for name, prices, lag, after in (("wide", (74.0, 86.0), .02, "RESPONSE_RECORDED"), ("old", (74.0, 74.02), 600, "RESPONSE_RECORDED"),
+                                     ("loss", (74.0, 74.02), .02, "RISK_BLOCKED")):
+        desk = _EngineFixture(directory / f"mark-{name}", clock, max_order_usd=100.0, max_daily_loss_usd=5.0)
+        try:
+            desk.trend(.006)
+            await desk.cycle("RESPONSE_RECORDED", "Entry failed")
+            usable, desk.broker.prices["TQQQ"], desk.broker.lags["TQQQ"] = desk.broker.prices["TQQQ"], prices, lag
+            await desk.cycle("RISK_BLOCKED", "A buy ignored an unusable or losing quote")
+            desk.broker.prices["TQQQ"], desk.broker.lags["TQQQ"] = usable, .02
+            await desk.cycle(after, f"The daily loss stop misread a {name} quote")
+        finally:
+            desk.close()
+
+    desk = _EngineFixture(directory / "interrupted", clock)
+    try:
+        desk.trend(.006)
+        await desk.cycle("RESPONSE_RECORDED", "Entry failed")
+        desk.advance(seconds=1)
+        snapshot = await desk.source.snapshot()
+        clock[0] -= timedelta(seconds=2)
+        result = await desk.engine.cycle(snapshot["request"], snapshot["theses"])
+        require(result["status"] == "WAITING_ON_DATA", f"Correcting a fast clock was not waited out: {result}")
+
+        def sleep(result):  # The clock moves on without the heartbeat that keeps the account lease.
+            statuses.append(result["status"])
+            clock[0] += timedelta(seconds=35)
+            if len(statuses) == 3:
+                desk.ledger.acquire_lease("FIXTURE-1234", "another engine", now=clock[0])
+
+        statuses = []
+        desk.advance(seconds=9)
+        try:
+            await run_cycles(desk.engine, desk.source.snapshot, poll_seconds=.05, max_cycles=9, cycle_reporter=sleep)
+        except ExecutionLeaseBusy:
+            pass
+        require(len(statuses) == 3 and len(desk.broker.orders) == 1, f"Sleep ended a session or shared its account: {statuses}")
+    finally:
+        desk.close()
+
+    control = WorkerControlStore(directory / "runner.db")
+    ending = asyncio.Event()
+
+    async def run(_state, *, recover):
+        await ending.wait()
+        raise asyncio.CancelledError
+
+    async def nothing():
+        return None
+
+    worker = SessionWorker(control, SimpleNamespace(run=run, stop_research=nothing, close=nothing))
+    try:
+        fields = dict.fromkeys(("account", "scope_digest", "candidate_path", "authorization_path", "earnings_database"), "x")
+        for user_stops, phase in ((True, "Stopped"), (False, "Error")):
+            control.review(**fields, poll_seconds=5)
+            worker._launch(control.start("x"), recover=False)
+            await asyncio.sleep(0)
+            if user_stops:
+                control.stop()
+            ending.set()
+            with patch.object(control, "stop", side_effect=control.stop if user_stops else sqlite3.OperationalError("disk full")):
+                await asyncio.wait([worker._task])
+                await asyncio.sleep(0)
+            require(worker.status()["phase"] == phase and bool(worker.status()["error"]) is not user_stops,
+                    f"The end of a session was misreported: {worker.status()}")
+            ending.clear()
+        worker._finished(worker._task, control.current().generation)
+        require(not worker.status()["running"] and "during a check" in worker.status()["error"],
+                f"A session that ended by itself gave no reason: {worker.status()}")
+    finally:
+        await worker.close()
+        control.close()
+
+
 async def check_engine(directory: Path) -> None:
     clock = [datetime(2026, 11, 4, 16, 0, tzinfo=UTC)]
 
@@ -593,5 +674,6 @@ async def check_engine(directory: Path) -> None:
         for name in modules:
             patches.enter_context(patch(f"grande_alpha.{name}.utc_now", new=lambda: clock[0]))
         patches.enter_context(patch("grande_alpha.execution.read_retry.asyncio", new=SimpleNamespace(sleep=immediate)))
-        for scenario in (_engine_position, _engine_open_order, _engine_reads, _engine_missing_data, _engine_unknown_order):
+        for scenario in (_engine_position, _engine_open_order, _engine_reads, _engine_missing_data, _engine_unknown_order,
+                         _engine_interruptions):
             await scenario(directory, clock)
