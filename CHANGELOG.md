@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.3 - 2026-12-25
+
+- `verify` no longer fails at random on a slower computer. One sign-in check allowed 0.3 seconds for
+  work that needs almost that long on a fast one.
+
 ## 0.24.2 - 2026-12-25
 
 **Live sessions**

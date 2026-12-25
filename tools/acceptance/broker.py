@@ -526,7 +526,8 @@ async def check_transport(directory: Path) -> None:
             for each in pair:
                 each.storage.oauth_context.token_expiry_time = 1.0
             prompts, before = len(browser), grants.count("refresh_token")
-            answers = await asyncio.gather(*(each.get_accounts() for each in pair), return_exceptions=True)
+            with patch.dict(robinhood_transport.TOOL_TIMEOUT_SECONDS, {"get_accounts": 5.0}):  # One waits for the other.
+                answers = await asyncio.gather(*(each.get_accounts() for each in pair), return_exceptions=True)
             require(answers == [[], []] and len(browser) == prompts and grants.count("refresh_token") == before + 2,
                     f"Two processes collided while refreshing the sign-in: {answers}")
             # A lock that is never freed is an outage: nothing is refreshed, and the sign-in survives.
