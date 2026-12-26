@@ -6,7 +6,9 @@ to December 2026, neither the live ETF rule nor the research rules showed an adv
 [wider search](historical/PROFIT_RESEARCH_2026-12-26.md) over ten years of minute prices and forty
 years of daily prices found no rule to replace them with. A
 [test on seven years of earnings reports and prices](historical/STOCK_RESEARCH_2026-12-26.md) found no
-reliable advantage in the live earnings rule or in 14 other stock rules. A
+reliable advantage in the live earnings rule or in 14 other stock rules. Nor did a
+[test of 30 rules that trade rarely](historical/LOW_TURNOVER_RESEARCH_2026-12-26.md), among them buying dips,
+funds that sell insurance against falls, and mixes of stocks, bonds and gold. A
 [test of gains for small accounts](historical/SMALL_ACCOUNT_RESEARCH_2026-12-26.md) lists two small ones,
 a Treasury-bill fund for idle cash and buyback offers that the owner accepts by hand, which was not tried at
 Robinhood. Neither is a trading rule. The mixed candidate combines timestamped
