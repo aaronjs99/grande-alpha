@@ -119,6 +119,10 @@ default. `--source csv` reads a local file. The unsupported Yahoo source (`--sou
 
 ## Broker session
 
+Live sessions work only in an active Robinhood **cash** account that allows Agentic trading. Review
+refuses any other type, including margin and limited margin, because every order would be blocked.
+Money from a sale can be spent again once it settles, normally on the next trading day.
+
 Open **Session → Broker session setup** and follow **Connect account → Set limits → Review → Start**.
 Choose your own account, allowed symbols, order and exposure caps, daily loss amount and recovery
 policy; the candidate template leaves financial limits unfilled. You may approve outside market

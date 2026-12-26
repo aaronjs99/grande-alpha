@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24.4 - 2026-12-26
+
+- Review and start refuse a Robinhood account that is inactive or not a cash account, and say why.
+  Before, setup and approval succeeded and then every order was blocked, including sales. The user
+  guide and README now state this requirement.
+- A [dated check on real prices](docs/historical/LIVE_RULE_REPLAY_2026-12-26.md) records that neither
+  the live ETF rule nor the research rules showed an advantage. No trading rule changed.
+- `verify` no longer fails when a busy computer is slow to start reopening a connection.
+
 ## 0.24.3 - 2026-12-25
 
 **Live sessions**
