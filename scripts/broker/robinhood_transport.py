@@ -13,6 +13,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import anyio
 import httpx
@@ -203,6 +204,7 @@ class RobinhoodTransport:
                 raise BrokerError(
                     "This non-interactive connection requires cached OAuth credentials"
                 )
+            callback.state = parse_qs(urlparse(url).query)["state"][0]
             await asyncio.to_thread(webbrowser.open, url, 2)
 
         async def callback_handler() -> tuple[str, str | None]:

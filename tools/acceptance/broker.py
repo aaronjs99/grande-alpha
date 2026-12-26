@@ -175,7 +175,9 @@ async def check_transport(directory: Path) -> None:
     import logging
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from urllib.parse import parse_qs, urlparse
+    from urllib.parse import parse_qs
+
+    import httpx
 
     from grande_alpha.broker import oauth, robinhood_transport
     from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError
@@ -280,8 +282,8 @@ async def check_transport(directory: Path) -> None:
             return
 
     browser, port_held = [], []
-    callback = SimpleNamespace(start=lambda: port_held.append(True), stop=port_held.clear, wait=lambda _timeout: (
-        "CODE", parse_qs(urlparse(browser[-1]).query)["state"][0]))
+    callback = SimpleNamespace(start=lambda: port_held.append(True), stop=port_held.clear,
+                               wait=lambda _timeout: ("CODE", callback.state))
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.handle_error = lambda *_args: None  # The timed-out request below drops its connection.
     threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
@@ -569,6 +571,11 @@ async def check_transport(directory: Path) -> None:
             await asyncio.wait_for(RobinhoodMCPBroker("http://127.0.0.1:9/mcp").connect(), 3)
         except LocalBrokerError as error:
             require(f"port {port}" in str(error), "A busy sign-in port was not explained")
+    # A browser that restores an earlier sign-in's tab asks this port for that page or for its icon.
+    waiting.state = "NEW"
+    for stray in ("favicon.ico", "callback?code=OLD&state=OLD", "?error=Spoofed"):
+        httpx.get(f"http://127.0.0.1:{port}/{stray}", trust_env=False)
+    require(not waiting._event.is_set(), "An older tab or another page ended the sign-in")
     waiting.stop()
     try:
         await asyncio.wait_for(waiter, .5)

@@ -374,7 +374,7 @@ class SessionStatus:
         self._activity_log.appendleft((LOG_COLORS.get(level, "#27343e"), f"{timestamp}  {message}"))
         self._show_activity()
         self.event_card.value.setText(message[:48] + ("…" if len(message) > 48 else ""))
-        self.event_card.value.setToolTip(message)
+        self.event_card.value.setToolTip(message.replace("<", "‹"))  # Qt would render HTML in a tooltip.
         self.desk.record_event({"error": "WARN", "warning": "WARN", "success": "BOOK"}.get(level, "INFO"), message)
 
     def _show_activity(self) -> None:

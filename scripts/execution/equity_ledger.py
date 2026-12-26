@@ -287,17 +287,16 @@ class EquityLedger:
             ).fetchall()
         return {row["order_id"] for row in rows}
 
-    def recent_fill_quantities(self, account: str, since: datetime) -> dict[str, float]:
-        """Net signed share change per symbol from fills executed at or after a time."""
+    def recent_fill_quantities(self, account: str, since: datetime) -> dict[str, tuple[float, float]]:
+        """Shares bought and shares sold per symbol in fills executed at or after a time."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT symbol,side,quantity FROM equity_v1_fills WHERE account=? AND executed_at>=?",
+                "SELECT symbol,TOTAL(CASE side WHEN 'buy' THEN quantity END) AS bought,"
+                "TOTAL(CASE side WHEN 'sell' THEN quantity END) AS sold FROM equity_v1_fills "
+                "WHERE account=? AND executed_at>=? GROUP BY symbol",
                 (account, since.astimezone(UTC).isoformat()),
             ).fetchall()
-        totals: dict[str, float] = {}
-        for row in rows:
-            totals[row["symbol"]] = totals.get(row["symbol"], 0) + row["quantity"] * (1 if row["side"] == "buy" else -1)
-        return totals
+        return {row["symbol"]: (row["bought"], row["sold"]) for row in rows}
 
     def add_blind_seconds(self, account: str, elapsed: dict[str, float]) -> dict[str, float]:
         """Accumulate time held without data; symbols not listed have data again and restart at zero."""

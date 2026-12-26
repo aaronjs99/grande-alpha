@@ -27,8 +27,12 @@ class ExecutionRiskMethods:
         pause = self._connection.execute(
             "SELECT * FROM loss_recovery WHERE account_number=?", (account_number,)
         ).fetchone()
-        if latched and (pause is None or (pause["cleared_at"] is not None and pause["loss_day"] != et_date)):
+        if latched and (pause is None or pause["loss_day"] != et_date):
             eligible = recovery_deadline(observed, recovery_delay, recovery_unit)
+            if pause is not None and pause["cleared_at"] is None:
+                # Another losing day renews a pause that still runs, and never shortens it.
+                running = pause["eligible_at"] and _parse_aware_utc(pause["eligible_at"], field="loss recovery deadline")
+                eligible = max(eligible, running) if eligible and running else None
             self._connection.execute(
                 "INSERT INTO loss_recovery VALUES(?,?,?,?,?,NULL) ON CONFLICT(account_number) "
                 "DO UPDATE SET scope_digest=excluded.scope_digest,loss_day=excluded.loss_day,"

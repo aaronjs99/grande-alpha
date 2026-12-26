@@ -248,7 +248,7 @@ class ResearchDesk(QWidget):
         clock = QTableWidgetItem(stamp)
         clock.setToolTip(at)
         item = QTableWidgetItem(f"[{kind}] {text}")
-        item.setToolTip(text)
+        item.setToolTip(text.replace("<", "‹"))  # Qt would render HTML in a tooltip.
         self.activity.setItem(row, 0, clock)
         self.activity.setItem(row, 1, item)
         self.activity.setRowHeight(row, 47)
