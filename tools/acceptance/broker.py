@@ -30,6 +30,7 @@ from grande_alpha.execution.session_runtime import BrokerSessionRuntime
 from grande_alpha.execution.session_worker import SessionWorker
 from grande_alpha.execution.worker_control import WorkerControlStore
 from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError, LocalControlServer
+from grande_alpha.strategy.mixed_portfolio import approval_evidence
 
 from .common import PAPER, rejected, require
 
@@ -667,7 +668,7 @@ async def check_control(directory: Path) -> None:
 
     draft = candidate_template()
     draft["scope"].update(
-        account_number="FIXTURE-ACCOUNT", allowed_symbols=["QQQ"], starts_at="2026-01-05T09:30:00-05:00",
+        account_number="FIXTURE-ACCOUNT", allowed_symbols=["AAPL"], starts_at="2026-01-05T09:30:00-05:00",
         max_order_usd=10, max_exposure_usd=100, max_daily_notional_usd=100, max_daily_loss_usd=5,
         max_orders=5, max_orders_per_minute=1, max_quote_age_seconds=5, max_spread_bps=10,
     )
@@ -704,7 +705,13 @@ async def check_control(directory: Path) -> None:
                                                                   allow_reopen=lambda _allowed: None)):
                 reviewed = await request("review", paths)
             require(needed in str(reviewed) if needed else reviewed["scope_digest"], f"A {state} {kind} account was reviewed wrongly: {reviewed}")
-        require(reviewed["evidence"] is None, "A review without TQQQ or SQQQ showed the evidence on their rule")
+        for symbols, shown in ((["QQQ"], (False, False)), (["SQQQ", "QQQ"], (True, False)),
+                               (["AAPL"], (False, True)), (["TQQQ", "AAPL"], (True, True))):
+            text = approval_evidence(symbols)
+            require(("no clear advantage of the TQQQ/SQQQ rule" in text, "no clear advantage of that rule" in text) == shown
+                    and text.endswith("afford to lose."),
+                    f"The review of {symbols} showed the evidence on the wrong rules: {text}")
+        require(reviewed["evidence"] == approval_evidence(scope.allowed_symbols), "A review left out the evidence on its rules")
         secret = "PRIVATE_TOKEN account=PRIVATE_ACCOUNT"
         for error in (BrokerError(secret), KeyError(secret), json.JSONDecodeError(secret, secret, 0)):
             with patch.object(runtime, "enable_research", side_effect=error):
@@ -896,10 +903,11 @@ async def check_control(directory: Path) -> None:
 
 
 async def check_exit(directory: Path) -> None:
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QLabel
 
-    from grande_alpha.ui.session_window import SessionWindow
+    from grande_alpha.ui.session_window import SessionWindow, StartApprovalDialog
 
     app = QApplication.instance() or QApplication([])
 
@@ -928,6 +936,19 @@ async def check_exit(directory: Path) -> None:
         window._update_monitor({"running": True, "last_cycle": {"status": "WAITING_ON_ORDER",
                                                                 "reasons": ["TQQQ buy is pending_approval"]}}, "Running")
         require("TQQQ buy is pending approval" in window.monitor_cycle_time.text(), "The monitor hid why a session waits")
+
+        dialog = StartApprovalDialog(window, {"scope_digest": "a" * 64, "evidence": "PAST RESULTS"})
+        require(any("PAST RESULTS" in label.text() for label in dialog.findChildren(QLabel)),
+                "The approval window left out what past prices showed")
+        dialog.show()
+        QTest.keyClicks(dialog.entry, dialog.phrase[:-1])
+        early = dialog.approve_button.isEnabled()
+        QTest.keyClicks(dialog.entry, dialog.phrase[-1])
+        QTest.keyClick(dialog.entry, Qt.Key.Key_Return)
+        require(not early and dialog.approve_button.isEnabled() and dialog.isVisible(),
+                "Enter or an incomplete phrase could approve real-money trading")
+        dialog.close()
+
         window._worker_seen = True
         requests, closed = [], []
 

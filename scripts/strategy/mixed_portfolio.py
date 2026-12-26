@@ -15,9 +15,11 @@ from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
 
 ETFS = frozenset({"TQQQ", "SQQQ"})
-# Shown before each live approval; see docs/historical/PROFIT_RESEARCH_2026-12-26.md.
-ETF_EVIDENCE = ("Ten years of prices showed no clear advantage of the TQQQ/SQQQ rule over a steady holding of the "
-                "same average size, and every order costs money. Use only money you can afford to lose.")
+# Shown before each live approval; see PROFIT_RESEARCH and STOCK_RESEARCH, 2026-12-26, in docs/historical.
+ETF_EVIDENCE = "Ten years of prices showed no clear advantage of the TQQQ/SQQQ rule over a steady holding of the same average size."
+STOCK_EVIDENCE = ("GRANDE buys a stock only after you enter its earnings report. A test on seven years of reports, "
+                  "with far fewer price checks than GRANDE makes, showed no clear advantage of that rule over an "
+                  "index fund.")
 # A holding worth this much or less may be too small to sell, so it counts as flat.
 RESIDUE_USD = .01
 # Longest a position is held without usable market data, in regular-session minutes.
@@ -46,6 +48,14 @@ def symbols_without_data(payload: dict[str, Any]) -> set[str]:
     listed, market = payload.get("data_unavailable"), payload.get("market")
     no_regime = isinstance(market, dict) and market.get("regime") == "unavailable"
     return (set(listed) if isinstance(listed, dict) else set()) | (ETFS if no_regime else set())
+
+
+def approval_evidence(symbols) -> str:
+    """What past prices say about the rules that may trade these symbols."""
+    symbols = set(symbols)
+    parts = [ETF_EVIDENCE] if symbols & ETFS else []
+    parts += [STOCK_EVIDENCE] if symbols - ETFS - {"QQQ"} else []
+    return " ".join([*parts, "Every order costs money. Use only money you can afford to lose."])
 
 
 def blind_hold_limit(payload: dict[str, Any], symbol: str) -> int:

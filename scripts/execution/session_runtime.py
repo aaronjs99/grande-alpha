@@ -35,7 +35,7 @@ from grande_alpha.execution.standing import validate_contract
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission, WorkerState
 from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.worker_research import WorkerResearch
-from grande_alpha.strategy.mixed_portfolio import ETF_EVIDENCE, ETFS
+from grande_alpha.strategy.mixed_portfolio import approval_evidence
 
 CONNECT_CLOSE_SECONDS = 12.0
 # The broker's order list may trail an attempt that did arrive.
@@ -195,7 +195,7 @@ class BrokerSessionRuntime:
             "expires_at": scope.expires_at.isoformat() if scope.expires_at else None,
             "replaces_approval": self._holds_other_approval(
                 Path(payload["authorization_path"]), mixed_candidate_digest(scope, policy, thresholds)),
-            "evidence": ETF_EVIDENCE if ETFS & set(scope.allowed_symbols) else None,
+            "evidence": approval_evidence(scope.allowed_symbols),
             "orders_submitted": False,
         }
 
