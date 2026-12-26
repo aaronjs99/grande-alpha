@@ -15,3 +15,4 @@ the dated records below do not certify that integration or live execution.
 - [Real-price check of the live ETF rule, 2026-12-26](LIVE_RULE_REPLAY_2026-12-26.md)
 - [Search for a better rule, 2026-12-26](PROFIT_RESEARCH_2026-12-26.md)
 - [Test of the earnings rule and of stock picking, 2026-12-26](STOCK_RESEARCH_2026-12-26.md)
+- [Test of gains that only a small account can get, 2026-12-26](SMALL_ACCOUNT_RESEARCH_2026-12-26.md)
