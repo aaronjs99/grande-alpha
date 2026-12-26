@@ -53,8 +53,10 @@ def _check_controls(window) -> None:
     from PySide6.QtWidgets import QApplication, QPushButton
 
     from grande_alpha.ui.candidate_editor import CandidateEditor
+    from grande_alpha.ui.themes import fit_screen
 
     editor = CandidateEditor(window.data_dir, window)
+    fit_screen(editor, 9999, 9999)
     room = window.screen().availableSize()
     require(all(room.expandedTo(opened.size()) == room for opened in (window, editor)), "A window opened larger than the screen")
     for control, value in ((window.poll_seconds, window.poll_seconds.value), (window.paper_source, window.paper_source.currentIndex),
@@ -108,6 +110,10 @@ async def _check_live_session(directory: Path) -> None:
     require("ended by itself" in window.status_notice.text() and window.status_notice.property("attention") is True
             and "time window" in window.monitor_summary.text() and len(shown) == 1, "A session that ended by itself looked normal")
     require("FIXTURE TERMS" not in window.review_summary.toPlainText(), "An ended session left its terms on screen")
+    window._can_review = lambda: True
+    window._render_review({"account_masked": "FIXTURE TERMS", "scope_digest": "a", "generation": 3})
+    await window._review()
+    require("FIXTURE TERMS" not in window.review_summary.toPlainText(), "A refused review left the earlier terms on screen")
     window._closing = True
     window.close()
 
