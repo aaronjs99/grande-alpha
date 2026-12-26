@@ -44,7 +44,6 @@ class AgentSettings:
     equity_symbols: tuple[str, ...] = ("QQQ", "TQQQ", "SQQQ")
     # Empty means discover Robinhood's supported USD pairs, then rotate bounded batches.
     crypto_symbols: tuple[str, ...] = ()
-    scan_id: str = ""
     interval_seconds: int = 5
     local_ai_model: str = ""
     local_ai_enabled: bool = False
@@ -57,13 +56,12 @@ class AgentSettings:
     news_enabled: bool = False
     social_enabled: bool = False
     paper_strategy: str = "legacy"
-    paper_entries_paused: bool = False
     paper_max_positions: int = MAX_PAPER_POSITIONS
     paper_max_exposure_pct: int = MAX_PAPER_EXPOSURE_PCT
 
     def validate(self) -> None:
-        if type(self.paper_entries_paused) is not bool or type(self.local_ai_enabled) is not bool:
-            raise ValueError("AI and paper pause settings must be true or false")
+        if type(self.local_ai_enabled) is not bool:
+            raise ValueError("The AI setting must be true or false")
         if type(self.paper_max_positions) is not int or not 1 <= self.paper_max_positions <= MAX_PAPER_POSITIONS:
             raise ValueError("Adaptive paper positions must be between 1 and 4")
         if type(self.paper_max_exposure_pct) is not int or not 5 <= self.paper_max_exposure_pct <= MAX_PAPER_EXPOSURE_PCT:
@@ -84,8 +82,6 @@ class AgentSettings:
         for symbols in (self.equity_symbols, self.crypto_symbols):
             if parse_symbols(",".join(symbols)) != symbols:
                 raise ValueError("Agent symbols must be unique uppercase tickers")
-        if not isinstance(self.scan_id, str) or len(self.scan_id) > 128 or any(c.isspace() for c in self.scan_id):
-            raise ValueError("Saved scan ID must contain at most 128 characters without whitespace")
         if self.local_ai_enabled and not re.fullmatch(r"[\w./:\-]{1,120}", self.local_ai_model):
             raise ValueError("Enter the name of an installed local Ollama model")
         for value in (self.max_quote_age_seconds, self.equity_max_spread_bps, self.crypto_max_spread_bps):

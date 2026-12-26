@@ -64,5 +64,4 @@ class Position:
 class EquityTradability:
     symbol: str
     tradeable: bool
-    all_day_tradeable: bool
     extended_hours_fractional_tradeable: bool

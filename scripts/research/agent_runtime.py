@@ -41,7 +41,6 @@ from grande_alpha.strategy.paper import (
     ADAPTIVE_POLICY,
     adaptive_decision,
     limit_entries,
-    pause_entries,
 )
 
 MARKET_WORKER_TIMEOUT_SECONDS = 35.0
@@ -56,7 +55,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         equity_quotes: Callable[[list[str]], Awaitable[dict[str, Quote]]],
         crypto_pairs: Callable[[], Awaitable[list[Instrument]]],
         crypto_quotes: Callable[[list[Instrument]], Awaitable[dict[str, Quote]]],
-        equity_scan: Callable[[str], Awaitable[list[Instrument]]],
         connected: Callable[[], bool],
         log: Callable,
         clock: Callable[[], datetime] = utc_now,
@@ -68,7 +66,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         self._equity_quotes = equity_quotes
         self._crypto_pairs = crypto_pairs
         self._crypto_quotes = crypto_quotes
-        self._equity_scan = equity_scan
         self._connected = connected
         self._log = log
         self._clock = clock
@@ -156,7 +153,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                                      "sampling_policy": PAPER_SAMPLING_POLICY if adaptive else "rotating-quotes-v1",
                                      "paper_max_positions": settings.paper_max_positions,
                                      "paper_max_exposure_pct": settings.paper_max_exposure_pct,
-                                     "paper_entries_paused": settings.paper_entries_paused,
                                      "continuous": source == "broker_quotes"})
         self.paper_source = source
         self._background_tasks = set()
@@ -306,10 +302,6 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
             instruments, quotes = demo_market(asset_class, cycle)
         elif asset_class == AssetClass.EQUITY:
             instruments = [Instrument(asset_class, symbol) for symbol in settings.equity_symbols]
-            if settings.scan_id:
-                progress("Loading stock scan")
-                instruments += await self._equity_scan(settings.scan_id)
-            instruments = list({item.key: item for item in instruments}.values())
         else:
             # Pair halts and restrictions are refreshed on every cycle.
             progress("Loading crypto pairs")
@@ -411,14 +403,12 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 item = replace(item, buy_allowed=item.buy_allowed and supported, source_context=context,
                                action="hold" if item.action == "buy" and not supported else item.action, reason=reason)
             result.append(item)
-        result = limit_entries(result, self.paper.state, self.settings) if self.adaptive_paper else result
-        return pause_entries(result, self.settings.paper_entries_paused) if self.paper_source else result
+        return limit_entries(result, self.paper.state, self.settings) if self.adaptive_paper else result
 
     def _consume_paper(self, decisions, settings):
         # Use current controls even if this quote cycle started before the user applied them.
         if self.adaptive_paper:
             decisions = limit_entries(decisions, self.paper.state, self.settings)
-        decisions = pause_entries(decisions, self.settings.paper_entries_paused)
         before = self.paper.state['fill_count']
         self.paper.consume(decisions, self._now(), settings.max_quote_age_seconds)
         for fill in self.paper.state['fills']:

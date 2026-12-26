@@ -16,6 +16,7 @@ from .common import rejected, require
 async def check_history(directory: Path) -> None:
     import httpx
 
+    from grande_alpha.application.gate_guidance import gate_detail
     from grande_alpha.research.alpaca_history import AlpacaHistoricalDataProvider
 
     calls = []
@@ -39,6 +40,9 @@ async def check_history(directory: Path) -> None:
     require(len(calls) == 2 and len(bundle.frames) == 30, "History lost symbols across pagination")
     require(bundle.provenance.provider == "Alpaca" and not bundle.provenance.evidence_eligible,
             "History invented data rights or source identity")
+    advice = gate_detail({"name": "Historical source", "observed": "kind=community_unattested"})
+    require("--manifest PATH" in advice and "--source remote" not in advice,
+            "Evidence guidance recommended a download that can never count as evidence")
     require("PRIVATE_SECRET" not in provider.cache_path.read_text(), "History cache contains credentials")
     cached = await provider.fetch(60, "1m")
     require(cached.dataset_hash == bundle.dataset_hash and len(calls) == 2, "Saved history was downloaded again")
@@ -146,7 +150,7 @@ async def _paper_cadence(quote_seconds: int, slow_after: int = 0) -> list[str]:
         return {}
 
     ledger = PaperLedger()
-    runtime = AgentRuntime(equity_quotes=quotes, crypto_pairs=empty, crypto_quotes=empty, equity_scan=empty,
+    runtime = AgentRuntime(equity_quotes=quotes, crypto_pairs=empty, crypto_quotes=empty,
                            connected=lambda: True, log=lambda *_a, **_k: None,
                            clock=lambda: clock[0], paper=ledger)
     runtime.start_paper(AgentSettings(equity_symbols=("ABC",), paper_strategy="adaptive"), "broker_quotes")

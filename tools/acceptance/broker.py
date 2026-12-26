@@ -90,7 +90,7 @@ async def check_broker(directory: Path) -> None:
 
     saved = []
     agent = AgentRuntime(equity_quotes=unavailable, crypto_pairs=empty, crypto_quotes=unavailable,
-                         equity_scan=empty, connected=lambda: True,
+                         connected=lambda: True,
                          log=lambda *args, **_kwargs: saved.append(args))
     try:
         await agent.cycle()
@@ -121,7 +121,7 @@ async def check_broker(directory: Path) -> None:
 
     broker = SimpleNamespace(connected=True, get_accounts=accounts, get_quotes=quotes,
                              discover_crypto=empty, get_crypto_quotes=quotes,
-                             discover_equities=empty, disconnect=empty)
+                             disconnect=empty)
     control = WorkerControlStore(directory / "quote-only.db")
     runtime = BrokerSessionRuntime(directory, control=control)
     runtime.broker = broker

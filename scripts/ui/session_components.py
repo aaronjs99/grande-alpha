@@ -123,16 +123,16 @@ class StartApprovalDialog(QDialog):
         self.entry.setPlaceholderText("No approval is created until the phrase matches")
         layout.addWidget(self.entry)
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok
-        )
-        self.approve_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self.approve_button.setText("Approve and start")
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        # An Ok button would become the default; Enter must never start real-money trading.
+        self.approve_button = buttons.addButton("Approve and start", QDialogButtonBox.ButtonRole.ApplyRole)
+        self.approve_button.clicked.connect(self.accept)
+        for button in buttons.buttons():
+            button.setAutoDefault(False)
         self.approve_button.setObjectName("primary")
         self.approve_button.setEnabled(False)
         self.entry.textChanged.connect(
             lambda text: self.approve_button.setEnabled(text.strip() == self.phrase)
         )
-        buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

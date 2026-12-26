@@ -15,7 +15,7 @@ Use Windows 10 or 11 and Python 3.11 or 3.12. From the repository root in PowerS
 
 `setup` uses the selected system Python; a persistent virtual environment is not required. The
 desktop package is optional for command-line use: install the core package without the desktop
-extra and run `grande-alpha-cli --help`. Opening the desktop does not start the worker or connect a
+extra and run `.\grande.ps1 cli --help`. Opening the desktop does not start the worker or connect a
 broker. Broker access begins only after Connect and the broker's own consent.
 
 `.\grande.ps1 install` runs setup and adds desktop and Start Menu shortcuts that start Python
@@ -253,10 +253,12 @@ Application records are stored under the current Windows user's `GRANDEAlpha` ap
 directory. Preserve the databases when upgrading: they contain order identities, fills, risk
 history, and research evidence. Alpha Vantage access keys use credential storage or a process
 environment variable; never paste them into issues or examples. Warning and error notifications
-are kept in the local inbox; view them with `grande-alpha-cli records notifications --unread`.
-They are not sent by email. `broker forget` removes the stored Robinhood sign-in once no worker is
-running; see [privacy](../PRIVACY.md) for each service contacted and how to remove its credentials.
-The app is free: it has no checkout, licence check or paid plan.
+are kept in the local inbox; view them with
+`.\grande.ps1 cli records notifications --unread`. They are not sent by email.
+`broker forget` removes the stored Robinhood sign-in once no worker is running; see
+[privacy](../PRIVACY.md) for each service contacted and how to remove its credentials.
+The app is free: it has no checkout, licence check or paid plan. Pro is a roadmap, shown by
+`config plans`; nothing is sold.
 
 ## Safety and account responsibilities
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.24.7 - 2026-12-26
+
+**Desktop**
+
+- Session details say why no order was placed. After a daily loss stop with manual recovery, they name
+  the `session recovery-ack` command; until now nothing said that buying stays off.
+- A live session that ends by itself, for example because its time window is over, is shown in amber
+  with the reason, and says that holdings are no longer managed. A window hidden in the tray sends a
+  notification.
+- **Connect Robinhood** says that a sign-in page may be waiting in the browser.
+- The approved limits stay visible while a session runs. A refused second review no longer leaves the
+  old limits on screen as if they were ready to approve.
+- Windows open no larger than the screen, so the buttons at the bottom stay reachable on a laptop.
+- Tab leaves tables, the selected control is visible, and pale texts and green buttons have more
+  contrast. Enter no longer triggers **Approve and start**.
+
+**Commands and guides**
+
+- The evidence report no longer recommends downloading data that can never pass its own check. It
+  names the import and audit steps that can.
+- Guides and messages use `.\grande.ps1 cli`, because the installed programs are normally not on PATH.
+- `config glossary` no longer explains screens that do not exist, and long number lists are gone from
+  `--help`.
+- Removed code and database tables that nothing used. Existing databases are not changed.
+
 ## 0.24.6 - 2026-12-26
 
 **Live sessions**

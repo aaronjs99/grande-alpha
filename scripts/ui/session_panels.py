@@ -25,6 +25,10 @@ from PySide6.QtWidgets import (
 
 from grande_alpha.execution.worker_control import MAX_POLL_SECONDS
 
+SIGN_IN_PROMPT = (
+    "Connecting… Your browser may open a Robinhood page, possibly behind this window. Finish signing in there "
+    "within five minutes, then return here."
+)
 REVIEW_PROMPT = (
     "The worker will verify the exact Agentic account and return the account, symbols, "
     "time window, risk limits, allocation policy, and earnings thresholds."
@@ -86,6 +90,7 @@ class SessionPanelBuilder:
         self.monitor_cycle_time = QLabel("")
         self.monitor_cycle_time.setObjectName("settingsDescription")
         self.monitor_cycle_time.setWordWrap(True)
+        self.monitor_cycle_time.setTextFormat(Qt.TextFormat.PlainText)  # It quotes the broker's order state.
 
         data_heading = QLabel("Market data")
         data_heading.setObjectName("settingsDescription")

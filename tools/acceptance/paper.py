@@ -55,6 +55,8 @@ def _check_controls(window) -> None:
     from grande_alpha.ui.candidate_editor import CandidateEditor
 
     editor = CandidateEditor(window.data_dir, window)
+    room = window.screen().availableSize()
+    require(all(room.expandedTo(opened.size()) == room for opened in (window, editor)), "A window opened larger than the screen")
     for control, value in ((window.poll_seconds, window.poll_seconds.value), (window.paper_source, window.paper_source.currentIndex),
                            (editor.recovery_unit, editor.recovery_unit.currentIndex)):
         before = value()
@@ -73,6 +75,41 @@ def _check_controls(window) -> None:
     chat.show()
     require([button.text() for button in chat.findChildren(QPushButton) if button.isDefault()] == ["Send"], "Enter in chat does not send")
     chat.hide()
+
+
+async def _check_live_session(directory: Path) -> None:
+    """The window explains what a live session is doing."""
+    from grande_alpha.ui.session_window import SessionWindow
+
+    window = SessionWindow(directory, auto_probe=False)
+    window.status_timer.stop()
+    live = {"running": True, "phase": "Running", "connected": True, "account": "FIXTURE", "scope_digest": "a", "generation": 2}
+    idle, texts = {**live, "running": False, "connected": False}, []
+
+    async def sign_in(_operation, _payload, **_options):
+        window._apply_status(idle)  # The timer goes on polling meanwhile.
+        texts.append(window.connect_detail.text() + window.status_notice.text())
+        raise RuntimeError("Fixture sign-in ended")
+
+    window._apply_status(idle)
+    window._request, window._launcher = sign_in, lambda *_args, **_options: None
+    await window._connect()
+    require(texts[0].count("browser") == 2, f"A waiting sign-in looked like a failed connection: {texts}")
+    window._review_result = {"account_masked": "FIXTURE TERMS", "scope_digest": "a", "generation": 1}
+    window._render_review(window._review_result)
+    window._apply_status({**live, "last_cycle": {"status": "RISK_BLOCKED", "reasons": ["DAILY_LOSS_STOP"]}})
+    require("FIXTURE TERMS" in window.review_summary.toPlainText() and "running" in window.start_summary.text()
+            and window._review_result is None and not window.start_button.isEnabled(), "A started session hid its terms or looked unstarted")
+    require("daily loss stop" in window.monitor_cycle_time.text() and "recovery-ack" in window.monitor_cycle_time.text(),
+            "The window hid why nothing is bought")
+    shown = []
+    window._tray_icon = SimpleNamespace(showMessage=lambda *text: shown.append(text))
+    window._apply_status({**live, "running": False, "phase": "Error", "error": "The approved time window has ended", "generation": 3})
+    require("ended by itself" in window.status_notice.text() and window.status_notice.property("attention") is True
+            and "time window" in window.monitor_summary.text() and len(shown) == 1, "A session that ended by itself looked normal")
+    require("FIXTURE TERMS" not in window.review_summary.toPlainText(), "An ended session left its terms on screen")
+    window._closing = True
+    window.close()
 
 
 def check_journal(directory: Path, paper: dict) -> dict:
@@ -127,6 +164,7 @@ async def check_paper(directory: Path) -> None:
             _check_themes(window, failure)
             require(window.setup_banner.text() == failure and not window.setup_banner.isHidden(), "Setup hid a failure started there")
             _check_controls(window)
+            await _check_live_session(directory)
             await window._start_paper()
             require(window.banner.isHidden() and not window.banner.text(), "A new paper start kept an old error on screen")
             await asyncio.wait_for(runtime.research.agent._task, timeout=8)

@@ -31,7 +31,7 @@ accepts a recorded `HistoricalBundle`, row count, requested date range, and opti
 reference clock. It returns the existing read-only readiness report without importing
 the CLI or opening a broker/database. `interfaces/cli/runtime_trace_commands.py` owns
 runtime-trace argument registration, file adapters, and presentation; `data_commands.py`
-retains general dataset commands and compatibility imports for its existing trace helpers.
+holds the general dataset commands.
 
 The desktop and CLI use one user-owned hidden worker. Attended ETF and live-shadow modes were
 retired; historical research and offline replay records remain. Source checks do not establish an

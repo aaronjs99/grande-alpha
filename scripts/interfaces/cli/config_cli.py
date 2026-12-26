@@ -49,7 +49,7 @@ def add_config_commands(root_commands) -> None:
 
     from grande_alpha.interfaces.cli.research_commands import command_glossary, command_plans
 
-    glossary = commands.add_parser("glossary", help="Search the same definitions used by the GUI")
+    glossary = commands.add_parser("glossary", help="Search definitions of trading and research terms")
     glossary.add_argument("query", nargs="?")
     output_options(glossary)
     glossary.set_defaults(func=command_glossary)

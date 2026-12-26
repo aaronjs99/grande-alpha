@@ -325,17 +325,16 @@ async def _engine_reads(directory: Path, clock: list) -> None:
 
     # Discovery problems are described in GRANDE's own words, which status may show.
     async def unusable(_name, _arguments):
-        return {"result": {"scan_id": "saved", "results": [{"instrument_type": "EQUITY"}]}, "results": [7]}
+        return {"results": [7]}
 
     real._call = unusable
-    real._tools = {"run_scan": {"properties": {"scan_id": {}}}, "get_currency_pairs": {"properties": {"limit": {}}}}
-    for action, words in ((real.discover_crypto, "non-object row"), (lambda: real.discover_equities("saved"), "scan ticker")):
-        try:
-            await action()
-        except LocalBrokerError as error:
-            require(words in str(error), f"A discovery problem was described wrongly: {error}")
-        else:
-            raise AssertionError("A malformed discovery response was accepted")
+    real._tools = {"get_currency_pairs": {"properties": {"limit": {}}}}
+    try:
+        await real.discover_crypto()
+    except LocalBrokerError as error:
+        require("non-object row" in str(error), f"A discovery problem was described wrongly: {error}")
+    else:
+        raise AssertionError("A malformed discovery response was accepted")
 
 
 async def _engine_missing_data(directory: Path, clock: list) -> None:

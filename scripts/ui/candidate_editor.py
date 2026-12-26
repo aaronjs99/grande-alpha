@@ -33,6 +33,7 @@ from grande_alpha.execution.candidate_profile import (
 )
 from grande_alpha.execution.equity_execution import symbol_valid
 from grande_alpha.strategy.mixed_portfolio import AllocationPolicy
+from grande_alpha.ui.themes import fit_screen
 
 # A field in an accepted 64 KiB candidate must fit without silent truncation.
 MAX_FIELD_CHARS = 65_536
@@ -109,7 +110,7 @@ class CandidateEditor(QDialog):
         check_candidate_shape(self.original)
         self.setWindowTitle("GRANDE · Prepare broker session")
         self.setMinimumSize(340, 440)
-        self.resize(610, 730)
+        fit_screen(self, 610, 730)
         layout = QVBoxLayout(self)
         note = QLabel("Prepare a candidate. Review and Start happen separately.")
         note.setWordWrap(True)

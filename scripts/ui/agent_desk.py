@@ -43,8 +43,8 @@ class ActivityDelegate(QStyledItemDelegate):
         opts.text = ""
         style = opts.widget.style() if opts.widget else QApplication.style()
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opts, painter, opts.widget)
-        shade = color({"RISK": "#a77924", "WARN": "#b74b63", "FILL": "#16845e", "IDEA": "#16845e",
-                       "BOOK": "#9273c8"}.get(tag, "#566e7c"))
+        shade = color({"RISK": "#8a6118", "WARN": "#a83f57", "FILL": "#127350", "IDEA": "#127350",
+                       "BOOK": "#7652b4"}.get(tag, "#566e7c"))
         painter.save()
         badge_y = option.rect.top() + (5 if separator else (option.rect.height() - 17) / 2)
         badge = QRectF(option.rect.left() + 5, badge_y, 46, 17)

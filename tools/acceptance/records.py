@@ -154,6 +154,10 @@ def check_records(directory: Path) -> None:
         rejected(lambda: load_config(saved))
     saved.write_text(json.dumps({"cadence_version": 6, "poll_seconds": 2.0, **retired}), encoding="utf-8")
     original = saved.read_bytes()
+    try:
+        load_config(saved)
+    except RuntimeError as error:
+        require("grande.ps1 cli config upgrade" in str(error), "The upgrade hint names a command that setup leaves off PATH")
     require(upgrade_config(saved).read_bytes() == original and load_config(saved).data.poll_seconds == 2
             and "broker" not in load_json(saved, max_bytes=65_536), "An old flat configuration did not upgrade")
 

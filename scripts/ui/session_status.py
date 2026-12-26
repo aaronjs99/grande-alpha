@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
@@ -11,9 +12,10 @@ from typing import Any
 from grande_alpha.execution.worker_status import disconnected_worker_status, outdated_worker
 from grande_alpha.ui.research_desk import money
 from grande_alpha.ui.session_components import display_value
+from grande_alpha.ui.session_panels import SIGN_IN_PROMPT
 from grande_alpha.ui.themes import color
 
-LOG_COLORS = {"success": "#16845e", "warning": "#825a12", "error": "#b74b63"}
+LOG_COLORS = {"success": "#127350", "warning": "#825a12", "error": "#a83f57"}
 
 
 class SessionStatus:
@@ -24,6 +26,14 @@ class SessionStatus:
             and self._status.get('broker_context_seen') is False
             and not any(self._status.get(key) for key in ('account', 'scope_digest', 'last_cycle', 'last_data_at'))
         )
+
+    @staticmethod
+    def _session_end(status: dict[str, Any]) -> str:
+        """Why the last live session ended without Stop; empty for any other state."""
+        if status.get("phase") not in {"Error", "Recovery blocked"} or not status.get("error"):
+            return ""
+        return (f"Trading ended by itself. {status['error']}. Any holdings and open orders stay at the broker and are "
+                "no longer managed; check them there.")
 
     def _schedule_status(self) -> None:
         if self._status_in_flight or self._closing:
@@ -71,9 +81,10 @@ class SessionStatus:
         age = self._age_text(self._last_status_at)
         previous = f"Last worker response {age}. " if age is not None else ""
         guidance = previous + status["guidance"]
-        self._set_status_notice("Worker unavailable · " + (
+        first_run = status.get("control_record") == "missing" and self._last_status_at is None
+        self._set_status_notice("○ Not started yet · open session setup to begin" if first_run else "Worker unavailable · " + (
             "local stop saved" if status.get("local_stop_recorded") is True else "trading unverified"
-        ), attention=True)
+        ), attention=not first_run)
         self.status_notice.setToolTip(guidance)
         self.recovery_detail.setText(guidance)
         self.connect_detail.setText(status["guidance"])
@@ -115,13 +126,19 @@ class SessionStatus:
             if self._paper_only_worker() else
             "Worker status received just now. Verify orders and holdings with the broker."
         )
-        if self._review_result is not None:
-            reviewed_scope = self._review_result.get("scope_digest")
-            worker_scope = status.get("scope_digest")
-            if (reviewed_scope != worker_scope
-                    or self._review_result.get("generation") != incoming_generation):
-                self._invalidate_review("Worker scope or control generation changed; review again")
         running = status.get("running") is True
+        if self._review_result is not None:
+            same_scope = self._review_result.get("scope_digest") == status.get("scope_digest")
+            if running and same_scope:
+                self._review_result = None  # This start used it up; its terms stay on screen while the session runs.
+                if self._approval_dialog is not None:
+                    self._approval_dialog.reject()
+            elif not same_scope or self._review_result.get("generation") != incoming_generation:
+                self._invalidate_review("Worker scope or control generation changed; review again")
+        if running:
+            self.start_summary.setText("A session is running under the terms you approved. STOP blocks new orders.")
+        elif was_running:
+            self._invalidate_review("Session ended")
         connected = status.get("connected") is True
         phase = str(status.get("phase") or ("Running" if running else "Stopped"))
         self.worker_card.value.setText("RUNNING" if running else "READY")
@@ -169,7 +186,7 @@ class SessionStatus:
         if phase != previous_phase and previous_phase is not None:
             self._log("info", f"Worker phase: {phase}")
         if error and error != previous_error:
-            self._show_error(f"Worker reported: {error}")
+            self._show_error(self._session_end(status) or f"Worker reported: {error}")
         self._refresh_controls()
 
     def _update_monitor(self, status: dict[str, Any], phase: str) -> None:
@@ -181,7 +198,7 @@ class SessionStatus:
             self.monitor_data.setText("Broker market data not requested")
             return
         if not running:
-            self.monitor_summary.setText("Start a session to monitor it here.")
+            self.monitor_summary.setText(self._session_end(status) or "Start a session to monitor it here.")
         elif phase == "Waiting for market":
             self.monitor_summary.setText(
                 "Waiting for the supported market window. The worker stays active but does not "
@@ -199,7 +216,7 @@ class SessionStatus:
                 "NO_TICKET": "No portfolio change needed",
                 "THESIS_NOT_VALID": "Entry skipped — research condition not met",
                 "BELOW_MINIMUM": "No order — below the minimum size",
-                "RISK_BLOCKED": "Risk controls blocked a new order",
+                "RISK_BLOCKED": "Risk controls blocked an order",
                 "RESPONSE_RECORDED": "Broker response recorded",
                 "WAITING_ON_ORDER": "Waiting for an open order to finish",
                 "WAITING_ON_POSITION": "Waiting for a fill to appear in holdings",
@@ -211,8 +228,15 @@ class SessionStatus:
             label = labels.get(cycle["status"], "Strategy check completed")
             self.monitor_cycle.setText(label)
             cycle_time = self._age_text(cycle.get("at"))
+            reasons = "; ".join(str(reason) for reason in cycle.get("reasons") or ())
+            # Codes such as TQQQ: QUOTE_NOT_EXECUTABLE become words; the symbol stays as it is.
+            why = re.sub(r"[A-Z]+(?:_[A-Z]+)+", lambda code: code[0].replace("_", " ").lower(), reasons)
             self.monitor_cycle_time.setText(
-                f"Last check {cycle_time}. "
+                (f"Reason: {why}. " if why else "")
+                + ("Nothing is bought for the rest of that day, then until the recovery delay ends or, with manual recovery, "
+                   "until you run `session recovery-ack` in the command line. Sales can still run. "
+                   if "DAILY_LOSS_STOP" in reasons else "")
+                + f"Last check {cycle_time}. "
                 + (
                     "The broker response is not a fill confirmation."
                     if cycle.get("submitted") is True
@@ -286,7 +310,10 @@ class SessionStatus:
         if getattr(self, "_connect_action", None) is not None:
             self._connect_action.setEnabled(can_connect)
         self.refresh_status_button.setEnabled(not self._status_in_flight and not self._exit_in_flight)
-        self.connect_button.setText("Connected" if connected else "Connect Robinhood")
+        self.connect_button.setText("Connecting…" if self._connecting else "Connected" if connected else "Connect Robinhood")
+        if self._connecting and not running:
+            self.connect_detail.setText(SIGN_IN_PROMPT)
+            self._set_status_notice("○ Connecting · finish signing in to Robinhood in your browser")
         can_prepare = not running and not transition_busy
         self.limits_group.setEnabled(can_prepare)
         self.new_candidate_button.setEnabled(can_prepare)
@@ -295,7 +322,7 @@ class SessionStatus:
         self.start_button.setEnabled(
             bool(reviewed_scope) and connected and not running and not transition_busy
         )
-        self.start_button.setText("Approve and start" if reviewed_scope else "Review first")
+        self.start_button.setText("Running" if running else "Approve and start" if reviewed_scope else "Review first")
         self.research_button.setEnabled(
             connected and bool(self._status.get("account")) and not transition_busy
             and not self._research_busy and not self._status.get("running")
@@ -332,16 +359,18 @@ class SessionStatus:
             mode = "Paper" if paper.get("active") is True else "Research"
             trading = self._status.get("running") is True
             active = trading or report.get("running") is True
+            ended = not active and bool(self._session_end(self._status))
             self._set_status_notice(
                 f"● Trading · {self._status.get('phase') or 'Running'}" if trading else
                 f"● {mode} · {report.get('phase') or 'Running'}" if report.get("running") is True else
+                "○ Trading ended by itself · check session details" if ended else
                 "○ Paper error · check session details" if paper and report.get("phase") == "Error" else
                 "○ Paper disconnected · reconnect to resume" if paper and report.get("phase") == "Disconnected" else
                 "○ Demo complete · paper saved" if paper.get("source") == "demo" and report.get("phase") == "Demo complete" else
                 "○ Paper stopped · saved" if paper.get("session_id") else
                 "○ Connected · trading stopped" if self._status.get("connected") is True else
                 "○ Worker ready · broker not connected",
-                attention=not active and bool(paper) and report.get("phase") in {"Error", "Disconnected"},
+                attention=ended or not active and bool(paper) and report.get("phase") in {"Error", "Disconnected"},
             )
         if self._status.get("worker_reachable") is False:
             self.research_status.setText("Research and paper status unverified · worker unreachable")
@@ -382,6 +411,8 @@ class SessionStatus:
         self.event_card.value.setText(message[:48] + ("…" if len(message) > 48 else ""))
         self.event_card.value.setToolTip(message.replace("<", "‹"))  # Qt would render HTML in a tooltip.
         self.desk.record_event({"error": "WARN", "warning": "WARN", "success": "BOOK"}.get(level, "INFO"), message)
+        if level in {"warning", "error"} and self._tray_icon is not None and not self.isVisible():
+            self._tray_icon.showMessage("GRANDE Alpha", message)
 
     def _show_activity(self) -> None:
         """Draw the newest-first log in the current theme's colours."""

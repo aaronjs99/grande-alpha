@@ -18,10 +18,6 @@ CLI_WIDTHS: dict[str, int] = {
     "Run": 12,
     "Source": 32,
     "Metric": 24,
-    "Condition": 25,
-    "Owner": 16,
-    "Current result": 28,
-    "Exact next action": 58,
     "Value": 28,
 }
 

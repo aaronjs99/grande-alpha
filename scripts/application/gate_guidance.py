@@ -5,8 +5,8 @@ from typing import Any
 
 GATE_GUIDANCE: dict[str, tuple[str, str]] = {
     "Historical source": (
-        "Synthetic scenarios are useful for testing software behavior, but they are not observations of a market.",
-        "Import a lawful QQQ/TQQQ/SQQQ history file or request community history with `--source remote --allow-market-data --acknowledge-community-data`. A deterministic scenario can never pass this gate.",
+        "Only observed market history whose manifest states its source and your research rights counts as evidence.",
+        "Import a lawful QQQ/TQQQ/SQQQ history file with a completed `data manifest-template`. Check both with `data audit`, giving `--interval` and `--target-interval` the bar interval, then use `--source csv --csv PATH --interval INTERVAL --manifest PATH`. The demo and the Yahoo and Alpaca downloads can never pass this gate.",
     ),
     "Trading-session coverage": (
         "The evidence must cover every hour in which the selected route is allowed to trade.",

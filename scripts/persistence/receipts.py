@@ -24,10 +24,6 @@ class ReceiptsRepository(Repository):
                     "INSERT INTO device_notifications(receipt_id,created_at,severity,summary) VALUES(?,?,?,?)",
                     (cursor.lastrowid, self._store._now().isoformat(), severity, summary),
                 )
-        if severity in {"warning", "error", "critical"} and self._store.notification_sink is not None:
-            # Persist first. A display failure cannot erase an alert or its audit receipt.
-            sink = self._store.notification_sink
-            self._transactions.after_commit(lambda: sink({"severity": severity, "summary": summary}))
 
     def device_notifications(
         self, *, after_id: int = 0, limit: int = 100, unread_only: bool = False

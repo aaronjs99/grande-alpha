@@ -98,17 +98,13 @@ class PaperLedger:
         self._db.close()
 
     @staticmethod
-    def mark_value(state: dict, key: str, holding: dict) -> Decimal:
+    def mark_value(holding: dict) -> Decimal:
         return money(holding["quantity"]) * money(holding["bid"])
-
-    @staticmethod
-    def unsettled_value(state: dict) -> Decimal:
-        return Decimal(0)
 
     @classmethod
     def equity_value(cls, state: dict) -> Decimal:
-        return money(state["cash"]) + cls.unsettled_value(state) + sum(
-            (cls.mark_value(state, key, p) for key, p in state["positions"].items()), Decimal(0))
+        return money(state["cash"]) + sum(
+            (cls.mark_value(p) for p in state["positions"].values()), Decimal(0))
 
     def _save(self, state: dict) -> None:
         payload = json.dumps(state, allow_nan=False)
@@ -269,7 +265,7 @@ class PaperLedger:
         state = self.state
         positions, value, cost = [], Decimal(0), Decimal(0)
         for key, holding in state["positions"].items():
-            market_value = self.mark_value(state, key, holding)
+            market_value = self.mark_value(holding)
             basis = money(holding["cost"])
             age = (now - datetime.fromisoformat(holding["marked_at"])).total_seconds() if now else None
             positions.append({"key": key, **holding, "value": str(market_value),
@@ -277,7 +273,7 @@ class PaperLedger:
                               "stale": age is None or age > max_age or age < -2})
             value += market_value
             cost += basis
-        equity = money(state["cash"]) + self.unsettled_value(state) + value
+        equity = money(state["cash"]) + value
         closed = state["wins"] + state["losses"] + state["breakeven"]
         gross_profit, gross_loss = money(state["gross_profit"]), money(state["gross_loss"])
         return {
