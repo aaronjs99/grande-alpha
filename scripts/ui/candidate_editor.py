@@ -142,6 +142,11 @@ class CandidateEditor(QDialog):
             )
             self.inputs[key] = control
             self._add_field(form, label, control)
+            if key == "allowed_symbols":
+                hint = QLabel("This list turns the live rules on. TQQQ and SQQQ are traded by the ETF rule, a stock only "
+                              "after you enter its earnings report. Neither rule showed a clear advantage on past prices.")
+                hint.setWordWrap(True)
+                form.addRow(hint)
         self.recovery_unit = QComboBox()
         self.recovery_unit.wheelEvent = lambda event: event.ignore()  # Scrolling the page must not edit it.
         self.recovery_unit.addItems(("manual", "minutes", "hours", "days", "weeks", "months", "years"))
@@ -288,6 +293,8 @@ class CandidateEditor(QDialog):
                     or len(set(scope[key])) != len(scope[key])
                 ):
                     raise ValueError("Enter up to 100 unique stock / ETF symbols")
+                if scope[key] == ["QQQ"]:
+                    raise ValueError("GRANDE only watches QQQ and never buys it, so nothing would ever be bought")
             elif kind == "time" and text:
                 try:
                     instant = datetime.fromisoformat(text)

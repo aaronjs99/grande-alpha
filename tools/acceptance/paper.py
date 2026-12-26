@@ -50,8 +50,9 @@ def _check_controls(window) -> None:
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtGui import QWheelEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QPushButton
+    from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
+    from grande_alpha.execution.candidate_profile import validate_candidate
     from grande_alpha.ui.candidate_editor import CandidateEditor
     from grande_alpha.ui.themes import fit_screen
 
@@ -66,8 +67,15 @@ def _check_controls(window) -> None:
             QApplication.sendEvent(control, QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, turn), Qt.MouseButton.NoButton,
                                                         Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
             require(value() == before, "Scrolling a setup page changed a live-session setting")
+    editor.apply_example()
+    require(not editor.inputs["allowed_symbols"].text(), "A new setup turned a live rule on by itself")
+    require(any("turns the live rules on" in label.text() for label in editor.findChildren(QLabel)), "The form hides what turns a rule on")
+    editor.inputs["account_number"].setText("FIXTURE")  # Now only the symbols are missing.
+    rejected(lambda: validate_candidate(editor._document()))
+    editor.inputs["allowed_symbols"].setText("QQQ")
+    rejected(editor._document)  # Only watched, so such a session would never buy anything.
     editor.inputs["allowed_symbols"].setText("TQQQ")
-    editor._document()
+    validate_candidate(editor._document())
     editor.policy_inputs["max_etf_fraction"].setText("0.02")
     rejected(editor._document)  # Below the rebalance band, so the fund would never be bought.
     editor.inputs["allowed_symbols"].setText("TQQQ, AAPL")
