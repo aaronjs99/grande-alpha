@@ -7,8 +7,8 @@ money on it. The live ETF rule showed no advantage over ten years. One idea, a s
 position, is weakly promising. The dependable gains are few orders and interest on idle cash. Holding
 longer than a year also lowers tax, but only if there is a gain.
 
-Every rule and pass mark was written down before its first result, and a second author rebuilt the rules
-from that text before reading the first author's code. The figures below include the second author's
+Every rule and pass mark was written down before its first result, and a second program was written from
+that text without sight of the first one's code. The figures below include the second program's
 corrections. Checks added after results were known are weaker evidence: the reported order cost, the
 results since 2009, from 2010 or without 2000-2002, and the six check times.
 
@@ -84,5 +84,5 @@ Even with dividends, QQQ needed almost 15 years to regain its peak of March 2000
 
 The origin and licence of the futures file are unverified, and its years have been studied by many
 authors. Taxes are left out. A long slow fall as in 2000-2002 would favour the trend rules again. The
-earnings-stock part of the live strategy was not tested, because no estimates recorded before each
-announcement were available.
+earnings-stock part of the live strategy is not covered here; a
+[separate test](STOCK_RESEARCH_2026-12-26.md) of the same day covers it.

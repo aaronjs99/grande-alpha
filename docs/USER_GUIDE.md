@@ -153,6 +153,20 @@ blank; incomplete candidates cannot reach Review or Start. Preparing a file work
 The setup panel displays saved limits; **Edit setup** is the one place to change them. Cancelling
 the editor preserves the loaded candidate and its review. Saving a changed copy clears the review.
 
+**Single stocks.** GRANDE trades TQQQ and SQQQ by itself, but never picks a stock by itself. It buys an
+allowed stock only after a report in which the company earned much more than analysts expected, and
+only if you enter that report with `data earnings import-event` in the command line. The entry is a file
+that must name the saved estimate and the saved result by their codes. The guides do not explain that
+file, so do not count on GRANDE to buy a stock. The estimate has to be saved before the report comes out:
+a session does that only during market hours, and only with an Alpha Vantage key stored before Start.
+
+With the example limits, GRANDE buys and keeps a stock only while its price is at least 0.2 % above the
+price after the report in your entry, and the report is at most three days old, weekends included.
+Otherwise a running session sells it, even if the maximum holding time is longer. **Session details**
+counts the entered reports as events, even those that are too old or too weak to buy on. All stocks
+together can take at most the smaller of the stock and sector fractions, 40 % of the account in a new
+setup, because GRANDE does not know the sectors and treats all stocks as one.
+
 **Session details** shows the latest strategy check and when the worker last received a market
 snapshot. A broker response is not proof of a fill; check orders, fills, balances and positions
 directly with Robinhood. Desktop Connect and paper startup never recover saved live intent; an
@@ -188,9 +202,9 @@ A confirmed shutdown with no reviewed broker scope or attempted broker connectio
 warning. This describes only this worker's session; it does not verify external accounts. Reviewed
 or uncertain broker state, unreadable execution records, open orders and holdings still warn.
 
-If the session may trade TQQQ or SQQQ, the approval dialog, or the review in the command line, says
-what ten years of prices showed about that rule: no clear advantage over a steady holding of the same
-average size.
+The approval dialog, or the review in the command line, says what past prices showed about the rules
+that the session uses: neither the TQQQ/SQQQ rule nor the rule for stocks had a clear advantage over a
+steady holding of the same average size.
 
 The mixed runner stores one approval for an exact account, candidate, symbol universe, and limits
 until revoked. A candidate with other dates or limits needs a fresh approval. In the desktop, the
@@ -331,7 +345,7 @@ source code, not verified live broker behavior.
 | Trade history from GRANDE's live fills or Robinhood CSV exports | Implemented; read-only | Check against a real export, including splits and transfers |
 | Daily trend state and fixed-rule comparison (CLI) | Implemented; research only | Successful real Yahoo download or your own price CSV; no edge demonstrated |
 | Decision log and later scoring (CLI) | Implemented; research only | User-supplied daily stock prices and enough forward decisions |
-| Mixed earnings-stock and TQQQ/SQQQ allocation | Implemented | Current point-in-time earnings coverage and strategy evaluation |
+| Mixed earnings-stock and TQQQ/SQQQ allocation | Implemented | No reliable advantage found on past prices; you enter each earnings report yourself |
 | Mixed background autonomous runner | Implemented in source | Exact provider behavior and deployment acceptance |
 | Named saved settings and backed-up flat-file upgrade | Implemented | Existing users must run the explicit upgrade |
 | Persistent, exact-scope mixed authorization | Implemented in source | Provider-observed account acceptance |

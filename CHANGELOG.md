@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.1 - 2026-12-26
+
+- The review before a live approval now covers the rule for single stocks too: GRANDE buys a stock only
+  after you enter its earnings report, and a test on seven years of reports showed no clear advantage. The
+  guide says when GRANDE buys and sells a stock.
+- A [dated test of 15 stock rules](docs/historical/STOCK_RESEARCH_2026-12-26.md), the live earnings rule
+  among them, found none that is good enough to risk money on.
+
 ## 0.25.0 - 2026-12-26
 
 **Trade history**
