@@ -704,6 +704,7 @@ async def check_control(directory: Path) -> None:
                                                                   allow_reopen=lambda _allowed: None)):
                 reviewed = await request("review", paths)
             require(needed in str(reviewed) if needed else reviewed["scope_digest"], f"A {state} {kind} account was reviewed wrongly: {reviewed}")
+        require(reviewed["evidence"] is None, "A review without TQQQ or SQQQ showed the evidence on their rule")
         secret = "PRIVATE_TOKEN account=PRIVATE_ACCOUNT"
         for error in (BrokerError(secret), KeyError(secret), json.JSONDecodeError(secret, secret, 0)):
             with patch.object(runtime, "enable_research", side_effect=error):

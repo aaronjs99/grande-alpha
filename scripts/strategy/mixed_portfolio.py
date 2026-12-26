@@ -15,6 +15,9 @@ from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
 
 ETFS = frozenset({"TQQQ", "SQQQ"})
+# Shown before each live approval; see docs/historical/PROFIT_RESEARCH_2026-12-26.md.
+ETF_EVIDENCE = ("Ten years of prices showed no clear advantage of the TQQQ/SQQQ rule over a steady holding of the "
+                "same average size, and every order costs money. Use only money you can afford to lose.")
 # A holding worth this much or less may be too small to sell, so it counts as flat.
 RESIDUE_USD = .01
 # Longest a position is held without usable market data, in regular-session minutes.

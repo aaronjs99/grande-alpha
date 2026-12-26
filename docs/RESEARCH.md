@@ -2,11 +2,12 @@
 
 GRANDE Alpha's included policies are experiments, not demonstrated trading edges. On real prices up
 to December 2026, neither the live ETF rule nor the research rules showed an advantage; see the
-[dated check](historical/LIVE_RULE_REPLAY_2026-12-26.md). The mixed
-candidate combines timestamped post-earnings observations for individual stocks with a bounded
-QQQ/TQQQ/SQQQ allocation. ETF allocation and stock allocation have separate caps. Missing
-earnings, price history, or sector information leaves the affected stock budget in cash rather
-than increasing leveraged-ETF exposure.
+[dated check](historical/LIVE_RULE_REPLAY_2026-12-26.md). A
+[wider search](historical/PROFIT_RESEARCH_2026-12-26.md) over ten years of minute prices and forty
+years of daily prices found no rule to replace them with. The mixed candidate combines timestamped
+post-earnings observations for individual stocks with a bounded QQQ/TQQQ/SQQQ allocation. ETF
+allocation and stock allocation have separate caps. Missing earnings, price history, or sector
+information leaves the affected stock budget in cash rather than increasing leveraged-ETF exposure.
 
 ## Data contracts
 

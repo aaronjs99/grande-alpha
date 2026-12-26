@@ -1,3 +1,3 @@
 """The package version used by builds and every GRANDE Alpha interface."""
 
-__version__ = "0.24.9"
+__version__ = "0.25.0"

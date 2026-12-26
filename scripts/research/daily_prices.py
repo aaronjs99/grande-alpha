@@ -207,6 +207,15 @@ def load_session_prices(path: Path, *, now: datetime | None = None) -> tuple[Ses
     return prices, bundle.dataset_hash
 
 
+def latest_daily(folder: Path, *, now: datetime | None = None) -> tuple[Path | None, bool]:
+    """The newest file that ``download_daily`` saved, and whether every completed session is in it."""
+    saved = max(folder.glob("yahoo-daily-????-??-??.json"), default=None)
+    try:
+        return saved, saved is not None and not sessions_behind(date.fromisoformat(saved.stem[-10:]), now or utc_now())
+    except ValueError:  # Not a name that download_daily gives.
+        return None, False
+
+
 def _read_price_csv(path: Path, now: datetime, fields: tuple[str, ...]) -> tuple[
     dict[str, dict[date, tuple[float, ...]]], str, datetime
 ]:

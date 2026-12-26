@@ -26,6 +26,7 @@ from grande_alpha.execution.authorization import (
     revoke_authorization,
 )
 from grande_alpha.execution.candidate_profile import load_candidate
+from grande_alpha.execution.equity_execution import without_cash_funds
 from grande_alpha.execution.equity_ledger import EquityLedger, ExecutionLeaseBusy
 from grande_alpha.execution.mixed_engine import mixed_candidate_digest, run_cycles
 from grande_alpha.execution.production import build_production_engine
@@ -34,6 +35,7 @@ from grande_alpha.execution.standing import validate_contract
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission, WorkerState
 from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.worker_research import WorkerResearch
+from grande_alpha.strategy.mixed_portfolio import ETF_EVIDENCE, ETFS
 
 CONNECT_CLOSE_SECONDS = 12.0
 # The broker's order list may trail an attempt that did arrive.
@@ -193,6 +195,7 @@ class BrokerSessionRuntime:
             "expires_at": scope.expires_at.isoformat() if scope.expires_at else None,
             "replaces_approval": self._holds_other_approval(
                 Path(payload["authorization_path"]), mixed_candidate_digest(scope, policy, thresholds)),
+            "evidence": ETF_EVIDENCE if ETFS & set(scope.allowed_symbols) else None,
             "orders_submitted": False,
         }
 
@@ -412,10 +415,10 @@ class BrokerSessionRuntime:
                   and (not order_is_terminal(order) or order.created_at is None or order.created_at.tzinfo is None
                        or order.created_at >= since)):
                 reasons.append(f"A {order.state} {order.side} order for {order.symbol} at the broker may be this one")
-        actual = {position.symbol: position.quantity for position in positions}
-        if len(actual) != len(positions):
-            reasons.append("The broker returned duplicate holdings")
         inventory = ledger.inventory(account)
+        if len({position.symbol for position in positions}) != len(positions):
+            reasons.append("The broker returned duplicate holdings")
+        actual = {position.symbol: position.quantity for position in without_cash_funds(positions, inventory)}
         reasons.extend(f"{symbol} holdings differ from the recorded fills" for symbol in sorted(set(inventory) | set(actual))
                        if not math.isclose(inventory.get(symbol, 0), actual.get(symbol, 0), abs_tol=1e-8, rel_tol=1e-8))
         return reasons

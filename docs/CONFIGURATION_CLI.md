@@ -95,12 +95,26 @@ Records lists, status and evidence inspection open existing databases read-only.
 stay absent, and incompatible databases report an error instead of being initialized or migrated.
 Acknowledging a notification and saving research remain explicit writes.
 
-`records trades` reports realized results from your own Robinhood account-activity CSV exports:
+`records trades` reports realized results of GRANDE's own live trades or, given files, of your
+Robinhood account-activity CSV exports:
 
 ```powershell
+.\grande.ps1 cli records trades
 .\grande.ps1 cli records trades C:\private\2024.csv C:\private\2025.csv --by month
 .\grande.ps1 cli records trades C:\private\2025.csv --lots-csv C:\private\closed-lots.csv
+.\grande.ps1 cli records trades C:\private\2025.csv --prices C:\path\to\yahoo-daily-2026-12-24.json
 ```
+
+Without a file, the report covers the fills that GRANDE recorded for its live orders, and their
+trading cost: the difference between each fill and the middle of the last bid and ask that GRANDE
+read before the order, with fees. That quote can be some seconds old, so price moves count too, and
+a few fills say little. Fills from before version 0.25.0, and those of an order whose reply was
+lost, have no saved quote, so their cost is not measured.
+
+`--prices` takes a file from [`research daily download`](RESEARCH.md#daily-trend-research), or a daily
+price CSV of the same form, and adds what the money of each closed lot would have made in QQQ, from the
+close of the day you bought to the close of the day you sold. Dividends are left out and a same-day
+trade counts as zero for QQQ. Lots outside the price file are counted and not compared.
 
 Pass every export of **one** account, ideally from its opening and as downloaded, not cut or merged;
 rows repeated in overlapping files are counted once, even when a description or number format
@@ -116,8 +130,8 @@ stay out of every total. After a spin-off the parent's cost is not reduced, whic
 problem. An unreadable row, a share movement with no quantity or paid for in cash,
 or half of a reverse split is listed as a problem, and that symbol's results are all left out.
 Shares bought before the first row are noticed only when a sale exceeds the recorded shares, so a
-partial history can still give wrong results. The command reads the files only: it contacts no
-broker, opens no GRANDE database and writes nothing except a new `--lots-csv` file, which never
+partial history can still give wrong results. The command only reads: it contacts no
+broker and writes nothing except a new `--lots-csv` file, which never
 replaces an existing one. The report is printed first; a failed save still exits with code 2.
 Options, dividends and wash sales are not included; this is not a tax record. Robinhood does not
 document the export's codes, so compare the open positions it lists with your account.

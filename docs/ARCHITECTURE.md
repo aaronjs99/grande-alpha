@@ -13,18 +13,19 @@ development launcher; the command line and desktop entrypoints are `grande-alpha
 | Domain records and policy | `domain/market_models.py`, `domain/account_models.py`, `domain/order_models.py`, `domain/crypto_models.py`, `domain/policy.py` | Market observations, account snapshots, order records, and shared exchange-time rules have separate validation boundaries |
 | Market and earnings inputs | `data/live_data.py`, `data/earnings_feed.py`, `data/dataset_manifest.py`, `data/csv_inspection.py`, `research/historical_models.py`, `research/historical.py`, `research/historical_source.py`, `research/historical_storage.py`, `domain/market_calendar.py` | Shared history records and provenance are separate from transformations, provider acquisition, file storage, and fresh broker observations |
 | Strategy and replay | `strategy/`, `data/earnings.py`, `research/sandbox_models.py`, `research/sandbox_execution.py`, `research/bar_replay.py`, `research/runtime_replay.py`, `research/runtime_trace.py`, `research/runtime_trace_provenance.py`, `research/evidence_contract.py`, `research/evidence_search.py`, `research/evidence_promotion.py`, `research/evidence_replay.py`, `research/evidence_statistics.py` | Replay coordination, virtual fills, source provenance, experiment search, and qualification are separate; research results do not authorize orders |
-| Past trades | `data/robinhood_activity.py`, `research/trade_history.py`, `interfaces/cli/trade_commands.py`, `ui/trade_history.py` | Reads the owner's CSV exports only; no broker, database or order access, and unknown costs stay out of totals |
+| Past trades | `data/robinhood_activity.py`, `research/live_trades.py`, `research/trade_history.py`, `interfaces/cli/trade_commands.py`, `ui/trade_history.py` | Reads the owner's CSV exports or GRANDE's recorded live fills and, for the comparison with QQQ, daily prices that are saved or, after a Yes in the window, downloaded; no broker or order access, and unknown costs stay out of totals |
 | Mixed execution | `execution/mixed_engine.py`, `execution/equity_execution.py`, `execution/equity_ledger.py` | Exact-scope permit, limits, one durable reference per intent, fill reconciliation, and stop state |
 | Persistence | `persistence/`, `persistence/execution_authority.py`, `persistence/execution_risk.py`, `persistence/research_holdouts.py`, `persistence/research_evidence.py`, `execution/authorization.py` | Focused records share one SQLite transaction manager where authorization, orders, fills, and daily risk must remain consistent |
 | Research agent | `research/agent_runtime.py`, `research/agent_source_analysis.py`, `research/agent_quote_screening.py`, `research/agent_analyst.py`, `research/agent_bridge.py`, `research/agent_mcp.py` | The coordinator delegates source analysis and quote screening; optional AI remains research-only with a separate per-session MCP mailbox |
 | Local worker controls | `execution/session_worker.py`, `execution/worker_control.py`, `execution/worker_ipc.py`, `execution/worker_process.py` | User-started hidden mixed worker and authenticated local controls; installed and provider acceptance remain outstanding |
 | Interfaces | `cli.py`, `interfaces/cli/`, `app.py`, `ui/session_window.py`, `ui/session_panels.py`, `ui/session_setup.py`, `ui/session_status.py`, `ui/session_lifecycle.py`, `ui/themes.py` | CLI prompts and output stay in interface adapters; the desktop composes focused setup, status, panel, and exit components with one light/dark stylesheet |
 
-Daily research is CLI-only and never imports broker or execution code. `research/daily_prices.py`
-downloads daily prices, reads saved or user-supplied files and validates both for
-`research/daily_regime.py` (state and fixed-rule comparison) and `research/decision_outcomes.py`
-(an append-only log in its own database). Their commands live in `interfaces/cli/daily_commands.py`
-and `interfaces/cli/decision_commands.py`.
+Daily research never imports broker or execution code, and the desktop uses it only for the
+comparison with QQQ. `research/daily_prices.py`
+downloads daily prices, reads saved or user-supplied files and validates both for the comparison
+with QQQ in `research/trade_history.py`, `research/daily_regime.py` (state and fixed-rule
+comparison) and `research/decision_outcomes.py` (an append-only log in its own database). Their
+commands live in `interfaces/cli/daily_commands.py` and `interfaces/cli/decision_commands.py`.
 
 Runtime-trace input qualification lives in `data/runtime_trace_readiness.py` and
 accepts a recorded `HistoricalBundle`, row count, requested date range, and optional
@@ -110,14 +111,15 @@ refresh and save it. A process that cannot get the lock within 20 seconds refres
 reports an outage.
 
 A cycle that cannot act yet reports a waiting status, sends nothing and renews no authority. It
-waits for its own open order (`WAITING_ON_ORDER`, with one audit warning after five minutes; for up to
-30 seconds the broker's order list may lack a new order or show an older state of a finished one), for
-positions that trail a fill by up to 30 seconds (`WAITING_ON_POSITION`), for a current market
-snapshot (`WAITING_ON_DATA`), and for a temporary read or review failure before an order is reserved
-(`READ_UNAVAILABLE`). An unknown, foreign, duplicate or missing order, or any other position
-difference, still ends the session. Holdings worth one cent or less may be too small to sell and
-count as flat. The broker's account total may trail a fill as well, so for the same 30 seconds no
-order is sized from it: buys and partial sales wait, while a full exit does not.
+waits for its own open order (`WAITING_ON_ORDER`, with one audit warning after five minutes; for up
+to 30 seconds the broker's order list may lack a new order or show an older state of a finished
+one), for positions that trail a fill by up to 30 seconds (`WAITING_ON_POSITION`), for a current
+market snapshot (`WAITING_ON_DATA`), and for a temporary read or review failure before an order is
+reserved (`READ_UNAVAILABLE`). An unknown, foreign, duplicate or missing order, or any other
+position difference, still ends the session. Only `CASH_FUNDS`, the owner's Treasury-bill funds, are
+left out of the positions, and stay in the account value. Holdings worth one cent or less may be too
+small to sell and count as flat. The broker's account total may trail a fill as well, so for the
+same 30 seconds no order is sized from it: buys and partial sales wait, while a full exit does not.
 
 A cycle sends at most one order, and due exits come first. An exit that is blocked by its own
 quote, eligibility, order review or sellable shares gives way to the next due exit, never to a buy,

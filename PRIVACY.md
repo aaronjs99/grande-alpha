@@ -6,7 +6,7 @@ GRANDE Alpha is local-first. The project does not operate a telemetry, analytics
 
 Configuration, receipts, research runs, paper fills, market observations, downloaded history and logs are stored under `%LOCALAPPDATA%\GRANDEAlpha`. The desktop theme is stored in the current user's application settings.
 
-**Trade history** reads the Robinhood CSV files you choose on this PC. It uploads nothing, stores no copy, and saves a closed-lots file only when you export one. `research decisions` keeps your decision log in a local database.
+**Trade history** reads GRANDE's own live orders and the Robinhood CSV files you choose on this PC. It uploads nothing, stores no copy, and saves a closed-lots file only when you export one. `research decisions` keeps your decision log in a local database.
 
 Credentials are kept outside those files, in the system credential store (Windows Credential Manager): the Robinhood sign-in, optional Alpaca and Alpha Vantage keys, and a token that authenticates the desktop to its local worker. Alpaca and Alpha Vantage keys can come from environment variables instead.
 
@@ -20,7 +20,7 @@ Opening the desktop or using the synthetic demo or a local file sends nothing. E
 |---|---|---|
 | Robinhood (`agent.robinhood.com`) | **Connect**, broker commands, and any session or paper run that uses broker quotes | Sign-in, account and market-data requests; orders only from an approved live session. The provider may expose several accounts even though writes are restricted to the Agentic account. |
 | Alpaca (`data.alpaca.markets`) | A history download you permit in **Download history** or with `--source alpaca` | QQQ/TQQQ/SQQQ, interval and date range, with your Alpaca key and secret |
-| Yahoo chart data (`query1.finance.yahoo.com`, unsupported) | `research daily download` with `--allow-market-data` and `--acknowledge-community-data`; or `--source remote` or `--source full-daily` with the same options, where the saved `data.remote_market_data_enabled` preference can replace the first | Symbol, interval and date range |
+| Yahoo chart data (`query1.finance.yahoo.com`, unsupported) | Yes to the download in **Trade history → Compare with QQQ**; `research daily download` with `--allow-market-data` and `--acknowledge-community-data`; or `--source remote` or `--source full-daily` with the same options, where the saved `data.remote_market_data_enabled` preference can replace the first | Symbol, interval and date range |
 | Alpha Vantage (`www.alphavantage.co`) | `data earnings fetch`, and live mixed sessions when a key is configured | Stock symbol, dataset name and your key |
 | BBC, CNBC, CoinDesk and Federal Reserve feeds | Broker-quote paper with **Include public news headlines**, or the same option through research MCP | An ordinary feed request without symbols or account data |
 | Bluesky public search | Broker-quote paper with **Include unverified public Bluesky posts**, or the same option through research MCP | Up to eight research symbols |

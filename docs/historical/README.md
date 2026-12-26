@@ -13,3 +13,4 @@ the dated records below do not certify that integration or live execution.
 - [Strategy benchmark, 2026-08-09](STRATEGY_RESEARCH_2026-08-09.md)
 - [Runtime champion selection, 2026-08-11](CHAMPION_SELECTION_2026-08-11.md)
 - [Real-price check of the live ETF rule, 2026-12-26](LIVE_RULE_REPLAY_2026-12-26.md)
+- [Search for a better rule, 2026-12-26](PROFIT_RESEARCH_2026-12-26.md)
