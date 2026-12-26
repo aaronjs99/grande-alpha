@@ -697,6 +697,7 @@ async def check_control(directory: Path) -> None:
                 "Actionable worker guidance was replaced by a generic failure")
         require("could not be read" in await request("review", {**paths, "candidate_path": str(directory / "none")}),
                 "A missing candidate was not explained")
+        runtime.last_cycle = {"status": "NO_TICKET", "spare_cash": 850.0}
         for kind, state, needed in (("margin", "active", "cash account"), ("cash", "inactive", "cash account"), ("cash", "active", None)):
             async def get_accounts(kind=kind, state=state):
                 return [Account(scope.account_number, "", kind, True, state)]
@@ -705,6 +706,7 @@ async def check_control(directory: Path) -> None:
                                                                   allow_reopen=lambda _allowed: None)):
                 reviewed = await request("review", paths)
             require(needed in str(reviewed) if needed else reviewed["scope_digest"], f"A {state} {kind} account was reviewed wrongly: {reviewed}")
+        require(not worker.status()["last_cycle"], "A new review kept the last check, and the idle cash, of an earlier setup")
         for symbols, shown in ((["QQQ"], (False, False)), (["SQQQ", "QQQ"], (True, False)),
                                (["AAPL"], (False, True)), (["TQQQ", "AAPL"], (True, True))):
             text = approval_evidence(symbols)

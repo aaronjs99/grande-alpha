@@ -9,6 +9,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
+from grande_alpha.execution.equity_execution import CASH_FUND_YIELD
 from grande_alpha.execution.worker_status import disconnected_worker_status, outdated_worker
 from grande_alpha.ui.research_desk import money
 from grande_alpha.ui.session_components import display_value
@@ -205,6 +206,15 @@ class SessionStatus:
 
     def _update_monitor(self, status: dict[str, Any], phase: str) -> None:
         running = status.get("running") is True
+        cycle = status.get("last_cycle")
+        spare = cycle.get("spare_cash") if isinstance(cycle, dict) else None
+        self.monitor_idle.setText(
+            f"When GRANDE last read the account, about ${spare:,.0f} of the cash was more than the session's limits let it "
+            "use at one time. Robinhood pays no interest on it without Gold; in SGOV it would earn about "
+            f"${spare * CASH_FUND_YIELD:,.0f} a year at the 4 % of December 2026. See Idle money in the user guide, and buy "
+            "it only while no session runs."
+            if isinstance(spare, (int, float)) and spare * CASH_FUND_YIELD >= 1 else "")
+        self.monitor_idle.setVisible(bool(self.monitor_idle.text()))
         if self._paper_only_worker():
             self.monitor_summary.setText("No broker session configured. Paper sessions appear on the Agent desk and in Paper journal.")
             self.monitor_cycle.setText("No broker strategy requested")
@@ -224,7 +234,6 @@ class SessionStatus:
                 "Use STOP to block further automatic submissions."
             )
 
-        cycle = status.get("last_cycle")
         if isinstance(cycle, dict) and isinstance(cycle.get("status"), str):
             labels = {
                 "NO_TICKET": "No portfolio change needed",
@@ -251,7 +260,8 @@ class SessionStatus:
                    "until you run `session recovery-ack` in the command line. Sales can still run. "
                    if "DAILY_LOSS_STOP" in reasons else "")
                 + ("There is not enough free cash for this purchase. Money in SGOV or BIL, or from a sale that has not "
-                   "settled, cannot be used. " if "INSUFFICIENT_SETTLED_BUYING_POWER" in reasons else "")
+                   "settled, cannot be used. "
+                   if "INSUFFICIENT_SETTLED_BUYING_POWER" in reasons and "_CAP" not in reasons else "")
                 + ("If Robinhood asks you to approve this order, approve or cancel it in the Robinhood app: until it ends, "
                    "GRANDE sends no other order, not even a sale. If you cancel it, GRANDE sends it again while it is still "
                    "due; press STOP first to prevent that. " if cycle["status"] == "WAITING_ON_ORDER" else "")

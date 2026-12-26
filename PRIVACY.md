@@ -52,7 +52,7 @@ These services also see your IP address, as with any web request. Account identi
 
 ## Sharing output
 
-There is no diagnostic export, and command output and logs are not redacted for sharing. `session status` output includes the full account number of a reviewed session, and logs can contain account or order details. A `worker.log` written before version 0.24.0 can also contain your Alpha Vantage key: delete old logs, and consider replacing the key. Review and redact any output before sharing it.
+There is no diagnostic export, and command output and logs are not redacted for sharing. `session status` output includes the full account number of a reviewed session and an amount of its cash (`spare_cash`), and logs can contain account or order details. A `worker.log` written before version 0.24.0 can also contain your Alpha Vantage key: delete old logs, and consider replacing the key. Review and redact any output before sharing it.
 
 ## Revocation and deletion
 

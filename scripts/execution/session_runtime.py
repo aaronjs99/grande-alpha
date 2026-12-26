@@ -554,6 +554,7 @@ class BrokerSessionRuntime:
                         "submitted": result.get("submitted") is True,
                         "reasons": [str(reason) for reason in result.get("reasons", [])],
                         "at": utc_now().isoformat(),
+                        "spare_cash": engine.spare_cash,
                     }
 
                 await run_cycles(

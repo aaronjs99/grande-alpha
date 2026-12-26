@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.26.0 - 2026-12-26
+
+- **Session details** says how much of the account's cash was, at the last check, more than the setup's
+  limits let GRANDE use at one time, and what it would earn in SGOV. Robinhood pays nothing on idle cash
+  without Gold. GRANDE does not buy the fund itself. The amount also appears in `session status`.
+- When the exposure limit or a daily limit blocks a purchase anyway, **Session details** no longer adds the
+  hint about missing free cash.
+- A new review removes the last check of the earlier setup from **Session details**.
+
 ## 0.25.1 - 2026-12-26
 
 - The review before a live approval now covers the rule for single stocks too: GRANDE buys a stock only

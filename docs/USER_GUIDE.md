@@ -256,9 +256,19 @@ buys or sells it, so it cannot be an allowed symbol. Buy or sell it while no ses
 open order of yours ends the session.
 
 GRANDE can only buy with the cash that is left. In a cash account the money from a sale is free
-again on the next trading day, so with less cash it also trades less often. Leave at least as much
-as it may invest at one time. These funds are not bank deposits. Their yield changes, and it is
-taxed as income.
+again on the next trading day, so with too little cash it trades less often. During and after a session,
+**Session details** says how much cash was more than the setup's limits let GRANDE use at one time: the
+free cash without the largest total holding and one day's largest purchases, $100 and $50 with the
+example limits. That part can go into such a fund, and GRANDE still trades as before. Two things to know:
+
+- Losses use up the cash that stays behind. After losing more than about half of one day's largest
+  purchases, GRANDE may lack the cash for a purchase; then sell some of the fund. Do so too before you
+  use higher limits.
+- The amount is the one of the last check. It does not change after you buy the fund, so do not buy
+  twice. While GRANDE holds something, the amount is lower than it could be.
+
+Nothing is said if the interest would be less than $1 a year. These funds are not bank deposits. Their
+yield changes, and it is taxed as income.
 
 ## When worker status is unavailable
 
