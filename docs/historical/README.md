@@ -16,3 +16,4 @@ the dated records below do not certify that integration or live execution.
 - [Search for a better rule, 2026-12-26](PROFIT_RESEARCH_2026-12-26.md)
 - [Test of the earnings rule and of stock picking, 2026-12-26](STOCK_RESEARCH_2026-12-26.md)
 - [Test of gains that only a small account can get, 2026-12-26](SMALL_ACCOUNT_RESEARCH_2026-12-26.md)
+- [Test of rules that trade rarely, 2026-12-26](LOW_TURNOVER_RESEARCH_2026-12-26.md)
