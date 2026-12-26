@@ -7,6 +7,7 @@ import io
 import json
 import shutil
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -118,6 +119,18 @@ def check_records(directory: Path) -> None:
     require(disconnected_worker_status(directory / "research") == disconnected_worker_status(directory / "unused"),
             "Research records looked like an unreadable live session")
 
+    from grande_alpha.execution.equity_ledger import EquityLedger
+
+    # Version 0.17 kept orders in a file of its own. An empty one is no obstacle; records must be imported.
+    legacy, audit = EquityLedger(directory / "equity_v1.db"), AuditStore(directory / "grande_alpha.db")
+    try:
+        EquityLedger(audit)
+        legacy.acquire_lease("fixture", "0.17", now=datetime.now(UTC))
+        rejected(lambda: EquityLedger(audit))
+    finally:
+        legacy.close()
+        audit.close()
+
     from grande_alpha.interfaces.cli.config_cli import command_config_show, command_config_upgrade
 
     absent = directory / "absent.json"
@@ -143,8 +156,6 @@ def check_records(directory: Path) -> None:
     original = saved.read_bytes()
     require(upgrade_config(saved).read_bytes() == original and load_config(saved).data.poll_seconds == 2
             and "broker" not in load_json(saved, max_bytes=65_536), "An old flat configuration did not upgrade")
-
-    from datetime import UTC, datetime
 
     # A second losing day earns its own pause, and an acknowledgement given on that day holds.
     audit = AuditStore(directory / "pause.db")

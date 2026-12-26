@@ -29,10 +29,6 @@ def require_upgraded_legacy(target, source_path: Path):
             "SELECT source_digest FROM execution_upgrades WHERE source_path=?", (str(source_path),)
         ).fetchone()
     )
-    if previous is None:
-        raise RuntimeError(
-            "Legacy execution records require an explicit offline upgrade before opening the shared ledger"
-        )
     with closing(sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True)) as source:
         source.execute("BEGIN")
         records = {}
@@ -40,6 +36,13 @@ def require_upgraded_legacy(target, source_path: Path):
             columns = [row[1] for row in source.execute(f"PRAGMA table_info({table})")]
             records[table] = (columns, sorted(source.execute(f"SELECT * FROM {table}").fetchall(), key=repr))
         digest = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+    if previous is None:
+        if not any(rows for _columns, rows in records.values()):
+            return  # Version 0.17 created this file before its first check, so it can be empty.
+        raise RuntimeError(
+            f"{source_path} holds order records from version 0.17. Run `session shutdown`, import them with "
+            "`records upgrade-execution-store` as docs/CONFIGURATION_CLI.md shows, then connect again"
+        )
     if previous[0] != digest:
         raise RuntimeError("Legacy execution records changed after upgrade; manual reconciliation required")
 

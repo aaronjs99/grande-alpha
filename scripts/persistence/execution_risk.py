@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import math
 from datetime import UTC, date, datetime
 
@@ -195,8 +194,8 @@ class ExecutionRiskMethods:
             )
             return True
 
-    def live_daily_usage(self, account_number: str, et_date: str) -> dict[str, float | int | str]:
-        """Restore placement-attempt usage and receipt-chain state for an ET trading date."""
+    def live_daily_usage(self, account_number: str, et_date: str) -> dict[str, float | int]:
+        """Restore placement-attempt usage for an ET trading date."""
 
         if not isinstance(account_number, str) or not account_number.strip():
             raise ValueError("Account number must be a nonempty string")
@@ -210,10 +209,6 @@ class ExecutionRiskMethods:
                 WHERE account_number=? AND submission_started_at IS NOT NULL""",
                 (account_number.strip(),),
             ).fetchall()
-            receipt = self._connection.execute(
-                """SELECT payload_json FROM receipts WHERE category='authority_action'
-                ORDER BY id DESC LIMIT 1"""
-            ).fetchone()
         daily_notional = 0.0
         submitted_orders = 0
         for row in rows:
@@ -227,20 +222,7 @@ class ExecutionRiskMethods:
             if submitted_at.astimezone(EASTERN).date() == requested_date:
                 daily_notional += notional
                 submitted_orders += 1
-        last_digest = ""
-        if receipt is not None:
-            try:
-                payload = json.loads(receipt["payload_json"])
-            except (TypeError, json.JSONDecodeError) as exc:
-                raise ValueError("Stored authority receipt is invalid") from exc
-            if not isinstance(payload, dict):
-                raise ValueError("Stored authority receipt is invalid")
-            digest = payload.get("receipt_digest", "")
-            if digest is not None and not isinstance(digest, str):
-                raise ValueError("Stored authority receipt digest is invalid")
-            last_digest = digest or ""
         return {
             "daily_notional": daily_notional,
             "submitted_orders": submitted_orders,
-            "last_receipt_digest": last_digest,
         }

@@ -51,7 +51,7 @@ def create_authorization(path: Path, account_number: str, scope_digest: str,
         existing = load_json(path, max_bytes=32_768)
         if existing.get("schema_version") == 2 and existing.get("revoked_at") is None:
             raise RuntimeError("Revoke the current authorization before approving another scope")
-        backup = path.with_name(f"{path.name}.{issued.strftime('%Y%m%dT%H%M%SZ')}.bak")
+        backup = path.with_name(f"{path.name}.{issued.strftime('%Y%m%dT%H%M%S%fZ')}.bak")
         if backup.exists():
             raise RuntimeError("Authorization backup already exists; choose a different time")
         os.replace(path, backup)
@@ -90,7 +90,8 @@ class UserAuthorizationGate:
         if set(value) != required:
             raise RuntimeError("Authorization permit fields are invalid")
         if value["scope_digest"] != scope_digest or value["account_number"] != self.account_number:
-            raise RuntimeError("Authorization permit does not match the exact scope and account")
+            raise RuntimeError("The saved approval is for another candidate or account; review again in the desktop, "
+                               "or run 'session revoke' in the command line, then approve this one")
         terms = value["terms"]
         expected_terms = AUTHORIZATION_TERMS if version == 1 else PERSISTENT_TERMS
         if (not isinstance(terms, dict) or set(terms) != set(expected_terms)

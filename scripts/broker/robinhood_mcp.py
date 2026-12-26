@@ -6,7 +6,7 @@ import itertools
 from datetime import timedelta
 from typing import Any
 
-from grande_alpha.broker.base import Broker, BrokerError, LocalBrokerError
+from grande_alpha.broker.base import Broker, BrokerError, LocalBrokerError, order_is_terminal
 from grande_alpha.broker.discovery import RobinhoodDiscovery
 from grande_alpha.broker.oauth import CredentialTokenStorage
 from grande_alpha.broker.robinhood_contract import (
@@ -47,6 +47,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         self._reopen_contract: str | None = None
         self._not_found_since: float | None = None
         self._lifecycle_lock = asyncio.Lock()
+        self._order_history: dict[str, dict[str, BrokerOrder]] = {}
 
     async def discover_crypto(self) -> list[Instrument]:
         return await RobinhoodDiscovery(self._call, self._tools).currency_pairs()
@@ -340,7 +341,11 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         return order
 
     async def get_orders(self, account_number: str) -> list[BrokerOrder]:
-        rows: list[dict[str, Any]] = []
+        orders: list[BrokerOrder] = []
+        # Finished orders do not change. A list that comes newest first is read only back to a page whose orders
+        # had all finished by the last read, or a long history would make every check too slow to trade.
+        known = self._order_history.get(account_number, {})
+        finished = {key for key, order in known.items() if order_is_terminal(order)}
         arguments = {"account_number": account_number}
         seen_cursors: set[str] = set()
         for _page in range(MAX_LIST_PAGES):
@@ -354,9 +359,14 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
                 not isinstance(row, dict) for row in page_rows
             ):
                 raise LocalBrokerError("Robinhood order page must contain an object array")
-            rows.extend(page_rows)
+            page = [self._parse_order(row) for row in page_rows]
+            orders += page
             cursor = _next_cursor(data, resource="order")
             if cursor is None:
+                break
+            read = {order.order_id for order in orders}
+            if page and known.keys() <= read | finished and all(order.order_id in finished for order in page):
+                orders += [order for key, order in known.items() if key not in read]
                 break
             if cursor in seen_cursors:
                 raise LocalBrokerError("Robinhood order pagination repeated a cursor")
@@ -364,11 +374,13 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             arguments = {"account_number": account_number, "cursor": cursor}
         else:
             raise LocalBrokerError("Robinhood order pagination exceeded the bounded page limit")
-        orders = [self._parse_order(row) for row in rows]
         if any(not order.order_id for order in orders):
             raise LocalBrokerError("Robinhood returned an order without a stable order id")
         if len({order.order_id for order in orders}) != len(orders):
             raise LocalBrokerError("Robinhood returned duplicate order ids")
+        times = [order.created_at for order in orders]
+        newest_first = times[:1] > times[-1:] and times == sorted(times, reverse=True)
+        self._order_history[account_number] = {order.order_id: order for order in orders} if newest_first else {}
         return orders
 
     async def review_order(self, account_number: str, intent: OrderIntent) -> OrderReview:

@@ -11,6 +11,26 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from grande_alpha import __version__
+
+
+def outdated_worker(status: dict[str, Any]) -> str:
+    """Explain a worker that an update left running; it keeps the code it was started with."""
+    version = status.get("version")
+    if version == __version__:
+        return ""
+    return (f"The background worker still runs {f'version {version}' if version else 'an earlier version'}, not "
+            f"{__version__}. Close it with Stop and exit in the desktop or `session shutdown`, then connect "
+            "and review again. Open orders and holdings stay at the broker meanwhile.")
+
+
+def current_worker_status(client, *, timeout_seconds: float = 10) -> dict[str, Any]:
+    """Read the status of a worker that is about to be used, and refuse one of another version."""
+    status = client.request("status", {}, timeout_seconds=timeout_seconds)
+    if outdated := outdated_worker(status):
+        raise RuntimeError(outdated)
+    return status
+
 
 def _existing_database(data_dir: Path) -> Path:
     path = (data_dir / "grande_alpha.db").resolve(strict=True)
