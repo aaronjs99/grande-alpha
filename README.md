@@ -37,8 +37,9 @@ the other tasks.
    virtual money and contacts nobody.
 2. Open **Research → Paper journal** to read the saved virtual trades.
 3. To trade through Robinhood, open **Session → Broker session setup** and follow
-   **Connect → Set limits → Review → Start**. You choose the account, symbols, order size, exposure
-   and daily loss stop, and type a phrase to approve exactly those limits.
+   **Connect → Set limits → Review → Start**. It needs an active cash account that allows Agentic
+   trading. You choose the account, symbols, order size, exposure and daily loss stop, and type a
+   phrase to approve exactly those limits.
 
 Opening the app starts nothing, and **STOP** stays visible on the desk. The [user guide](docs/USER_GUIDE.md)
 explains each step.

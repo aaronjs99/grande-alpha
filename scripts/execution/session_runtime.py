@@ -161,18 +161,25 @@ class BrokerSessionRuntime:
         return [{"masked": account.masked, "agentic_allowed": account.agentic_allowed is True}
                 for account in accounts]
 
+    async def _verify_live_account(self, account_number: str) -> None:
+        """Refuse an account that the order checks would refuse, before anything is approved for it."""
+        accounts = [account for account in await read_with_backoff(self.broker.get_accounts)
+                    if account.account_number == account_number]
+        if len(accounts) != 1 or accounts[0].agentic_allowed is not True:
+            raise RuntimeError("The exact Agentic account or broker permission was not verified")
+        if accounts[0].state != "active" or accounts[0].account_type.lower() != "cash":
+            raise RuntimeError("Live sessions need an active cash account. Robinhood reports this one as inactive or "
+                               "of another type, such as margin, so every order would be blocked")
+        self.account_masked = accounts[0].masked
+
     async def review(self, payload: dict) -> dict:
         scope, policy, thresholds = _read_candidate(payload["candidate_path"])
         if not self.connected:
             await self.connect(True)
-        accounts = [account for account in await read_with_backoff(self.broker.get_accounts)
-                    if account.account_number == scope.account_number]
-        if len(accounts) != 1 or accounts[0].agentic_allowed is not True:
-            raise RuntimeError("The exact Agentic account or broker permission was not verified")
-        self.account_masked = accounts[0].masked
+        await self._verify_live_account(scope.account_number)
         return {
             "account": scope.account_number,
-            "account_masked": accounts[0].masked,
+            "account_masked": self.account_masked,
             "scope_digest": mixed_candidate_digest(scope, policy, thresholds),
             "allowed_symbols": list(scope.allowed_symbols),
             "limits": {key: value for key, value in asdict(scope).items()
@@ -468,11 +475,7 @@ class BrokerSessionRuntime:
             await self.connect(False if recover else True)
         self.permit(state)
         scope, policy, thresholds = load_candidate(Path(state.candidate_path))
-        accounts = [account for account in await read_with_backoff(self.broker.get_accounts)
-                    if account.account_number == scope.account_number]
-        if len(accounts) != 1 or accounts[0].agentic_allowed is not True:
-            raise RuntimeError("The exact Agentic account or broker permission was not verified")
-        self.account_masked = accounts[0].masked
+        await self._verify_live_account(scope.account_number)
         with contextlib.ExitStack() as resources:
             audit = AuditStore(self.data_dir / "grande_alpha.db")
             resources.callback(audit.close)

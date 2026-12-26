@@ -487,9 +487,12 @@ async def check_transport(directory: Path) -> None:
                 runtime.run = lambda _state, *, recover, broker=broker: read_with_backoff(broker.get_accounts)
                 worker = SessionWorker(control, runtime)
                 fault, outage = "hang" if case == "stop, lost later" else "drop", 503 if case == "stop, lost before" else 0
-                open_delay = .5 if "reopening" in case else 0.0
+                open_delay, before = .5 if "reopening" in case else 0.0, len(opened)
                 worker._launch(control.start("fixture", expected_generation=control.current().generation), recover=False)
                 await asyncio.sleep(.1 if case == "stop, lost later" else .4)
+                async with asyncio.timeout(10):  # A slow computer may only now begin to reopen.
+                    while "reopening" in case and len(opened) == before:
+                        await asyncio.sleep(.02)
                 try:  # A disconnect that stops waiting still forbids the connection being opened.
                     await (asyncio.wait_for(broker.disconnect(), .1) if "disconnect" in case else worker.stop())
                 except TimeoutError:
@@ -585,6 +588,7 @@ async def check_control(directory: Path) -> None:
 
     from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError
     from grande_alpha.broker.robinhood_contract import _required_number
+    from grande_alpha.domain.account_models import Account
     from grande_alpha.execution import worker_process
     from grande_alpha.execution.equity_ledger import ExecutionLeaseBusy
     from grande_alpha.execution.session_runtime import mixed_candidate_digest
@@ -621,6 +625,14 @@ async def check_control(directory: Path) -> None:
                 "Actionable worker guidance was replaced by a generic failure")
         require("could not be read" in await request("review", {**paths, "candidate_path": str(directory / "none")}),
                 "A missing candidate was not explained")
+        for kind, state, needed in (("margin", "active", "cash account"), ("cash", "inactive", "cash account"), ("cash", "active", None)):
+            async def get_accounts(kind=kind, state=state):
+                return [Account(scope.account_number, "", kind, True, state)]
+
+            with patch.object(runtime, "broker", SimpleNamespace(connected=True, get_accounts=get_accounts,
+                                                                  allow_reopen=lambda _allowed: None)):
+                reviewed = await request("review", paths)
+            require(needed in str(reviewed) if needed else reviewed["scope_digest"], f"A {state} {kind} account was reviewed wrongly: {reviewed}")
         secret = "PRIVATE_TOKEN account=PRIVATE_ACCOUNT"
         for error in (BrokerError(secret), KeyError(secret), json.JSONDecodeError(secret, secret, 0)):
             with patch.object(runtime, "enable_research", side_effect=error):
