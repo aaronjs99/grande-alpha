@@ -299,6 +299,22 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
         desk.advance(seconds=30)
         desk.broker.orders = []
         await desk.stops("An order that the broker never listed was waited for")
+        # Only an order that is still missing a day later can be recorded as absent, and then trading goes on.
+        control = WorkerControlStore(directory / "foreign" / "grande_alpha.db")
+        control.review(account="FIXTURE-1234", scope_digest="fixture", candidate_path="fixture", authorization_path="fixture",
+                       earnings_database="fixture", poll_seconds=5)
+        runtime = BrokerSessionRuntime(directory / "foreign", control=control)
+        runtime.broker = desk.broker
+        ref = desk.ledger.unresolved("FIXTURE-1234")[0]["ref"]
+        for days in (0, 1):
+            desk.advance(days=days)
+            result = await runtime.resolve_order(control.current(), ref)
+            require(result["resolved"] is bool(days), f"An accepted order that is never listed was handled wrongly: {result}")
+        await runtime.close()
+        control.close()
+        desk.engine.arm()
+        desk.trend(.006)
+        await desk.cycle("NO_TICKET", "An accepted order recorded as absent still blocked trading")
     finally:
         desk.close()
     # An execution listed only after the order ended is recorded, unless the owner has already traded the difference.
@@ -534,9 +550,16 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
             desk.trend(.006)
             desk.trend(.001, "AAPL")
             broker.warned = {"AAPL"} if name == "warned" else set()  # The next purchase then goes first.
+            broker.halted = {"AAPL"} if name == "halted" else set()
+            if name == "warned":
+                with patch.object(desk.ledger, "orders_since", return_value=90):
+                    result = await desk.cycle("RISK_BLOCKED", "A purchase ignored the order rate limit")
+                require(result["reasons"] == ["AAPL: The broker's order review returned warnings", "ORDER_RATE_LIMIT"],
+                        f"A limit of the account hid a purchase that the broker refused: {result}")
             for _ in range(2):
                 await desk.cycle("RESPONSE_RECORDED", "Entry failed")
                 broker.warned.clear()
+                broker.halted.clear()
                 desk.advance(seconds=61 if limited else 30)
             require(set(broker.positions) == {"AAPL", "TQQQ"}, "The two holdings were not bought")
             if name == "unquoted":
@@ -816,12 +839,13 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
     async def nothing():
         return None
 
-    worker = SessionWorker(control, SimpleNamespace(run=run, stop_research=nothing, close=nothing))
+    worker = SessionWorker(control, SimpleNamespace(run=run, stop_research=nothing, close=nothing, last_cycle={"status": "RISK_BLOCKED"}))
     try:
         fields = dict.fromkeys(("account", "scope_digest", "candidate_path", "authorization_path", "earnings_database"), "x")
         for user_stops, phase in ((True, "Stopped"), (False, "Error")):
             control.review(**fields, poll_seconds=5)
             worker._launch(control.start("x"), recover=False)
+            require(not worker.status()["last_cycle"], "A new session showed the last check of an earlier one")
             await asyncio.sleep(0)
             if user_stops:
                 control.stop()

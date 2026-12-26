@@ -8,6 +8,7 @@ contracts, account mapping, risk ledger, and strategy evidence before that chang
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import uuid
 from collections import deque
@@ -285,6 +286,8 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                           analysis_status={})
             self._log(f"Agent stopped: {type(exc).__name__}", "error", "agent_session")
         finally:
+            if self.snapshot.phase in {"Disconnected", "Error"}:
+                self._publish(team_status={name: "Stopped" for name in self.snapshot.team_status})
             tasks = tuple(owned_background)
             for background in tasks:
                 background.cancel()
@@ -363,6 +366,9 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 prompts = {"research_brief": settings.research_brief, "market_brief": market_brief}
             try:
                 if self.continuous_paper:
+                    # The local client refuses 64 KB with the answer format. Holdings come first, so the last pairs go.
+                    while len(observations) > 1 and len(json.dumps(json.dumps([prompts, observations]))) > 45_000:
+                        observations.pop()
                     decisions = self._continuous_analysis(asset_class, decisions, eligible, settings, observations, prompts)
                 else:
                     proposals = await self._analyst.analyze(settings.local_ai_model, observations, **prompts)

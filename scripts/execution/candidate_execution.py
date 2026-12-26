@@ -285,8 +285,8 @@ def size_entry(
     exposure_cap = equity * contract.max_exposure_pct
     budget = min(contract.order_notional, risk_notional, exposure_cap) * scale
     budget = max(0.0, min(budget, settled_cash - contract.commission_per_order))
-    if budget <= 0:
-        return EntrySizing(0.0, 0.0, 0.0, scale)  # No settled cash remains after commission.
+    if budget < 0.01:
+        return EntrySizing(0.0, 0.0, 0.0, scale)  # At most a rounding residue of settled cash remains.
     requested = budget / price
     if contract.whole_shares_required:
         requested = float(math.floor(requested + 1e-9))

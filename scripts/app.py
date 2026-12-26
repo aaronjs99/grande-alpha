@@ -58,14 +58,18 @@ def main() -> int:
     from grande_alpha.execution.process_lock import ProcessLock
 
     qt_argv = list(sys.argv)
-    runtime_data_dir = ensure_data_dir()
     _set_windows_app_identity()
-    logging.basicConfig(
-        filename=runtime_data_dir / "grande_alpha.log",
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
     app = QApplication(qt_argv)
+    try:
+        runtime_data_dir = ensure_data_dir()
+        logging.basicConfig(
+            filename=runtime_data_dir / "grande_alpha.log",
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        )
+    except OSError as exc:  # The shortcut starts Python without a console, so only a window can say this.
+        QMessageBox.critical(None, "GRANDE Alpha failed to start", f"The data folder cannot be written: {exc}")
+        return 1
     app.setApplicationName("GRANDE Alpha")
     app.setApplicationDisplayName("GRANDE Alpha")
     app.setApplicationVersion(__version__)

@@ -4,6 +4,9 @@ import json
 import sqlite3
 from typing import Any
 
+from grande_alpha.domain.policy import session_key
+from grande_alpha.research.evidence_contract import FINAL_HOLDOUT_SESSIONS
+
 from .validation import _parse_aware_utc
 
 
@@ -31,13 +34,18 @@ class ResearchHoldoutMethods:
             inserted = self._connection.total_changes - before
         return inserted
 
-    def research_trial_count(self, dataset_hash: str) -> int:
+    def research_trial_sharpes(self, dataset_hash: str) -> list[float]:
+        """Return one Sharpe ratio for every unique trial registered on this dataset, except cash.
+
+        Cash never trades; its zeros would distort the spread that Deflated Sharpe measures.
+        """
+
         with self._lock:
-            row = self._connection.execute(
-                "SELECT COUNT(*) AS count FROM research_trials WHERE dataset_hash=?",
-                (dataset_hash,),
-            ).fetchone()
-        return int(row["count"] if row else 0)
+            rows = self._connection.execute(
+                "SELECT config_json,metrics_json FROM research_trials WHERE dataset_hash=?", (dataset_hash,)
+            ).fetchall()
+        return [float(json.loads(row["metrics_json"]).get("sharpe", 0.0)) for row in rows
+                if json.loads(row["config_json"]).get("strategy_name") != "cash"]
 
     def reserve_research_holdout(
         self,
@@ -61,6 +69,7 @@ class ResearchHoldoutMethods:
 
         with self.transaction():
             prior = self._connection.execute("SELECT * FROM research_holdouts ORDER BY id").fetchall()
+            latest = None
             for existing in prior:
                 exact_reserved = all(
                     (
@@ -91,16 +100,19 @@ class ResearchHoldoutMethods:
                     raise ValueError(
                         "A prior final holdout has non-monotonic dates; new holdouts are blocked fail-closed"
                     )
-                # Holdout endpoints are observations, so sharing either endpoint is reuse.
-                overlaps = requested_start <= prior_end and requested_end >= prior_start
-                if overlaps:
-                    raise ValueError(
-                        "Final holdout dates overlap data already reserved or consumed and cannot be reused"
-                    )
-                if requested_start <= prior_end:
-                    raise ValueError(
-                        "A new final holdout must be entirely later than every prior sealed holdout"
-                    )
+                if latest is None or prior_end > latest[1]:
+                    latest = prior_start, prior_end, existing
+            # Holdout endpoints are observations, so sharing an endpoint is reuse.
+            if latest and requested_start <= latest[1]:
+                # An all-day session starts the evening before; the other sessions keep their own date.
+                first, last = (session_key(moment, "all_day_hours") for moment in latest[:2])
+                repeatable = latest[2]["status"] == "RESERVED" and latest[2]["policy_version"] == policy_version
+                unchanged = "the data and manifest of that run without any change, or " if repeatable else ""
+                raise ValueError(
+                    f"An earlier evidence run reserved or used the final holdout {first} to {last}, and a new one "
+                    f"must be later; nothing was run. Use {unchanged}data with at least "
+                    f"{FINAL_HOLDOUT_SESSIONS} sessions after {last}"
+                )
             try:
                 cursor = self._connection.execute(
                     """INSERT INTO research_holdouts(

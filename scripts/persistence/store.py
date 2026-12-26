@@ -168,8 +168,8 @@ class AuditStore:
     def record_research_trials(self, dataset_hash: str, trials: list[dict[str, Any]]):
         return self.research.record_research_trials(dataset_hash, trials)
 
-    def research_trial_count(self, dataset_hash: str):
-        return self.research.research_trial_count(dataset_hash)
+    def research_trial_sharpes(self, dataset_hash: str):
+        return self.research.research_trial_sharpes(dataset_hash)
 
     def reserve_research_holdout(
         self,

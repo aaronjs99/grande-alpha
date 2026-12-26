@@ -99,6 +99,7 @@ def command_runs(args: argparse.Namespace) -> int:
             if args.json:
                 _json(run)
             else:
+                print(f"Source: {run['data_source']}\nStrategy: {run['config'].get('strategy_name', 'not recorded')}")
                 print(format_table(["Metric", "Value"], _sandbox_metric_rows(run["metrics"]), args.width))
                 print("\nVirtual fills")
                 print(
@@ -134,11 +135,12 @@ def command_runs(args: argparse.Namespace) -> int:
                     run["run_id"],
                     run["created_at"],
                     run["data_source"],
+                    json.loads(run["config_json"]).get("strategy_name", "not recorded"),
                     f"{float(metrics.get('return_pct', 0)):+.2f}%",
                     metrics.get("round_trips", 0),
                 ]
             )
-        print(format_table(["Run", "Time", "Source", "Return", "Trades"], rows, args.width))
+        print(format_table(["Run", "Time", "Source", "Strategy", "Return", "Trades"], rows, args.width))
         return 0
     finally:
         if store is not None:

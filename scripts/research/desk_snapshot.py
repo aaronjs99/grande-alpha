@@ -52,7 +52,7 @@ def desk_snapshot(snapshot) -> dict | None:
         "session_id": snapshot.session_id[:128], "running": snapshot.running, "cycle": snapshot.cycle,
         "phase": snapshot.phase[:128],
         "observed_at": snapshot.observed_at.isoformat() if snapshot.observed_at else None,
-        "team_status": {name: str(snapshot.team_status.get(name, "Idle"))[:80] for name in TEAM},
+        "team_status": {name: str(snapshot.team_status.get(name, "Idle"))[:160] for name in TEAM},
         "analysis_status": {name: str(snapshot.analysis_status[name])[:80]
                             for name in ("equity", "crypto") if name in snapshot.analysis_status},
         "team_events": [{**{name: str(item.get(name, ""))[:64] for name in ("from", "to", "kind", "at")},

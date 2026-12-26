@@ -264,6 +264,8 @@ def plan(payload: Any) -> dict[str, Any]:
         "targets_usd": targets, "cash_target_usd": round(capital-sum(targets.values()), 8),
         "gross_leverage_proxy": gross_proxy*scale, "rebalance_reviews": deltas, "exclusions": exclusions,
         "held_without_data": {symbol: blind_minutes.get(symbol, 0.0) for symbol in sorted(holding_blind)},
+        "wide_quotes": (["QQQ"] if etf in wide else []) + [
+            row["symbol"] for row in earnings["results"] if row["failed_thresholds"] == ["max_spread_bps"]],
         "authority_granted": False, "live_eligible": False, "backtest_performed": False,
         "limitations": ["Heuristic scores are not predicted returns", "No covariance or hedge-offset credit",
                         "Targets are not fills; no unsettled sale proceeds may fund orders",

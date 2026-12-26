@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.24.9 - 2026-12-26
+
+**Research results**
+
+- A price CSV that repeats a symbol and time with different values is refused. The order of the rows
+  decided the result, and a loss could turn into a gain.
+- The Deflated Sharpe gate of `research evidence run` compares a strategy with everything tried on the
+  same data. It used only settings close to the current one, so it could pass when it should fail.
+- The sandbox replay no longer trades fractions of a cent and counts them as trades. The number of
+  trades and the win rate can differ slightly from older reports. The return differs only if the replay
+  also simulates rejected or partly filled orders.
+- Evidence receipts, sandbox runs and `records runs` name the strategy.
+- A refused evidence run says which dates are used up and which data would be accepted.
+
+**Trading**
+
+- An order that Robinhood accepted but never lists no longer blocks the account for good. From one day
+  after it was sent, `session resolve-order` can record it as absent.
+- A purchase that is blocked by its own quote, by Robinhood or by its share of the account gives way to
+  the next one. One halted stock could hold back every later purchase.
+- If Robinhood's review refuses an order that is due, the window turns amber, with one message a day. It
+  looked like a healthy session.
+- An empty warning field in an order review no longer counts as a warning.
+- Session details name a quote that is too wide to buy on, and say that a cancelled order is sent again
+  while it is still due.
+
+**Paper trading and optional AI**
+
+- If local AI cannot run, the desk says so and why. It kept showing the model as active.
+- Crypto gets AI comments while the stock market is open, and requests with news fit the size limit.
+- AI chat sends a long question in full instead of its first 800 characters.
+- After a lost connection the window says that the paper session has ended. It promised to resume it.
+
+**Desktop**
+
+- If the data folder or the log cannot be written, a message says so. The app did not open at all.
+- The main window fits a 1366x768 screen at 125 % and 150 % scaling.
+
 ## 0.24.8 - 2026-12-26
 
 **When GRANDE sells**

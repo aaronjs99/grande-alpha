@@ -112,6 +112,12 @@ async def _check_live_session(directory: Path) -> None:
             "The window hid why nothing is bought")
     shown = []
     window._tray_icon = SimpleNamespace(showMessage=lambda *text: shown.append(text))
+    refusal = {"status": "RISK_BLOCKED", "reasons": ["TQQQ: The broker refused to check this order"]}
+    for at, messages in (("2026-11-04T16:00", 1), ("2026-11-04T16:01", 1), ("2026-11-05T16:00", 2)):
+        window._apply_status({**live, "last_cycle": {**refusal, "at": at}})
+        require("refuses" in window.status_notice.text() and window.status_notice.property("attention") is True
+                and len(shown) == messages, f"A session whose orders are refused looked normal: {shown}")
+    shown.clear()
     window._apply_status({**live, "running": False, "phase": "Error", "error": "The approved time window has ended", "generation": 3})
     require("ended by itself" in window.status_notice.text() and window.status_notice.property("attention") is True
             and "time window" in window.monitor_summary.text() and len(shown) == 1, "A session that ended by itself looked normal")
@@ -150,10 +156,15 @@ def check_journal(directory: Path, paper: dict) -> dict:
 async def check_paper(directory: Path) -> None:
     from PySide6.QtWidgets import QApplication
 
+    from grande_alpha.app import main as start_desktop
     from grande_alpha.ui.paper_journal import PaperJournalDialog
     from grande_alpha.ui.session_window import SessionWindow
 
     app = QApplication.instance() or QApplication([])
+    with patch("sys.argv", ["grande-alpha"]), patch("PySide6.QtWidgets.QApplication"), \
+         patch("PySide6.QtWidgets.QMessageBox.critical") as shown, \
+         patch("grande_alpha.configuration.config.ensure_data_dir", side_effect=PermissionError("Fixture folder")):
+        require(start_desktop() == 1 and "Fixture folder" in str(shown.call_args), "An unwritable data folder closed the app without a word")
     control = WorkerControlStore(directory / "grande_alpha.db")
 
     def no_external(*_args, **_kwargs):

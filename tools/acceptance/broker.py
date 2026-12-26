@@ -95,7 +95,8 @@ async def check_broker(directory: Path) -> None:
     quote = {"symbol": "TQQQ", "has_traded": True, "state": "active", "last_trade_price": "80", "ask_price": "80.01",
              **dict.fromkeys(("venue_bid_time", "venue_ask_time", "venue_last_trade_time"), "2026-11-04T16:00:00Z")}
     with patch("grande_alpha.broker.permissions.validate_contract"):
-        for rows, checks, bid in (([], {}, "80"), ([row], {"alert": "fixture"}, "80"), ([row], {}, "0"), ([row], {}, "80")):
+        for rows, checks, bid in (([], {}, "80"), ([row], {"alert": "fixture"}, "80"), ([row], {}, "0"), ([row], {}, "80"),
+                                  ([row], {"alert": None}, "80")):
             fixtures["get_equity_tradability"] = {"results": rows}
             fixtures["review_equity_order"] = {**intent.broker_arguments("TEST-1234"), "order_checks": checks,
                                                "quote_data": {**quote, "bid_price": bid}}
@@ -103,7 +104,7 @@ async def check_broker(directory: Path) -> None:
                 allowed = await VerifiedBrokerEligibility(adapter)("TEST-1234", intent)
             except TicketRefused:
                 allowed = None
-            require(allowed == (None if not rows or checks or bid == "0" else (True, True)),
+            require(allowed == (None if not rows or checks.get("alert") or bid == "0" else (True, True)),
                     f"An order review was judged wrongly: {rows, checks, bid}")
     fixtures["place_equity_order"] = {"order": {**intent.broker_arguments("TEST-1234"), "id": "1", "state": "queued",
                                                 "created_at": "2026-01-05T15:00:00Z"}}

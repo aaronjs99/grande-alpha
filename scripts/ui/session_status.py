@@ -35,6 +35,14 @@ class SessionStatus:
         return (f"Trading ended by itself. {status['error']}. Any holdings and open orders stay at the broker and are "
                 "no longer managed; check them there.")
 
+    @staticmethod
+    def _refused_order(status: dict[str, Any]) -> str:
+        """The due orders that Robinhood refused in the last check. The session goes on, so it would look healthy."""
+        cycle = status.get("last_cycle")
+        if status.get("running") is not True or not isinstance(cycle, dict) or cycle.get("status") != "RISK_BLOCKED":
+            return ""
+        return "; ".join(str(reason) for reason in cycle.get("reasons") or () if ": The broker" in str(reason))
+
     def _schedule_status(self) -> None:
         if self._status_in_flight or self._closing:
             return
@@ -187,6 +195,12 @@ class SessionStatus:
             self._log("info", f"Worker phase: {phase}")
         if error and error != previous_error:
             self._show_error(self._session_end(status) or f"Worker reported: {error}")
+        refused = self._refused_order(status)
+        day = str(status["last_cycle"].get("at"))[:10] if refused else ""
+        if refused and day != self._refusal_day:  # Once a trading day; the amber notice stays.
+            self._log("warning", f"Robinhood refused an order that is due. {refused}. GRANDE asks again at every check; "
+                                 "if this lasts, look at the account in the Robinhood app.")
+        self._refusal_day = day or (self._refusal_day if running else "")
         self._refresh_controls()
 
     def _update_monitor(self, status: dict[str, Any], phase: str) -> None:
@@ -237,7 +251,8 @@ class SessionStatus:
                    "until you run `session recovery-ack` in the command line. Sales can still run. "
                    if "DAILY_LOSS_STOP" in reasons else "")
                 + ("If Robinhood asks you to approve this order, approve or cancel it in the Robinhood app: until it ends, "
-                   "GRANDE sends no other order, not even a sale. " if cycle["status"] == "WAITING_ON_ORDER" else "")
+                   "GRANDE sends no other order, not even a sale. If you cancel it, GRANDE sends it again while it is still "
+                   "due; press STOP first to prevent that. " if cycle["status"] == "WAITING_ON_ORDER" else "")
                 + f"Last check {cycle_time}. "
                 + (
                     "The broker response is not a fill confirmation."
@@ -362,17 +377,19 @@ class SessionStatus:
             trading = self._status.get("running") is True
             active = trading or report.get("running") is True
             ended = not active and bool(self._session_end(self._status))
+            refused = bool(self._refused_order(self._status))
             self._set_status_notice(
+                "● Trading · Robinhood refuses an order · check session details" if refused else
                 f"● Trading · {self._status.get('phase') or 'Running'}" if trading else
                 f"● {mode} · {report.get('phase') or 'Running'}" if report.get("running") is True else
                 "○ Trading ended by itself · check session details" if ended else
                 "○ Paper error · check session details" if paper and report.get("phase") == "Error" else
-                "○ Paper disconnected · reconnect to resume" if paper and report.get("phase") == "Disconnected" else
+                "○ Paper ended · Robinhood disconnected, results saved" if paper and report.get("phase") == "Disconnected" else
                 "○ Demo complete · paper saved" if paper.get("source") == "demo" and report.get("phase") == "Demo complete" else
                 "○ Paper stopped · saved" if paper.get("session_id") else
                 "○ Connected · trading stopped" if self._status.get("connected") is True else
                 "○ Worker ready · broker not connected",
-                attention=ended or not active and bool(paper) and report.get("phase") in {"Error", "Disconnected"},
+                attention=ended or refused or not active and bool(paper) and report.get("phase") in {"Error", "Disconnected"},
             )
         if self._status.get("worker_reachable") is False:
             self.research_status.setText("Research and paper status unverified · worker unreachable")
