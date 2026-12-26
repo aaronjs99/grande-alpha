@@ -57,6 +57,24 @@ async def check_broker(directory: Path) -> None:
     require((await adapter.get_positions("TEST-1234"))[0].symbol == "QQQ", "Position decoding failed")
     require("QQQ" in await adapter.get_tradability("TEST-1234", ["QQQ"]), "Tradability decoding failed")
 
+    # Every trading check reads the orders twice, so a long history may be read in full only until it has finished.
+    history = [{"id": f"o{index}", "symbol": "QQQ", "side": "buy", "state": "cancelled", "dollar_based_amount": {"amount": "5"},
+                "created_at": f"2026-01-05T15:{index}:00Z", "placed_agent": "x"} for index in range(49, 9, -1)]
+    pages = []
+
+    async def order_page(_name, arguments):
+        pages.append(int(arguments.get("cursor", 0)))
+        end = pages[-1] + 10
+        return {"orders": history[pages[-1]:end], "next": f"https://x/?cursor={end}" if end < len(history) else None}
+
+    adapter._call = order_page
+    for state, expected in (("queued", 4), ("cancelled", 4), ("cancelled", 1)):
+        history[-1]["state"] = state
+        pages.clear()
+        orders = await adapter.get_orders("TEST-1234")
+        require([(order.order_id, order.state) for order in orders] == [(row["id"], row["state"]) for row in history]
+                and len(pages) == expected, f"Orders were missed, or {len(pages)} pages were read instead of {expected}")
+
     # A provider's exception can contain credentials or account data. It must not
     # enter snapshots, diagnostics, or the research context sent to AI clients.
     from dataclasses import asdict
@@ -70,11 +88,13 @@ async def check_broker(directory: Path) -> None:
     async def empty(*_args):
         return []
 
+    saved = []
     agent = AgentRuntime(equity_quotes=unavailable, crypto_pairs=empty, crypto_quotes=unavailable,
                          equity_scan=empty, connected=lambda: True,
-                         log=lambda *_args, **_kwargs: None)
+                         log=lambda *args, **_kwargs: saved.append(args))
     try:
         await agent.cycle()
+        require(not saved, "A research check without a proposal was saved beside the live orders")
         status = json.dumps(asdict(agent.snapshot), default=str)
         require("PRIVATE_TOKEN" not in status and "PRIVATE_ACCOUNT" not in status,
                 "Provider exception exposed private material in research status")
@@ -678,10 +698,16 @@ async def check_control(directory: Path) -> None:
         review(digest)
         phrase = {"phrase": f"AUTHORIZE {digest}"}
         require((await request("authorize", phrase))["authorized"] is True, "Approval after revocation failed")
-        review("another-scope")
-        require("changed" in await request("authorize", {"phrase": "AUTHORIZE another-scope"}),
-                "An unrevoked approval was replaced for another scope")
+        draft["scope"]["max_order_usd"] = 8
+        save_candidate_document(candidate, draft, overwrite=True)
+        digest = mixed_candidate_digest(*validate_candidate(draft))
         review(digest)
+        require("session revoke" in str(await request("authorize", {"phrase": f"AUTHORIZE {digest}"})),
+                "An unrevoked approval was replaced for another scope, or its refusal named no way forward")
+        require(runtime._holds_other_approval(directory / "permit.json", digest), "Review did not see the earlier approval")
+        result = await request("authorize", {"phrase": f"AUTHORIZE {digest}", "withdraw_earlier": True})
+        require(result["authorized"] is True and not runtime._holds_other_approval(directory / "permit.json", digest)
+                and len(list(directory.glob("permit.json.*.bak"))) == 2, "The desktop could not replace an earlier approval")
         # An earlier version could save an interval too long for price history. Neither start nor resume uses it.
         with control._db:
             control._db.execute("UPDATE worker_control SET poll_seconds=361")
@@ -766,6 +792,8 @@ async def check_control(directory: Path) -> None:
         await server.start()
         try:
             require(await asyncio.to_thread(client_status) == {}, "The replacement worker did not answer")
+            # It reports no version, like a worker that an update left running.
+            await asyncio.to_thread(rejected, lambda: worker_process.launch_worker(directory))
         finally:
             await server.close()
 

@@ -7,6 +7,7 @@ import contextlib
 import sqlite3
 from typing import Any
 
+from grande_alpha import __version__
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerState
 from grande_alpha.execution.worker_ipc import failure_text
 
@@ -31,6 +32,7 @@ class SessionWorker:
     def status(self) -> dict:
         state = self.control.current()
         return {
+            "version": __version__,
             "running": state.running,
             "phase": self._phase if self._phase in {"Error", "Recovery blocked", "Reviewed", "Authorized", "Stopped"} else getattr(self.runtime, "phase", self._phase),
             "account_masked": getattr(self.runtime, "account_masked", ""),
@@ -81,14 +83,14 @@ class SessionWorker:
             self._phase = "Reviewed"
             return {**summary, "generation": state.generation}
         if operation == "authorize":
-            if set(payload) != {"phrase"}:
+            if set(payload) - {"withdraw_earlier"} != {"phrase"}:
                 raise ValueError("Authorization requires an exact approval phrase")
             state = self.control.current()
             if state.running or not state.scope_digest:
                 raise RuntimeError("Review a stopped session before authorizing")
             if payload["phrase"] != f"AUTHORIZE {state.scope_digest}":
                 raise RuntimeError("Exact-scope authorization was declined")
-            result = self.runtime.authorize(state)
+            result = self.runtime.authorize(state, withdraw_earlier=payload.get("withdraw_earlier") is True)
             self._phase = "Authorized"
             return {**result, "generation": state.generation}
         if operation == "start":

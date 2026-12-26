@@ -491,7 +491,9 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._set_busy(True)
         self._clear_banner()
         try:
-            await self._request("authorize", {"phrase": phrase})
+            # The dialog said so whenever an earlier approval would be withdrawn.
+            withdraw = self._review_result.get("replaces_approval") is True
+            await self._request("authorize", {"phrase": phrase, "withdraw_earlier": withdraw})
             if self._stop_requested:
                 self._log("warning", "Start was cancelled because Stop was pressed.")
                 return

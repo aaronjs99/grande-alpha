@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.24.6 - 2026-12-26
+
+**Live sessions**
+
+- A long order history no longer stops trading. Every check read the account's whole history twice.
+  Once that took longer than quotes stay fresh, no order was sent, including a sale that was due, and
+  the status only said that it was waiting for newer market data.
+- After an update, the desktop and command line say when an older background worker is still running
+  and do not connect, review or start through it. It used to trade on with its old code unnoticed.
+- The desktop can approve a second session. An approval for other dates or limits blocked it, and only
+  the command line could withdraw that approval. The dialog now says that approving withdraws the
+  earlier approval. In the command line, the refusal names `session revoke`.
+
+**Storage and old data**
+
+- Research checks without a proposal are no longer saved. Broker-quote paper trading wrote about
+  500 MB a day into the database that also holds live orders. Existing records stay.
+- An empty order file left by version 0.17 no longer blocks live sessions. If it holds orders, the
+  message names the file and the command that imports them.
+- An approval file from version 0.17 is kept as a backup and no longer blocks a new approval.
+
 ## 0.24.5 - 2026-12-26
 
 **Live sessions**

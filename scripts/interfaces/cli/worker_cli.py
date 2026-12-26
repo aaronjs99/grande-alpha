@@ -11,7 +11,9 @@ from grande_alpha.execution.candidate_profile import candidate_template
 from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError
 from grande_alpha.execution.worker_process import launch_worker
 from grande_alpha.execution.worker_status import (
+    current_worker_status,
     disconnected_worker_status,
+    outdated_worker,
     saved_live_session,
     stop_existing_worker,
 )
@@ -95,6 +97,10 @@ def _show(value: dict) -> None:
     print(json.dumps(value, indent=2, sort_keys=True, allow_nan=False))
 
 
+def _show_status(status: dict) -> None:
+    _show({**status, "worker_reachable": True, "status_source": "worker", "outdated": outdated_worker(status)})
+
+
 def command_candidate_template(_args) -> int:
     _show(candidate_template())
     return 0
@@ -154,7 +160,7 @@ def command_worker_resume(_args) -> int:
         if saved_live_session(target) != saved:
             raise RuntimeError("The saved session changed during approval; check session status") from None
         status = launch_worker(target, recover_existing=True).request("status", {})
-    _show({**status, "worker_reachable": True, "status_source": "worker"})
+    _show_status(status)
     return 0 if status["running"] else 1
 
 
@@ -167,7 +173,7 @@ def command_worker_control(args) -> int:
         except (LocalControlError, OSError, TimeoutError):
             _show(disconnected_worker_status(data_dir()))
             return 1
-        _show({**status, "worker_reachable": True, "status_source": "worker"})
+        _show_status(status)
         return 0
     if operation == "connect":
         _show(_client(launch=True).request("connect", {"authenticate": bool(args.authenticate)},
@@ -187,7 +193,7 @@ def command_worker_control(args) -> int:
         return 0
     if operation == "start":
         client = _client(launch=False)
-        status = client.request("status", {})
+        status = current_worker_status(client)
         scope = status["scope_digest"]
         if not scope:
             raise RuntimeError("Review and authorize an exact candidate first")
@@ -214,7 +220,7 @@ def command_resolve_order(args) -> int:
     """Record an uncertain order as absent after fresh broker checks; never cancels anything."""
     client = _client(launch=False)
     try:
-        client.request("status", {}, timeout_seconds=3)
+        current_worker_status(client, timeout_seconds=3)
     except (LocalControlError, OSError, TimeoutError):
         raise RuntimeError("The local worker is not running or did not answer; run session connect first, "
                            "then session resolve-order") from None

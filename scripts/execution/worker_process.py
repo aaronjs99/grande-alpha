@@ -18,6 +18,7 @@ from grande_alpha.execution.session_runtime import BrokerSessionRuntime
 from grande_alpha.execution.session_worker import SessionWorker
 from grande_alpha.execution.worker_control import WorkerControlStore
 from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError, LocalControlServer
+from grande_alpha.execution.worker_status import current_worker_status
 
 
 async def serve(runtime_data_dir: Path, *, recover_existing: bool = True) -> int:
@@ -66,7 +67,7 @@ def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: floa
     target = Path(runtime_data_dir or data_dir()).resolve()
     client = LocalControlClient(target)
     try:
-        client.request("status", {}, timeout_seconds=0.5)
+        current_worker_status(client, timeout_seconds=0.5)
         return client
     except (LocalControlError, OSError):
         pass
@@ -93,7 +94,7 @@ def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: floa
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         try:
-            client.request("status", {}, timeout_seconds=0.5)
+            current_worker_status(client, timeout_seconds=0.5)
             return client
         except (LocalControlError, OSError):
             exit_code = process.poll()

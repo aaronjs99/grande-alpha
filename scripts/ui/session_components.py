@@ -108,6 +108,8 @@ class StartApprovalDialog(QDialog):
         warning = QLabel(
             "The worker rechecks this exact account, candidate, permit, market session, and risk "
             "envelope. Stop blocks new local submissions; already-sent broker orders can still fill."
+            + ("\n\nApproving also withdraws your earlier approval, which was for other dates or limits."
+               if review.get("replaces_approval") else "")
         )
         warning.setWordWrap(True)
         layout.addWidget(warning)

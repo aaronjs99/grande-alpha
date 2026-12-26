@@ -524,24 +524,26 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 self._handoff("ZARA", "NOVA + ORIN", f"Virtual equity ${float(report['equity']):,.2f} · "
                               f"P&L {'-' if profit < 0 else '+'}${abs(profit):,.2f} · {report['pending_count']} pending", "BOOK")
             else:
-                self._handoff("RUNE", "ZARA", "Research cycle recorded; paper trading is off", "BOOK")
+                self._handoff("RUNE", "ZARA", "Research cycle complete; paper trading is off", "BOOK")
             team = dict(self.snapshot.team_status)
             team.update(VELA=self.snapshot.analyst, KADE=f"{eligible}/{len(decisions)} data checks passed",
                         RUNE=(f"{self.paper.state['fill_count'] - fills_before} paper fills this cycle" if self.paper_source else "Research only"),
-                        ZARA="Portfolio updated" if self.paper_source else "Cycle recorded")
+                        ZARA="Portfolio updated" if self.paper_source else "Cycle complete")
             self._publish(phase="Waiting", observed_at=self._now(), decisions=tuple(decisions),
                           market_status=status, worker_status=workers, team_status=team)
-            self._log(
-                f"Agent cycle {cycle}: {len(decisions)} candidates; "
-                f"{sum(item.action != 'hold' for item in decisions)} proposals; no orders submitted",
-                category="agent_cycle",
-                payload={
-                    "session_id": self._session_id, "cycle": cycle,
-                    "analyst": self.snapshot.analyst, "markets": status,
-                    "research_brief": settings.research_brief,
-                    "equity_brief": settings.equity_brief, "crypto_brief": settings.crypto_brief,
-                    "decisions": [asdict(item) for item in decisions],
-                    "source_policy": NEWS_POLICY if settings.news_enabled and self.paper_source != "demo" else "off",
-                    "source_health": (self.snapshot.research_sources or {}).get("sources", []),
-                },
-            )
+            proposals = [item for item in decisions if item.action != "hold"]
+            # Saving every check would add half a gigabyte a day to the database that also holds live orders.
+            if proposals and self.paper_source != "demo":
+                self._log(
+                    f"Agent cycle {cycle}: {len(decisions)} candidates; {len(proposals)} proposals; no orders submitted",
+                    category="agent_cycle",
+                    payload={
+                        "session_id": self._session_id, "cycle": cycle,
+                        "analyst": self.snapshot.analyst, "markets": status,
+                        "research_brief": settings.research_brief,
+                        "equity_brief": settings.equity_brief, "crypto_brief": settings.crypto_brief,
+                        "decisions": [asdict(item) for item in proposals],
+                        "source_policy": NEWS_POLICY if settings.news_enabled else "off",
+                        "source_health": (self.snapshot.research_sources or {}).get("sources", []),
+                    },
+                )

@@ -189,8 +189,20 @@ class BrokerSessionRuntime:
             "loss_recovery": {"unit": scope.loss_recovery_unit, "delay": scope.loss_recovery_delay},
             "starts_at": scope.starts_at.isoformat(),
             "expires_at": scope.expires_at.isoformat() if scope.expires_at else None,
+            "replaces_approval": self._holds_other_approval(
+                Path(payload["authorization_path"]), mixed_candidate_digest(scope, policy, thresholds)),
             "orders_submitted": False,
         }
+
+    @staticmethod
+    def _holds_other_approval(path: Path, scope_digest: str) -> bool:
+        """Whether the permit file still approves other limits, dates or another account."""
+        try:
+            saved = load_json(path, max_bytes=32_768)
+        except (OSError, ValueError):
+            return False  # Approval reports a permit file that cannot be read.
+        return (isinstance(saved, dict) and saved.get("schema_version") == 2
+                and saved.get("revoked_at") is None and saved.get("scope_digest") != scope_digest)
 
     def _check_reviewed_candidate(self, state: WorkerState) -> None:
         scope, policy, thresholds = _read_candidate(state.candidate_path)
@@ -204,16 +216,20 @@ class BrokerSessionRuntime:
         except FileNotFoundError:
             raise RuntimeError("No saved approval was found; review and authorize this session first") from None
 
-    def authorize(self, state: WorkerState) -> dict:
+    def authorize(self, state: WorkerState, *, withdraw_earlier: bool = False) -> dict:
         """Record an approval whose exact phrase the caller has already verified."""
         self._check_reviewed_candidate(state)
+        if withdraw_earlier and self._holds_other_approval(Path(state.authorization_path), state.scope_digest):
+            revoke_authorization(Path(state.authorization_path))
         try:
             saved = load_json(Path(state.authorization_path), max_bytes=32_768)
-            # A revoked permit is spent whatever it covered: create_authorization retains it as a
-            # backup. Every other mismatch, such as an active permit for another scope, stays fatal.
-            revoked = (isinstance(saved, dict) and saved.get("schema_version") == 2
-                       and saved.get("revoked_at") is not None)
-            if not revoked and self.permit(state) is True:
+            # A revoked permit, or one from version 0.17, which lasted at most seven days, is spent
+            # whatever it covered: create_authorization retains it as a backup. Every other mismatch,
+            # such as an active permit for another scope, stays fatal.
+            spent = isinstance(saved, dict) and (
+                saved.get("schema_version") == 1 and "terms" in saved
+                or saved.get("schema_version") == 2 and saved.get("revoked_at") is not None)
+            if not spent and self.permit(state) is True:
                 return {"authorized": True, "scope_digest": state.scope_digest,
                         "already_approved": True}
         except FileNotFoundError:

@@ -23,6 +23,10 @@ directly. After a [build](DEVELOPMENT_RELEASE.md#packaging-and-distribution),
 `.\grande.ps1 install -Packaged` points them at the built executable instead and leaves the installed
 Python packages alone. Neither shortcut bypasses the PowerShell execution policy.
 
+Before updating, choose **Stop and exit** in the desktop or run `.\grande.ps1 cli session shutdown`. The
+background worker keeps the version it was started with; the new version says so and does not connect,
+review or start through it.
+
 If you have an earlier flat settings file, run `.\grande.ps1 cli config upgrade` before launching
 the desktop. This validates the old file and keeps a backup; startup never converts it silently.
 Keep credentials in Windows Credential Manager, not a JSON file or a Git commit.
@@ -168,7 +172,9 @@ warning. This describes only this worker's session; it does not verify external 
 or uncertain broker state, unreadable execution records, open orders and holdings still warn.
 
 The mixed runner stores one approval for an exact account, candidate, symbol universe, and limits
-until revoked. A changed candidate needs a fresh approval. After a crash or restart, only
+until revoked. A candidate with other dates or limits needs a fresh approval. In the desktop, the
+approval dialog says that approving also withdraws the earlier one. In the command line, run
+`session revoke` first. After a crash or restart, only
 `session resume` in the command line continues the saved session. It may use the unchanged approval
 only after checking the durable ledger and account lease; it must not blindly repeat an uncertain
 order. Manual loss-stop recovery requires an explicit acknowledgement. A timed delay makes recovery

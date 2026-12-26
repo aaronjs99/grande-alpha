@@ -8,7 +8,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from grande_alpha.execution.worker_status import disconnected_worker_status
+from grande_alpha.execution.worker_status import disconnected_worker_status, outdated_worker
 from grande_alpha.ui.research_desk import money
 from grande_alpha.ui.session_components import display_value
 from grande_alpha.ui.themes import color
@@ -143,6 +143,11 @@ class SessionStatus:
             self.connect_detail.setText("Worker reachable; no broker connection was reported.")
         error = str(status.get("error") or "")
         self._render_research_status(status.get("research"))
+        if outdated := outdated_worker(status):
+            self._set_status_notice(f"{self.status_notice.text()} · earlier version", attention=True)
+            self.status_notice.setToolTip(outdated)
+            if not self.banner.text():
+                self._show_error(outdated)
         coverage = status.get("data_coverage")
         if isinstance(coverage, dict) and coverage:
             market = "market ready" if coverage.get("market_history_ready") is True else "market warming"
@@ -259,6 +264,7 @@ class SessionStatus:
             self._status.get("connected") is True
             and self._status.get("worker_reachable") is True
             and not self._status.get("running")
+            and not outdated_worker(self._status)
             and candidate is not None
             and candidate.is_file()
             and self.authorization_edit.text().strip()
