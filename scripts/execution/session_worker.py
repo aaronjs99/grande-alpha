@@ -201,7 +201,7 @@ class SessionWorker:
             # Stop or a newer review/start already superseded this runner.
             return
         if error is not None:
-            self._last_error = f"{type(error).__name__}: {failure_text('live session', error)}"
+            self._last_error = failure_text("live session", error)
             self._phase = "Error"
         elif task.cancelled() and ended_itself:
             self._last_error = "The approval, its time window or the account lease ended during a check"

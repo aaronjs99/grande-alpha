@@ -96,7 +96,7 @@ def main() -> int:
     from grande_alpha.configuration.config import data_dir
 
     parser = argparse.ArgumentParser(description="Connect an MCP stdio client to GRANDE's research desk")
-    parser.add_argument("--bridge", type=Path, help="Desktop bridge path; copy the config from the Agent page")
+    parser.add_argument("--bridge", type=Path, help="Local bridge path shown by `research mcp status`")
     args = parser.parse_args()
     create_server(AgentBridge(args.bridge or data_dir() / "agent-mcp.db")).run(transport="stdio")
     return 0

@@ -287,8 +287,9 @@ class MixedExecutionEngine:
         return self.scope.expires_at is None or now < self.scope.expires_at
 
     def _check(self):
+        if not self._scope_current():
+            raise RuntimeError("The approved time window has ended")
         if (self.authority_id is None or self._lease_owner is None or self.digest() != self._digest
-                or not self._scope_current()
                 or not self.audit.standing_active(self.authority_id, self._digest)
                 or not self.ledger.lease_active(self.scope.account_number, self._lease_owner, now=utc_now())):
             raise RuntimeError("Mixed authority stopped, expired, changed, or missing")

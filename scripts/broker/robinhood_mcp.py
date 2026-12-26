@@ -57,9 +57,6 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             instruments, rhs_account_number=rhs_account_number,
         )
 
-    async def discover_equities(self, scan_id: str) -> list[Instrument]:
-        return await RobinhoodDiscovery(self._call, self._tools).scan(scan_id)
-
     async def get_accounts(self) -> list[Account]:
         data = await self._call("get_accounts", {})
         accounts = []
@@ -187,7 +184,6 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             item = EquityTradability(
                 symbol=str(row.get("symbol", "")).upper(),
                 tradeable=_required_bool(row.get("tradeable"), field="tradeable"),
-                all_day_tradeable=str(row.get("all_day_tradability", "")).lower() == "tradable",
                 extended_hours_fractional_tradeable=_required_bool(
                     row.get("extended_hours_fractional_tradability"),
                     field="extended_hours_fractional_tradability",

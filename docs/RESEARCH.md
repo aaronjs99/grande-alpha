@@ -59,7 +59,7 @@ the report records original and normalized hashes and the excluded count. Source
 preserved. Other missing volume remains a limitation. The headless equivalent prints the same report:
 
 ```powershell
-grande-alpha-cli research strategies compare --dataset path\to\historical-cache.json
+.\grande.ps1 cli research strategies compare --dataset path\to\historical-cache.json
 ```
 
 The fixed shortlist contains cash, existing EMA momentum, multi-horizon trend, opening-range
@@ -208,11 +208,12 @@ MCP (Model Context Protocol) is an optional local stdio connection for a compati
 It is not a hosted URL and does not install a model, create a cloud account, or connect to every
 AI product. Install the package with `.\grande.ps1 setup`, connect and review the account in the
 desktop, then open **Session details** and enable **research MCP**. The equivalent CLI actions are
-`grande-alpha-cli research mcp enable` and `grande-alpha-cli research mcp status`; status shows
-the local bridge path. Configure a compatible client to launch the installed
-`grande-alpha-mcp` stdio entrypoint with that bridge path. Reload the client's connection if
-required. The standalone desktop build does not provide an independent Python runtime to an
-external client; use a source installation for this feature.
+`.\grande.ps1 cli research mcp enable` and `.\grande.ps1 cli research mcp status`; status shows
+the local bridge path. Configure a compatible client to launch the Python program that `setup`
+printed with the arguments `-m grande_alpha.research.agent_mcp --bridge PATH`, where `PATH` is
+that bridge path. Reload the client's connection if required. The standalone desktop build does
+not provide an independent Python runtime to an external client; use a source installation for
+this feature.
 
 The server exposes only:
 
@@ -256,11 +257,12 @@ observations and configured source excerpts. No X API or paid social connector i
 The simulation cannot reach order-placement methods. `stop_research` or **Stop paper** stops the
 simulation and discards pending virtual intents; existing virtual fills and positions remain in
 the local paper journal. Reopening the desktop reconnects to an existing worker's reported
-paper journal; a fresh worker does not resume paper automatically.
+paper journal; a fresh worker does not resume paper automatically and forgets the briefs and
+symbols set through MCP.
 
-The demo uses the existing legacy rules. A fresh broker-quote paper worker defaults to
-`adaptive-trend-v1`, retaining saved worker settings: it requires distinct-quote warm-up, a rising fast trend,
-a breakout, and estimated movement above spread, slippage and observed-noise costs. Paper exits
+The demo uses the existing legacy rules. A broker-quote paper run uses `adaptive-trend-v1`: it requires
+distinct-quote warm-up, a rising fast trend, a breakout, and estimated movement above spread,
+slippage and observed-noise costs. Paper exits
 include modeled loss, trailing, target, trend-reversal and time rules. These are not broker-held
 stops. Fills require a later valid quote. A repeated quote leaves a pending virtual order waiting;
 a stale, wide or invalid quote cancels a pending buy, while a pending exit waits up to 10 minutes

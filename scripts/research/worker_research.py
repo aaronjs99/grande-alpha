@@ -88,9 +88,6 @@ class WorkerResearch:
         async def no_crypto_quotes(_instruments):
             return {}
 
-        async def no_equity_scan(_scan_id):
-            return []
-
         async def crypto_quotes(instruments):
             if not broker or not broker.connected or not self.account or not self.account.rhs_account_number:
                 raise RuntimeError("Linked crypto research account is unavailable")
@@ -103,7 +100,6 @@ class WorkerResearch:
             equity_quotes=broker.get_quotes if broker else no_equity_quotes,
             crypto_pairs=broker.discover_crypto if broker else no_crypto_pairs,
             crypto_quotes=crypto_quotes if broker else no_crypto_quotes,
-            equity_scan=broker.discover_equities if broker else no_equity_scan,
             connected=lambda: bool(broker and broker.connected),
             log=self.log,
             crypto_account_type=lambda: self.account.brokerage_account_type if self.account else "",
@@ -207,7 +203,6 @@ class WorkerResearch:
                 self.agent.settings,
                 equity_symbols=tuple(payload["equity_symbols"]),
                 crypto_symbols=tuple(payload["crypto_symbols"]),
-                scan_id="",
             )
             settings.validate()
             self.agent.settings = settings

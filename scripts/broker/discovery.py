@@ -15,7 +15,7 @@ from grande_alpha.domain.market_models import Quote
 from grande_alpha.research.agent_models import AssetClass, Instrument, parse_symbols
 
 ReadCall = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
-READ_TOOLS = frozenset({"get_currency_pairs", "get_crypto_quotes", "run_scan"})
+READ_TOOLS = frozenset({"get_currency_pairs", "get_crypto_quotes"})
 
 
 def object_rows(data: dict, *keys: str) -> list[dict]:
@@ -110,29 +110,6 @@ class RobinhoodDiscovery:
             pairs.append(Instrument(AssetClass.CRYPTO, symbol, pair_id, "Robinhood currency pairs", rules))
         return sorted(pairs, key=lambda item: item.symbol)
 
-    async def scan(self, scan_id: str) -> list[Instrument]:
-        from grande_alpha.broker.robinhood_contract import _required_text
-
-        data = await self._call("run_scan", {"scan_id": scan_id})
-        result = data.get("result")
-        if not isinstance(result, dict) or result.get("scan_id") != scan_id:
-            raise LocalBrokerError("Scanner result omitted or changed the requested scan identity")
-        rows = object_rows(result, "results")
-        if len(rows) > 2000:
-            raise LocalBrokerError("Scanner exceeded the 2,000-row limit")
-        symbols: list[str] = []
-        for row in rows:
-            # Saved scans can include options, indexes, futures and crypto. Never route
-            # their tickers to equity quote/order tools based on a symbol alone.
-            if row.get("instrument_type") != "EQUITY":
-                continue
-            symbol = _required_text(row.get("ticker"), field="scan ticker; enable its symbol column").upper()
-            if parse_symbols(symbol) != (symbol,):
-                raise LocalBrokerError("Invalid scanner symbol")
-            if symbol not in symbols:
-                symbols.append(symbol)
-        return [Instrument(AssetClass.EQUITY, s, source="Robinhood saved scan") for s in symbols]
-
     async def crypto_quotes(self, instruments: list[Instrument], *, rhs_account_number: str = "") -> dict[str, Quote]:
         from grande_alpha.broker.robinhood_contract import (
             _required_datetime,
@@ -174,7 +151,6 @@ class RobinhoodDiscovery:
                 timestamp=stamp,
                 bid_timestamp=bid_at,
                 ask_timestamp=ask_at,
-                routing=str(item.get("routing") or ""),
             )
             quote.validate()
             quotes[instrument.symbol] = quote

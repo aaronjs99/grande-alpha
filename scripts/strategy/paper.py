@@ -34,8 +34,7 @@ def adaptive_decision(item: AgentDecision, history, state: dict, now: datetime) 
     quote, key = item.quote, item.instrument.key
     history = list(history)
     slippage = float(state["slippage_bps"]) / 10_000
-    fee = float(state.get("costs", {}).get(f"{item.instrument.asset_class.value}_fee_bps", 0)) / 10_000
-    cost_bps = (quote.ask * (1 + slippage) * (1 + fee) / (quote.bid * (1 - slippage) * (1 - fee)) - 1) * 10_000
+    cost_bps = (quote.ask * (1 + slippage) / (quote.bid * (1 - slippage)) - 1) * 10_000
     fast = _ema(history, 30) if history else quote.mid
     slow = _ema(history, 120) if history else quote.mid
     returns = [(b[1] / a[1] - 1) * 10_000 for a, b in zip(history, history[1:], strict=False)]
@@ -54,7 +53,7 @@ def adaptive_decision(item: AgentDecision, history, state: dict, now: datetime) 
     holding = state["positions"].get(key)
     if holding:
         entry = float(holding["cost"]) / float(holding["quantity"])
-        net_bps = (quote.bid * (1 - slippage) * (1 - fee) / entry - 1) * 10_000
+        net_bps = (quote.bid * (1 - slippage) / entry - 1) * 10_000
         peak = max(float(holding.get("peak_bid", holding["bid"])), quote.bid)
         retracement = (1 - quote.bid / peak) * 10_000
         opened = datetime.fromisoformat(holding.get("opened_at", holding["marked_at"]))
@@ -133,12 +132,3 @@ def limit_entries(
                 item = replace(item, action="hold", buy_allowed=False, reason=reason)
         result.append(item)
     return result
-
-
-def pause_entries(decisions, paused):
-    """Also revoke eligibility on HOLD so an earlier pending buy cannot fill."""
-    if not paused:
-        return decisions
-    return [replace(item, action="hold" if item.action == "buy" else item.action, buy_allowed=False,
-                    reason="New paper buys paused by your directions" if item.action == "buy" else item.reason)
-            for item in decisions]

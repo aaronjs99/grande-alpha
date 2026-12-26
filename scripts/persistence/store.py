@@ -33,7 +33,6 @@ class AuditStore:
     def __init__(self, path: Path | None = None, *, read_only: bool = False) -> None:
         self.path = path or (data_dir() / "grande_alpha.db")
         self._lock = threading.RLock()
-        self.notification_sink = None
         if read_only:
             # stat distinguishes a missing journal from one we cannot inspect.
             self.path.stat()

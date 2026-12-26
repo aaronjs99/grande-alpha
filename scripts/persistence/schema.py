@@ -47,13 +47,6 @@ class SchemaRepository(Repository):
                     samples INTEGER NOT NULL,
                     UNIQUE(symbol, start_at)
                 );
-                CREATE TABLE IF NOT EXISTS signals (
-                    id INTEGER PRIMARY KEY,
-                    created_at TEXT NOT NULL,
-                    regime TEXT NOT NULL,
-                    confidence REAL NOT NULL,
-                    reason TEXT NOT NULL
-                );
                 CREATE TABLE IF NOT EXISTS receipts (
                     id INTEGER PRIMARY KEY,
                     created_at TEXT NOT NULL,
@@ -75,15 +68,6 @@ class SchemaRepository(Repository):
                     scope_digest TEXT NOT NULL,
                     stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1))
                 );
-                CREATE TABLE IF NOT EXISTS live_daily_risk (
-                    account_number TEXT NOT NULL,
-                    et_date TEXT NOT NULL,
-                    peak_value REAL NOT NULL CHECK(peak_value >= 0),
-                    last_value REAL NOT NULL CHECK(last_value >= 0),
-                    loss_limit REAL NOT NULL CHECK(loss_limit > 0),
-                    loss_latched INTEGER NOT NULL CHECK(loss_latched IN (0,1)),
-                    PRIMARY KEY(account_number, et_date)
-                );
                 CREATE TABLE IF NOT EXISTS loss_recovery (
                     account_number TEXT PRIMARY KEY, scope_digest TEXT NOT NULL,
                     loss_day TEXT NOT NULL, paused_at TEXT NOT NULL,
@@ -96,27 +80,6 @@ class SchemaRepository(Repository):
                     loss_latched INTEGER NOT NULL CHECK(loss_latched IN (0,1)),
                     PRIMARY KEY(account_number,et_date)
                 );
-                CREATE TABLE IF NOT EXISTS shadow_checkpoints (
-                    id INTEGER PRIMARY KEY,
-                    run_id TEXT NOT NULL,
-                    sequence INTEGER NOT NULL CHECK(sequence >= 1),
-                    recorded_at TEXT NOT NULL,
-                    schema_version INTEGER NOT NULL CHECK(schema_version = 1),
-                    session_key TEXT NOT NULL,
-                    account_fingerprint TEXT NOT NULL,
-                    strategy_fingerprint TEXT NOT NULL,
-                    contract_fingerprint TEXT NOT NULL,
-                    event TEXT NOT NULL,
-                    previous_digest TEXT,
-                    digest TEXT NOT NULL,
-                    checkpoint_json TEXT NOT NULL,
-                    UNIQUE(run_id,sequence),
-                    UNIQUE(digest)
-                );
-                CREATE INDEX IF NOT EXISTS idx_shadow_checkpoints_latest
-                    ON shadow_checkpoints(id DESC);
-                CREATE INDEX IF NOT EXISTS idx_shadow_checkpoints_run_sequence
-                    ON shadow_checkpoints(run_id,sequence);
                 CREATE TABLE IF NOT EXISTS order_intents (
                     ref_id TEXT PRIMARY KEY,
                     created_at TEXT NOT NULL,
@@ -131,38 +94,6 @@ class SchemaRepository(Repository):
                     strategy_fingerprint TEXT,
                     authorized_notional REAL NOT NULL DEFAULT 0,
                     submission_started_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS broker_executions (
-                    id INTEGER PRIMARY KEY,
-                    recorded_at TEXT NOT NULL,
-                    account_number TEXT NOT NULL,
-                    execution_id TEXT NOT NULL,
-                    order_id TEXT NOT NULL,
-                    symbol TEXT NOT NULL CHECK(symbol IN ('TQQQ','SQQQ')),
-                    side TEXT NOT NULL CHECK(side IN ('buy','sell')),
-                    quantity REAL NOT NULL CHECK(quantity > 0),
-                    price REAL NOT NULL CHECK(price > 0),
-                    fees REAL NOT NULL CHECK(fees >= 0),
-                    executed_at TEXT NOT NULL,
-                    UNIQUE(account_number,execution_id)
-                );
-                CREATE INDEX IF NOT EXISTS idx_broker_executions_account_order
-                    ON broker_executions(account_number,order_id,executed_at,execution_id);
-                CREATE INDEX IF NOT EXISTS idx_broker_executions_account_symbol_time
-                    ON broker_executions(account_number,symbol,executed_at,execution_id);
-                CREATE TABLE IF NOT EXISTS research_fund (
-                    id INTEGER PRIMARY KEY,
-                    created_at TEXT NOT NULL,
-                    period TEXT NOT NULL,
-                    realized_profit REAL NOT NULL,
-                    fees REAL NOT NULL,
-                    tax_reserve REAL NOT NULL,
-                    contribution_rate REAL NOT NULL,
-                    eligible_contribution REAL NOT NULL,
-                    status TEXT NOT NULL CHECK(status IN ('planned','confirmed')),
-                    confirmed_at TEXT,
-                    confirmation_reference TEXT,
-                    notes TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS sandbox_runs (
                     run_id TEXT PRIMARY KEY,

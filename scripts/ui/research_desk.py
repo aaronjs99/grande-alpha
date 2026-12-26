@@ -60,7 +60,7 @@ def panel() -> tuple[QFrame, QVBoxLayout]:
 
 def money(value, *, signed=False) -> str:
     try:
-        number = float(value)
+        number = round(float(value), 2)  # Never -$0.00.
         if math.isfinite(number):
             return f"{'+' if signed and number > 0 else '-' if number < 0 else ''}${abs(number):,.2f}"
     except (ValueError, TypeError, OverflowError):
@@ -136,6 +136,7 @@ class ResearchDesk(QWidget):
         self.activity.setShowGrid(False)
         self.activity.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.activity.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.activity.setTabKeyNavigation(False)  # Tab leaves the table; the arrow keys move inside it.
         self.activity.setItemDelegateForColumn(1, ActivityDelegate(self.activity))
         self.activity.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.activity.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -346,7 +347,7 @@ class ResearchDesk(QWidget):
         for name in ("left", "bottom"):
             axis = self.chart.getAxis(name)
             axis.setPen(pg.mkPen(color("#e6ecef")))
-            axis.setTextPen(pg.mkPen(color("#657782")))
+            axis.setTextPen(pg.mkPen(color("#5a6a75")))
         accent = QColor(color("#1ca97a"))
         self.curve.setPen(pg.mkPen(accent, width=2))
         accent.setAlpha(25)

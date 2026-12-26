@@ -57,9 +57,6 @@ class Broker(ABC):
     async def get_crypto_quotes(self, instruments: list[Instrument], *, rhs_account_number: str = "") -> dict[str, Quote]:
         raise BrokerError("This broker does not expose crypto quotes")
 
-    async def discover_equities(self, scan_id: str) -> list[Instrument]:
-        raise BrokerError("This broker does not expose saved equity scans")
-
     @abstractmethod
     async def connect(self) -> None: ...
 

@@ -126,11 +126,11 @@ use defaults; an existing invalid `sandbox_config.json` reports an error and kee
 intact. Correct or explicitly replace that file before retrying; invalid input never silently
 selects a different strategy. Counts require integers, switches require booleans, and numeric
 settings must be finite.
-The separate `grande-alpha-mcp` entry point is a local stdio research interface, not a broker
-session runner. It cannot place orders or grant authority and needs explicit per-worker-session
+The separate `grande_alpha.research.agent_mcp` module is a local stdio research interface, not a
+broker session runner. It cannot place orders or grant authority and needs explicit per-worker-session
 enablement in the desktop or `research mcp enable` CLI command. Configure the compatible client
-with the local bridge path shown by `research mcp status` and the `grande-alpha-mcp` entrypoint;
-do not expose the bridge file or server as a public network endpoint. See
+with that module and the local bridge path shown by `research mcp status`; do not expose the bridge
+file or server as a public network endpoint. See
 [Agent research MCP](RESEARCH.md#agent-research-prompts-and-local-mcp).
 The execution-store upgrade is an explicit offline operation for existing journals, not a startup
 migration. Stop the local worker first. The command refuses to run while the worker's application

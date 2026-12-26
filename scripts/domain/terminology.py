@@ -1,12 +1,9 @@
-"""Shared plain-language product terminology, independent of the desktop toolkit."""
+"""Plain-language definitions for `config glossary`."""
 
 from __future__ import annotations
 
 TERM_HELP: dict[str, str] = {
     "Account value": "The broker-reported total value of the selected Agentic account.",
-    "Account reconciliation": (
-        "How often GRANDE Alpha refreshes authoritative account, position, and order state from the broker."
-    ),
     "Agentic account": (
         "The dedicated Robinhood account selected for GRANDE Alpha. The app does not select the regular "
         "investing account for its portfolio, position, or order views."
@@ -16,7 +13,6 @@ TERM_HELP: dict[str, str] = {
     "Authorized time in force": "How long submitted limit orders may remain active during this session.",
     "Base spread": "The fixed bid-ask spread charged to every modeled sandbox fill, measured in basis points.",
     "Breakout buffer": "Extra distance beyond an opening range required before the strategy treats it as a breakout.",
-    "Broker fees": "Explicit brokerage or execution fees deducted from a capital-planning calculation.",
     "Buying power": "Broker-reported cash or purchasing capacity currently available to the selected account.",
     "Calendar lookback": (
         "Calendar days requested from the data source. Weekends and holidays mean fewer market sessions."
@@ -26,11 +22,7 @@ TERM_HELP: dict[str, str] = {
     "Completed analysis bar": (
         "Length of each completed causal price bar used to update the signal. It must match qualifying evidence data."
     ),
-    "Contribution rate": "Percentage of eligible realized profit recorded in the optional planning ledger.",
     "Daily loss pause": "Session loss threshold that prevents new virtual entries after it is reached.",
-    "Eligible contribution": (
-        "Calculated planning amount after fees and tax reserve. GRANDE Alpha never transfers this money."
-    ),
     "End handling": "Whether the sandbox forces a modeled closing fill on the final available bar of each session.",
     "Ensemble votes": "Minimum number of component research signals that must agree before taking exposure.",
     "Extra latency": "Additional completed bars between a virtual decision and its modeled execution.",
@@ -76,25 +68,17 @@ TERM_HELP: dict[str, str] = {
     "Maximum hold": "Longest time a position may remain open before a modeled time exit.",
     "Maximum spread": "Widest bid-ask spread accepted before the live risk engine blocks a submission.",
     "Momentum horizon": "Number of completed bars used to measure recent directional price movement.",
-    "Notes": "Optional context saved with this local planning entry.",
     "Opening range": "Initial minutes of a session used to define the opening high and low.",
     "Order cap": "Maximum dollars allocated to a single virtual sandbox entry.",
     "Order type": (
         "Market orders prioritize execution but not price. Limit orders constrain price but may partially fill or not fill."
     ),
     "Pause after losses": "Number of consecutive losing exits that pauses new virtual entries.",
-    "Period (YYYY-MM)": "Month assigned to an optional capital-planning entry.",
-    "Preset": "A named starting configuration. Applying it replaces the visible sandbox parameters.",
     "Provenance manifest": (
         "Sidecar metadata declaring a dataset's source, license, timezone, session, interval, and "
         "construction assumptions so evidence can be reproduced and eligibility checked."
     ),
     "QQQ regime": "Current causal signal classification derived from completed QQQ observations.",
-    "Quote request target": (
-        "Desired delay between quote requests. Actual speed cannot exceed broker and network response time."
-    ),
-    "Quote, bar, and signal history": "How long local non-credential market observations are retained on this computer.",
-    "Realized profit": "Closed-position profit before the separately entered fees and tax reserve.",
     "Rejection probability": "Chance that a virtual sandbox order is modeled as rejected.",
     "Research strategy": "The signal hypothesis evaluated by the sandbox; it is not a recommendation or guaranteed edge.",
     "Selected runtime policy": (
@@ -114,7 +98,6 @@ TERM_HELP: dict[str, str] = {
     "Spread": "Difference between the current ask and bid; wider spreads increase execution cost and uncertainty.",
     "Starting cash": "Initial virtual cash for the sandbox replay; it does not move brokerage funds.",
     "Take-profit": "Favorable percentage move from entry that triggers a modeled exit decision.",
-    "Tax reserve": "User-entered amount held back for possible taxes; GRANDE Alpha does not calculate tax liability.",
     "Time in force": (
         "GFD expires at the selected session's end. GTC can remain active at the broker for up to 90 days."
     ),

@@ -30,7 +30,7 @@ def runtime_trace_options(
     require_range: bool = False,
 ) -> None:
     parser.add_argument("--database", type=Path, required=True, help="GRANDE Alpha SQLite quote ledger")
-    parser.add_argument("--bar-seconds", type=int, choices=range(1, 301), default=5)
+    parser.add_argument("--bar-seconds", type=int, choices=range(1, 301), metavar="1-300", default=5)
     parser.add_argument(
         "--session",
         choices=("regular_hours", "extended_hours", "all_day_hours"),
@@ -70,7 +70,7 @@ def source_options(
     parser.add_argument("--csv", type=Path, help="Aligned QQQ/TQQQ/SQQQ CSV; timestamps need a UTC offset (or Z) or epoch seconds")
     if allow_runtime_trace:
         parser.add_argument("--database", type=Path, help="SQLite quote ledger for --source runtime-trace")
-        parser.add_argument("--bar-seconds", type=int, choices=range(1, 301), default=5)
+        parser.add_argument("--bar-seconds", type=int, choices=range(1, 301), metavar="1-300", default=5)
         parser.add_argument("--start", type=trading_date_arg, help="Inclusive runtime-trace start date")
         parser.add_argument("--end", type=trading_date_arg, help="Inclusive runtime-trace end date")
     parser.add_argument(

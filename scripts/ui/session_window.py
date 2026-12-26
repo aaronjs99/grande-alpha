@@ -47,7 +47,7 @@ from grande_alpha.ui.session_lifecycle import SessionWindowLifecycle
 from grande_alpha.ui.session_panels import REVIEW_PROMPT, START_PROMPT, SessionPanelBuilder
 from grande_alpha.ui.session_setup import SessionSetup
 from grande_alpha.ui.session_status import SessionStatus
-from grande_alpha.ui.themes import appearance_settings, apply_application_theme, current_theme
+from grande_alpha.ui.themes import appearance_settings, apply_application_theme, current_theme, fit_screen
 
 
 class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SessionPanelBuilder, QMainWindow):
@@ -86,6 +86,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._status_in_flight = False
         self._worker_seen = False
         self._launch_in_progress = False
+        self._connecting = False
         self._closing = False
         self._tray_icon: QSystemTrayIcon | None = None
         self._approval_dialog: StartApprovalDialog | None = None
@@ -98,7 +99,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
 
         self.setWindowTitle(f"GRANDE Alpha {__version__}")
         self.setMinimumSize(390, 560)
-        self.resize(1120, 780)
+        fit_screen(self, 1120, 780)
         self._build_ui()
         self._build_menus()
         self._apply_responsive_layout(self.width())
@@ -397,6 +398,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
     async def _connect(self) -> None:
         if self._busy or self._paper_busy or self._stop_in_flight or self._exit_in_flight or not self._can_connect():
             return
+        self._connecting = True
         self._set_busy(True)
         self._clear_banner()
         self._log("info", "Starting or finding the local worker…")
@@ -412,6 +414,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             result = await self._request(
                 "connect", {"authenticate": True}, timeout_seconds=300
             )
+            self._connecting = False
             accounts = result.get("accounts") or []
             agentic = [item.get("masked", "") for item in accounts if item.get("agentic_allowed") is True]
             self.connect_detail.setText(
@@ -424,6 +427,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         except Exception as error:
             self._show_error(f"Connection did not complete: {error}")
         finally:
+            self._connecting = False
             self._set_busy(False)
 
     async def _review(self) -> None:
@@ -447,7 +451,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             self._log("success", "Exact account, symbols, window, and limits reviewed. No order was sent.")
             await self._refresh_status(show_errors=True)
         except Exception as error:
-            self._review_result = None
+            self._invalidate_review("Review failed")
             self._show_error(f"Review failed; Start remains locked: {error}")
         finally:
             self._set_busy(False)

@@ -226,7 +226,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         raise ValueError("Configuration must be a JSON object")
     if "schema_version" not in raw:
         raise ConfigUpgradeRequired(
-            "Configuration needs an explicit upgrade; run 'grande-alpha-cli config upgrade' first"
+            "Configuration needs an explicit upgrade; run '.\\grande.ps1 cli config upgrade' first"
         )
     if type(raw["schema_version"]) is not int or raw["schema_version"] != CONFIG_SCHEMA_VERSION:
         raise ValueError(f"Unsupported configuration schema version (expected {CONFIG_SCHEMA_VERSION})")

@@ -53,8 +53,6 @@ class CryptoPairRules:
 
 @dataclass(frozen=True)
 class CryptoQuote(Quote):
-    routing: str = ""
-
     def validate(self) -> None:
         # Crypto independently omits either book clock. Keep the clocks we do know.
         Quote.validate(replace(self, bid_timestamp=None, ask_timestamp=None))
