@@ -96,6 +96,9 @@ class SessionPanelBuilder:
         data_heading.setObjectName("settingsDescription")
         self.monitor_data = QLabel("No market snapshot reported yet")
         self.monitor_data.setWordWrap(True)
+        self.monitor_idle = QLabel("")
+        self.monitor_idle.setObjectName("settingsDescription")
+        self.monitor_idle.setWordWrap(True)
 
         self.monitor_note = QLabel(
             "A recorded broker response is not proof of a fill. Verify orders, fills, balances, "
@@ -112,6 +115,7 @@ class SessionPanelBuilder:
             self.monitor_cycle_time,
             data_heading,
             self.monitor_data,
+            self.monitor_idle,
             self.monitor_note,
         ):
             layout.addWidget(widget)

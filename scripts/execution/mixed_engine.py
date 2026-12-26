@@ -169,6 +169,7 @@ class MixedExecutionEngine:
         self._reported_open: set[str] = set()
         self._exit_turns: dict[str, int] = {}  # The turn each exit last used; the lowest goes first.
         self._next_turn = itertools.count(1)
+        self.spare_cash: float | None = None
 
     def digest(self):
         return mixed_candidate_digest(self.scope, self.policy, self.thresholds)
@@ -331,6 +332,12 @@ class MixedExecutionEngine:
         bounds += [(v, self.policy.max_single_stock_fraction) for v in stocks.values()]
         bounds += [(v, self.policy.max_sector_fraction) for v in sectors.values()]
         return "ALLOCATION_ENVELOPE" if any(value > total*cap+1e-8 for value, cap in bounds) else None
+
+    def cash_beyond_limits(self, portfolio) -> float:
+        """Settled cash beyond the largest total holding plus one day's largest purchases, whose sale settles a day later."""
+        held = min(self.scope.max_exposure_usd, self.policy.max_invested_fraction*portfolio.total_value)
+        bought = min(self.scope.max_daily_notional_usd, self.scope.max_orders*self.scope.max_order_usd)
+        return max(0.0, min(portfolio.cash, portfolio.buying_power)-held-bought)
 
     def _observe(self, ref: str, order) -> None:
         if self.ledger.observe(self.scope.account_number, ref, order, observed_at=utc_now()):
@@ -595,6 +602,7 @@ class MixedExecutionEngine:
                     # Freshness checks and allocation must survive a second broker snapshot.
                     snapshot = await self._snapshot()
                     allocation = self._plan(research_request, theses, snapshot)
+                    self.spare_cash = self.cash_beyond_limits(snapshot[1])
                     account, _, positions, quotes, _ = snapshot
                     reviews = [r for r in allocation["rebalance_reviews"] if r["review_rebalance"] and abs(r["delta_usd"]) > RESIDUE_USD]
                     reviews.sort(key=lambda r: r["symbol"])

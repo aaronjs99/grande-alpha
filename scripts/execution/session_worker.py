@@ -80,6 +80,7 @@ class SessionWorker:
                 earnings_database=payload["earnings_database"],
                 poll_seconds=payload["poll_seconds"],
             )
+            self.runtime.last_cycle = {}  # That check was of an earlier setup, perhaps of another account.
             self._phase = "Reviewed"
             return {**summary, "generation": state.generation}
         if operation == "authorize":

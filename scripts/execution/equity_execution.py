@@ -20,6 +20,7 @@ from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
 
 # Treasury-bill funds in which the owner may keep idle money beside GRANDE's trades.
 CASH_FUNDS = frozenset({"SGOV", "BIL"})
+CASH_FUND_YIELD = .04  # What both paid a year in December 2026.
 
 
 def without_cash_funds(positions: list[Position], inventory: dict[str, float]) -> list[Position]:

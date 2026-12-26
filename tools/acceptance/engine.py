@@ -7,7 +7,7 @@ import contextlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from grande_alpha.execution.session_runtime import BrokerSessionRuntime
 from grande_alpha.execution.session_worker import SessionWorker
@@ -220,14 +220,30 @@ async def _engine_position(directory: Path, clock: list) -> None:
             desk.trend(change)
             await desk.cycle("RESPONSE_RECORDED", "The only approved fund was not bought and sold")
             require(change < 0 or 199 < desk.broker.positions["TQQQ"] * 80 < 200.01, "A Treasury-bill fund changed the size")
+        desk.engine.spare_cash = None
         await desk.cycle("NO_TICKET", "A fund that is not approved ended the session")
         require(not desk.broker.positions["TQQQ"], "The only approved fund was kept")
         require(desk.broker.positions["SGOV"] == 7 and "SGOV" not in {order.symbol for order in desk.broker.orders},
                 "GRANDE traded the owner's Treasury-bill fund")
+        require(desk.engine.spare_cash == 0, "Cash that GRANDE may still need was called spare")
         desk.advance(seconds=30)
         desk.trend(.006)
-        await desk.cycle("RESPONSE_RECORDED", "The only approved fund was not bought again")
+        with patch.object(desk.engine, "cash_beyond_limits", return_value=7.0):
+            await desk.cycle("RESPONSE_RECORDED", "The only approved fund was not bought again")
+        require(desk.engine.spare_cash == 7, "A check did not keep the cash that the limits leave idle")
+        account = await desk.broker.get_portfolio("")
+        with patch.object(desk.engine, "cash_beyond_limits", return_value=99.0), \
+             patch.object(desk.broker, "get_portfolio", AsyncMock(side_effect=[account, replace(account, total_value=0.0)])):
+            await desk.cycle("BELOW_MINIMUM", "An account without a value was traded")
+        require(desk.engine.spare_cash == 7, "Idle cash was worked out from an account without a value")
         desk.engine.stop()
+        # $100 held at one time and five orders of $10 a day: more cash than $150 is never needed at once.
+        for daily, total, cash, power, spare in ((9000.0, 1000.0, 600.0, 500.0, 350), (9000.0, 1000.0, 500.0, 600.0, 350),
+                                                 (20.0, 1000.0, 600.0, 500.0, 380), (9000.0, 100.0, 600.0, 500.0, 370)):
+            small = replace(desk.engine.scope, max_order_usd=10.0, max_exposure_usd=100.0, max_orders=5, max_daily_notional_usd=daily)
+            account = SimpleNamespace(total_value=total, cash=cash, buying_power=power)
+            with patch.object(desk.engine, "scope", small):
+                require(abs(desk.engine.cash_beyond_limits(account) - spare) < 1e-9, "The cash that the limits leave idle is wrong")
         desk.engine.scope = desk.source.scope = replace(desk.engine.scope, allowed_symbols=("SQQQ",))
         desk.engine._digest = desk.engine.digest()
         desk.engine.arm()
@@ -881,6 +897,20 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         worker._finished(worker._task, control.current().generation)
         require(not worker.status()["running"] and "during a check" in worker.status()["error"],
                 f"A session that ended by itself gave no reason: {worker.status()}")
+
+        async def one_check(running, _source, *, poll_seconds, cycle_reporter):
+            running.spare_cash = 850.0  # Known only from the first check on.
+            cycle_reporter({"status": "NO_TICKET"})
+
+        runtime = BrokerSessionRuntime(directory, control=control)
+        engine = SimpleNamespace(spare_cash=None, arm=lambda: None, authorization_gate=None)
+        with patch.multiple("grande_alpha.execution.session_runtime", run_cycles=one_check, LiveDataService=MagicMock(),
+                            EarningsObservationStore=MagicMock(), load_api_key=MagicMock(side_effect=RuntimeError),
+                            load_candidate=lambda _path: (SimpleNamespace(account_number="x"), None, None),
+                            build_production_engine=lambda *_args, **_options: engine), \
+             patch.multiple(runtime, connect=AsyncMock(), permit=MagicMock(), _verify_live_account=AsyncMock()):
+            await runtime.run(control.current(), recover=False)
+        require(runtime.last_cycle["spare_cash"] == 850, "The worker did not report the cash that the limits leave idle")
     finally:
         await worker.close()
         control.close()

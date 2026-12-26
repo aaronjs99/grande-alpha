@@ -20,8 +20,8 @@ Search [existing issues](https://github.com/aaronjs99/grande-alpha/issues) befor
 2. Run `./grande.ps1 verify` from a source checkout.
 3. Note the GRANDE Alpha version, Windows version, Python version, and exact safe reproduction steps.
 4. If useful, include output from `.\grande.ps1 cli records status` and
-   `.\grande.ps1 cli session status`. Session status can contain the full account number, scope
-   digest and local paths; remove them first.
+   `.\grande.ps1 cli session status`. Session status can contain the full account number, an
+   amount of the account's cash (`spare_cash`), scope digest and local paths; remove them first.
 5. Remove all personal, financial, legal-status, tax, credential, account, position, order, and
    licensed-data information.
 

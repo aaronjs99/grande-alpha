@@ -110,6 +110,17 @@ async def _check_live_session(directory: Path) -> None:
             and window._review_result is None and not window.start_button.isEnabled(), "A started session hid its terms or looked unstarted")
     require("daily loss stop" in window.monitor_cycle_time.text() and "recovery-ack" in window.monitor_cycle_time.text(),
             "The window hid why nothing is bought")
+    for codes, told in (("INSUFFICIENT_SETTLED_BUYING_POWER", True),
+                        ("ORDER_OR_DAILY_CAP; INSUFFICIENT_SETTLED_BUYING_POWER", False),
+                        ("PORTFOLIO_EXPOSURE_CAP; INSUFFICIENT_SETTLED_BUYING_POWER", False)):
+        window._apply_status({**live, "last_cycle": {"status": "RISK_BLOCKED", "reasons": [codes]}})
+        require(("Money in SGOV" in window.monitor_cycle_time.text()) is told, "Idle money was blamed wrongly for a missing purchase")
+    for spare, year in ((850.0, "$34 a year"), (25.0, "$1 a year"), (20.0, ""), (None, "")):
+        window._apply_status({**live, "last_cycle": {"status": "NO_TICKET", "reasons": [], "spare_cash": spare}})
+        text = "" if window.monitor_idle.isHidden() else window.monitor_idle.text()
+        needed = (f"${spare:,.0f}", year, "SGOV", "pays no interest", "only while no session runs") if year else ()
+        require(window.monitor_panel.isAncestorOf(window.monitor_idle) and bool(text) is bool(year)
+                and all(part in text for part in needed), f"Idle cash was shown wrongly: {text}")
     shown = []
     window._tray_icon = SimpleNamespace(showMessage=lambda *text: shown.append(text))
     refusal = {"status": "RISK_BLOCKED", "reasons": ["TQQQ: The broker refused to check this order"]}
