@@ -253,6 +253,18 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
         await desk.stops("A foreign open order was waited for")
     finally:
         desk.close()
+    desk = _EngineFixture(directory / "resold", clock)
+    try:
+        for change in (.006, 0):
+            desk.trend(change)
+            before = dict(desk.broker.positions)
+            await desk.cycle("RESPONSE_RECORDED", "Entry or exit failed")
+        desk.broker.reported = before
+        await desk.cycle("WAITING_ON_POSITION", "Shares sold just after their purchase looked like a foreign trade")
+        desk.broker.reported = None
+        await desk.cycle("NO_TICKET", "Trading did not continue once the holdings were current")
+    finally:
+        desk.close()
 
 
 async def _engine_reads(directory: Path, clock: list) -> None:
@@ -593,6 +605,7 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
     """Unusable quotes, a corrected clock, sleep and an ended runner must neither mislead nor end a session needlessly."""
     import sqlite3
 
+    from grande_alpha.domain.account_models import Portfolio
     from grande_alpha.execution.equity_ledger import ExecutionLeaseBusy
     from grande_alpha.execution.mixed_engine import run_cycles
 
@@ -634,6 +647,22 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         except ExecutionLeaseBusy:
             pass
         require(len(statuses) == 3 and len(desk.broker.orders) == 1, f"Sleep ended a session or shared its account: {statuses}")
+    finally:
+        desk.close()
+
+    async def no_total(_account):
+        return Portfolio(0.0, 0.0, 0.0)
+
+    # The broker's total can be missing, or trail the quotes. Neither may end a session or sell a holding by itself.
+    desk = _EngineFixture(directory / "total", clock)
+    try:
+        desk.trend(.006)
+        await desk.cycle("RESPONSE_RECORDED", "Entry failed")
+        desk.broker.cash, get_portfolio, desk.broker.get_portfolio = 0.0, desk.broker.get_portfolio, no_total
+        await desk.cycle("BELOW_MINIMUM", "An account without a total was traded")
+        desk.broker.get_portfolio = get_portfolio
+        desk.trend(-.006)
+        await desk.cycle("RESPONSE_RECORDED", "Without spare cash a due exit was not sent")
     finally:
         desk.close()
 

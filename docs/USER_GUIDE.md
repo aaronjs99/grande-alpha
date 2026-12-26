@@ -133,7 +133,9 @@ and intact risk controls.
 example uses $10 per order, $100 total exposure, $200 daily traded amount, a $5 daily loss stop,
 five orders per day and one per minute, with manual loss recovery and a one-hour window. These are
 illustrative settings, not personalized risk advice or a guarantee that losses cannot exceed the
-stop. Fill your exact account and allowed symbols, check the Strategy tab, and save the candidate.
+stop. The stop acts when GRANDE's result falls by that amount from its highest point since the last
+check of the previous trading day, so it can act on a day that is still ahead. Fill your exact
+account and allowed symbols, check the Strategy tab, and save the candidate.
 **Edit setup** reopens a draft or complete candidate and saves a new copy. Unfilled fields remain
 blank; incomplete candidates cannot reach Review or Start. Preparing a file works while disconnected.
 The setup panel displays saved limits; **Edit setup** is the one place to change them. Cancelling

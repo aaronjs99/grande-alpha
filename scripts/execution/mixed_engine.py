@@ -411,10 +411,9 @@ class MixedExecutionEngine:
             return
         recent = self.ledger.recent_fill_quantities(self.scope.account_number, utc_now()-POSITION_LAG_GRACE)
         for symbol in differing:
-            # Only the shares of a just-recorded fill may still be missing from the broker's view.
-            current, change = inventory.get(symbol, 0), recent.get(symbol, 0)
-            low, high = sorted((current-change, current))
-            if change == 0 or not low-1e-8 <= actual.get(symbol, 0) <= high+1e-8:
+            # The broker may still lack shares just bought, or still show shares just sold.
+            current, (bought, sold) = inventory.get(symbol, 0), recent.get(symbol, (0, 0))
+            if not current-bought-1e-8 <= actual.get(symbol, 0) <= current+sold+1e-8:
                 raise RuntimeError(
                     f"The broker reports {round(actual.get(symbol, 0), 6)} {symbol} but GRANDE recorded "
                     f"{round(current, 6)}. It cannot trade this account until they match; see 'Stop, close, and recover' in the user guide")
@@ -445,8 +444,9 @@ class MixedExecutionEngine:
                     raise RuntimeError("Earnings event lacks exact point-in-time provider provenance")
         if not isinstance(theses, dict) or any(type(value) is not bool for value in theses.values()):
             raise ValueError("An explicit thesis status map is required")
+        if portfolio.total_value <= 0:  # An account without money yet, or a reply without its total.
+            raise _NotSent("BELOW_MINIMUM", "The broker reports no account value")
         opened = self.ledger.holding_open_times(self.scope.account_number)
-        data["capital_usd"] = portfolio.total_value
         data["data_unavailable"] = (dict.fromkeys(data.get("data_unavailable", {}), 0.0)
                                     | self._blind_minutes(data, positions, quotes))
         data["holdings"] = []
@@ -457,6 +457,8 @@ class MixedExecutionEngine:
                 continue
             data["holdings"].append({"symbol": position.symbol, "market_value": position.quantity*quotes[position.symbol].mid,
                                      "opened_at": opened[position.symbol], "thesis_valid": theses[position.symbol]})
+        # Quotes are newer than the broker's total, so without spare cash the holdings can look worth more than it.
+        data["capital_usd"] = max(portfolio.total_value, sum(row["market_value"] for row in data["holdings"]))
         from grande_alpha.data.earnings import _time
 
         as_of = _time(data["earnings"]["as_of"], "as_of")

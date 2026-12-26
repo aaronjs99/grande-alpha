@@ -288,6 +288,7 @@ class StoredOAuthProvider(OAuthClientProvider):
 class OAuthCallbackServer:
     def __init__(self, port: int = 37654) -> None:
         self.port = port
+        self.state: str | None = None  # The open sign-in's. Nothing else can answer it.
         self.data: dict[str, Any] = {"code": None, "state": None, "error": None}
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -299,6 +300,9 @@ class OAuthCallbackServer:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 params = parse_qs(urlparse(self.path).query)
+                if params.get("state") != [callback.state]:  # An older tab, its icon, or another page.
+                    self.send_error(404, "Not the sign-in GRANDE Alpha is waiting for")
+                    return
                 if "code" in params:
                     callback.data["code"] = params["code"][0]
                     callback.data["state"] = params.get("state", [None])[0]

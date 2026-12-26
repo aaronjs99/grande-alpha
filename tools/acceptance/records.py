@@ -144,6 +144,26 @@ def check_records(directory: Path) -> None:
     require(upgrade_config(saved).read_bytes() == original and load_config(saved).data.poll_seconds == 2
             and "broker" not in load_json(saved, max_bytes=65_536), "An old flat configuration did not upgrade")
 
+    from datetime import UTC, datetime
+
+    # A second losing day earns its own pause, and an acknowledgement given on that day holds.
+    audit = AuditStore(directory / "pause.db")
+    try:
+        def paused(unit, delay, day, hour, pnl):
+            return audit.record_mixed_daily_pnl(
+                unit, f"2026-11-0{day}", pnl, 5.0, scope_digest="fixture", recovery_delay=delay, recovery_unit=unit,
+                carry_previous_observation=True, observed_at=datetime(2026, 11, day, hour, tzinfo=UTC))["recovery_blocked"]
+
+        for recovery in (("hours", 48), ("manual", None)):
+            for day, pnl in ((4, 0.0), (4, -5.0), (5, -10.0)):
+                paused(*recovery, day, 17, pnl)
+        require([paused("hours", 48, day, 18, -10.0) for day in (6, 9)] == [True, False], "A second loss stop lost its delay")
+        audit.acknowledge_loss_recovery("manual", observed_at=datetime(2026, 11, 5, 18, tzinfo=UTC))
+        paused("manual", None, 5, 19, -10.0)
+        require(not paused("manual", None, 6, 18, -10.0), "An acknowledged loss pause came back")
+    finally:
+        audit.close()
+
 
 def check_stop(directory: Path) -> None:
     path = directory / "control.db"

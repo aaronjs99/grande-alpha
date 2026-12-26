@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.24.5 - 2026-12-26
+
+**Live sessions**
+
+- Withdrawing the spare cash while GRANDE holds a position no longer ends every session before a due
+  sale is sent. An account without money, or a broker reply without the account total, now waits
+  instead of ending the session, and sells nothing.
+- Buying and selling the same symbol within 30 seconds no longer ends the session when the broker's
+  list of holdings is a few seconds late.
+- A loss stop on a second day renews a recovery pause that is still running. With a delay longer
+  than a day, buying used to resume too early. With manual recovery, the acknowledgement was undone.
+- The user guide says that the daily loss stop counts from the day's best result, so it can act on a
+  day that is still ahead.
+
+**Connections and files**
+
+- An older sign-in tab, its icon or another web page can no longer end a Robinhood sign-in or choose
+  the error text shown for it.
+- The research MCP no longer tells the AI client to cite news sources that it never sends.
+- Text from a file, such as a repeated field name, is no longer shown as HTML in hover tips.
+
 ## 0.24.4 - 2026-12-26
 
 - Review and start refuse a Robinhood account that is inactive or not a cash account, and say why.
