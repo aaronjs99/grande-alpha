@@ -61,7 +61,6 @@ class BrokerOrder:
     executions: tuple[BrokerExecution, ...] = ()
     cumulative_quantity: float | None = None
     last_transaction_at: datetime | None = None
-    placed_agent: str = ""
 
     def validate_execution_provenance(
         self,

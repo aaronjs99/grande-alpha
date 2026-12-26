@@ -46,6 +46,10 @@ class BrokerReadUnavailable(LocalBrokerError):
     """A read or order review got no usable answer. It changed nothing, so it may be repeated."""
 
 
+class TicketRefused(LocalBrokerError):
+    """The broker's answer bars this one ticket before it is sent; other tickets may still proceed."""
+
+
 class Broker(ABC):
     def allow_reopen(self, allowed: bool) -> None:
         """Permit or forbid later reads to reopen a lost connection, when the adapter can."""

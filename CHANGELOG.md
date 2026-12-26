@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.24.8 - 2026-12-26
+
+**When GRANDE sells**
+
+- One unusually wide quote no longer sells a holding, which GRANDE then bought back. A quote wider
+  than the approved limit still bars buying. A turned signal, a failed thesis, a stock that became too
+  volatile and the holding period still sell. Until the quote narrows, the last good price decides, as
+  far as the current bid and ask allow it, so a sale can come later than before. Wide quotes no longer
+  enter the trend and volatility figures.
+- If only one of TQQQ and SQQQ is approved, a move toward the other one sells the holding. It ended
+  the session and left the holding unmanaged. A session with stocks only ended the same way.
+- A session that still holds a symbol missing from its setup names that symbol and the remedy.
+
+**Unusual replies from Robinhood**
+
+- A refusal, a warning, a missing permission or an unusable quote in the review of one order bars only
+  that order. It ended the session, so another holding that was due for sale was never sold. If the
+  review itself is gone or the sign-in has ended, the session still ends.
+- The first check after connecting may take two minutes instead of 30 seconds. With a very long order
+  history and slow replies it never finished, and nothing was ever sold.
+- "Internal server error", "Rate limit exceeded" and similar replies to a read or an order review are
+  retried, like any other outage. A placement or cancellation is still never repeated.
+- An old order with an empty field that GRANDE does not use no longer ends every session at its first
+  check.
+- For 30 seconds after a fill, buys and partial sales wait, because the account total may not include
+  the fill yet. A full exit does not wait. With one order a minute, the setup
+  form's starting value, this delays nothing unless an order takes longer than 30 seconds to fill.
+- For up to 30 seconds after an order, GRANDE waits if Robinhood's order list lacks it or still shows
+  an older state of it. Both ended the session.
+- An execution that Robinhood lists only after it ended the order is recorded if it explains the
+  holding. Every later session ended until you traded the difference yourself.
+- A filled order is recorded even if the replies leave out GRANDE's own reference.
+- Session details name the order that a session waits for, and say that it may need approval in the
+  Robinhood app.
+
+**Computer and files**
+
+- If the computer sleeps while GRANDE reads the account, the session goes on after waking. The
+  interrupted check sends nothing. It ended the session and left the holding unmanaged.
+- After a computer clock that ran fast is corrected, an approval stays valid and can be revoked. The
+  session ended, and GRANDE could be neither started nor revoked until the time of approval had passed.
+  A start time set on the fast clock still applies: nothing is bought or sold before it, unless you
+  approve a new setup.
+- A program that briefly locks the approval file, such as a virus scanner, no longer ends the session.
+- The live quote history keeps seven days. It was never cleared and could grow by 400 MB a year.
+- Paper journal, Trade history and Compare strategies open no larger than the screen.
+- The user guide covers stock splits, reinvested dividends and quotes that stay too wide.
+
+**Setup**
+
+- The session editor refuses a rebalance band larger than any position the other limits allow; such
+  a session never bought anything and did not say why.
+- Paper trading with broker quotes refuses more than 40 % of the starting cash per entry; it started
+  and then never bought.
+
 ## 0.24.7 - 2026-12-26
 
 **Desktop**

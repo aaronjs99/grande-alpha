@@ -32,7 +32,7 @@ from grande_alpha.execution.candidate_profile import (
     validate_candidate,
 )
 from grande_alpha.execution.equity_execution import symbol_valid
-from grande_alpha.strategy.mixed_portfolio import AllocationPolicy
+from grande_alpha.strategy.mixed_portfolio import ETFS, AllocationPolicy
 from grande_alpha.ui.themes import fit_screen
 
 # A field in an accepted 64 KiB candidate must fit without silent truncation.
@@ -324,7 +324,16 @@ class CandidateEditor(QDialog):
                 key: _numeric(control.text(), labels[key]) for key, control in controls.items()
             }
         if all(value is not None for value in document["allocation_policy"].values()):
-            AllocationPolicy(**document["allocation_policy"]).validate()
+            policy = AllocationPolicy(**document["allocation_policy"])
+            policy.validate()
+            symbols, leverage = set(scope["allowed_symbols"]), policy.max_gross_leverage_proxy
+            etf = min(policy.max_etf_fraction, leverage / 3) if symbols & ETFS else 0
+            stock = (min(policy.max_stock_fraction, policy.max_single_stock_fraction, policy.max_sector_fraction, leverage)
+                     if symbols - ETFS - {"QQQ"} else 0)
+            largest = min(policy.max_invested_fraction, max(etf, stock))
+            if largest and policy.rebalance_band_fraction > largest + 1e-9:
+                raise ValueError("Rebalance band fraction is larger than any position the other limits allow, "
+                                 "so nothing would ever be bought")
         if (
             all(
                 value is not None

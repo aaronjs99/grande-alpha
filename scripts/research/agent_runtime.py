@@ -124,7 +124,10 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
 
     def start_paper(self, settings: AgentSettings, source: str = "demo", initial_cash: float = 1000,
                     trade_cash: float = 100, loop_demo: bool = False) -> None:
-        validate_paper_settings(source, initial_cash, trade_cash)
+        capital, allocation = validate_paper_settings(source, initial_cash, trade_cash)
+        if (source == "broker_quotes" and settings.paper_strategy == "adaptive"
+                and allocation * 100 > capital * settings.paper_max_exposure_pct):
+            raise ValueError(f"With broker quotes, each buy can use at most {settings.paper_max_exposure_pct}% of the starting cash")
         if type(loop_demo) is not bool or (loop_demo and source != "demo"):
             raise ValueError("Repeat is available only for the offline demo")
         self._start(settings, source, initial_cash, trade_cash, loop_demo)

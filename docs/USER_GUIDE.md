@@ -39,7 +39,8 @@ of recent marks, recent activity and six research modules: NOVA (stocks), ORIN (
 the desk scrolls.
 
 **Start paper** opens the Paper setup tab with editable $1,000 starting cash and $100 per entry.
-These defaults apply only to virtual money. Press **Start virtual paper** to run the synthetic demo,
+These defaults apply only to virtual money. With broker quotes, each entry can use at most 40% of the
+starting cash. Press **Start virtual paper** to run the synthetic demo,
 or choose broker quotes after Connect. With one eligible account, quote-only paper needs no
 live-session Review or financial approval; it never changes live trading authority. Multiple
 eligible accounts need an explicit account choice in broker setup. **Stop paper** keeps the virtual
@@ -157,11 +158,20 @@ profit certificates.
 
 **Stop trading** blocks new local submissions. It does not reverse a sent order, cancel an
 accepted order, or sell a filled position. Check the broker directly after a disconnection, unresolved placement, or shutdown.
+The same applies when the approved time window ends, after one hour in the example: holdings stay in
+the account, and GRANDE sells nothing until you review and start a setup that expires later.
 
-Use an account that only GRANDE trades. It records its own fills, never yours, so any other holding,
-a sale you make yourself, or a stock split ends each session at its first check. The error names the
-symbol with both quantities. GRANDE can trade that account again only when the broker's quantity
-equals the recorded one, which takes a trade of the difference in the broker's own app.
+Use an account that only GRANDE trades, with dividend reinvestment turned off. It records its own
+fills, never yours, so any other holding, a sale you make yourself, a reinvested dividend, or a stock
+split ends each session at its first check. The error names the symbol with both quantities. GRANDE
+can trade that account again only when the broker's quantity equals the recorded one, which takes a
+trade of the difference in the broker's own app.
+
+TQQQ and SQQQ have both split several times. After a split into more shares, selling the extra ones
+makes the quantities match, but GRANDE then counts a loss that never happened, and its daily loss
+stop can block buying; with manual recovery, until you run `session recovery-ack`. After a reverse
+split into fewer shares, do not buy the difference: it costs several times what you hold. GRANDE can
+then no longer trade that account, so manage the holding in the broker's own app.
 
 When closing the desktop, choose **Keep running in tray**, **Stop and exit** or **Cancel**. The tray choice leaves the already-started worker running; it is not a Windows
 scheduler or startup service. Stop-and-exit completes even when broker cleanup cannot be verified,
@@ -206,6 +216,9 @@ apply. If the broker itself cannot be reached, nothing can be sold until it resp
 its orders is open, the session waits and cannot send another order, including an exit. A holding
 that cannot be sold or priced does not hold up the exit of another one, but nothing is bought until
 that clears.
+
+One unusually wide quote sells nothing, but can bar every purchase until it narrows. If quotes stay
+too wide, they count as missing after about 90 minutes, and the limits above then apply.
 
 ## When worker status is unavailable
 
@@ -312,7 +325,7 @@ status does not show that a live session is active or authorized.
 | Browser connection does not finish | Complete login only on the broker domain, then return to the local callback; inspect the local log and confirm no second app instance owns the lock. |
 | Account or buying power looks wrong | Compare the exact Agentic account in the broker; refresh read-only state before any approval. |
 | Quotes or earnings are missing | Check this computer's clock first: if it runs more than two seconds slow, no quote can be used, not even to sell. In Windows Settings, open Time & language, Date & time and choose Sync now. Then check timestamps, symbol coverage, provider permissions, quota, and whether consensus was captured before the announcement. Missing stock allocation stays in cash. Existing holdings are kept for up to 45 session minutes without data, or 90 in total while price history is being collected again, then sold. |
-| A strategy remains idle | Inspect market window, fresh quotes, available buying power, approval scope, loss state, and the selected policy. `last_cycle` in `session status` names what a running session is waiting for. An idle result is not necessarily an error. |
+| A strategy remains idle | Inspect market window, fresh quotes, available buying power, approval scope, loss state, and the selected policy. The session monitor, like `last_cycle` in `session status`, names what a running session is waiting for. If reading the account keeps taking longer than the quote age limit, nothing can be sold either. A higher **Maximum quote age** in a new approval allows for it, but also accepts older quotes. An idle result is not necessarily an error. |
 | Stop leaves a holding | Stop blocks local submissions; selling a filled holding is a separate reviewed action. Verify the broker position. |
 | Exit warns about unverified orders | Check the broker directly. The local stop fence does not prove cancellation, and durable records remain for reconciliation. |
 | The desktop closes but a session appears active | Check the worker's session status. Keep running in tray and closing a terminal do not stop it; Stop and exit writes the local fence. |

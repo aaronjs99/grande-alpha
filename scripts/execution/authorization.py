@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -39,6 +40,16 @@ def _replace_permit(path: Path, value: dict) -> None:
     write_text_atomic(path, payload, overwrite=True)
 
 
+def _read_permit(path: Path) -> object:
+    """Read the permit, waiting up to half a second for a program that holds the file on Windows."""
+    for _ in range(10):
+        try:
+            return load_json(path, max_bytes=32_768)
+        except PermissionError:
+            time.sleep(.05)
+    return load_json(path, max_bytes=32_768)
+
+
 def create_authorization(path: Path, account_number: str, scope_digest: str,
                          *, now: datetime | None = None) -> None:
     """Call only after a separate, exact-scope user approval has completed."""
@@ -66,10 +77,9 @@ def revoke_authorization(path: Path, *, now: datetime | None = None) -> None:
         raise RuntimeError("Only a version 2 authorization can be explicitly revoked here")
     if value.get("revoked_at") is not None:
         return
-    issued = _aware(value.get("issued_at"), "Authorization issue time")
     revoked = now or datetime.now(UTC)
-    if revoked.tzinfo is None or revoked.utcoffset() is None or revoked < issued:
-        raise ValueError("Revocation time must be aware and after approval")
+    if revoked.tzinfo is None or revoked.utcoffset() is None:
+        raise ValueError("Revocation time must be aware")
     value["revoked_at"] = revoked.isoformat()
     _replace_permit(path, value)
 
@@ -81,7 +91,7 @@ class UserAuthorizationGate:
         self.path, self.account_number, self.now = path, account_number, now
 
     def __call__(self, scope_digest: str) -> bool:
-        value = load_json(self.path, max_bytes=32_768)
+        value = _read_permit(self.path)
         if not isinstance(value, dict) or value.get("schema_version") not in {1, 2}:
             raise RuntimeError("Authorization permit schema is invalid")
         version = value["schema_version"]
@@ -100,12 +110,13 @@ class UserAuthorizationGate:
             raise RuntimeError("Authorization terms are incomplete or changed")
         issued = _aware(value["issued_at"], "Authorization issue time")
         current = self.now()
-        if current.tzinfo is None or current.utcoffset() is None or issued > current:
-            raise RuntimeError("Authorization permit is future-dated or clock is invalid")
+        if current.tzinfo is None or current.utcoffset() is None:
+            raise RuntimeError("Authorization clock is invalid")
+        # Version 2 lasts until revoked, so it stays valid when a clock that was fast at approval is corrected.
         if version == 1:
             expires = _aware(value["expires_at"], "Authorization expiry")
-            if not current < expires or not timedelta(0) < expires-issued <= timedelta(days=7):
-                raise RuntimeError("Legacy authorization is expired or wider than seven days")
+            if not issued <= current < expires or not timedelta(0) < expires-issued <= timedelta(days=7):
+                raise RuntimeError("Legacy authorization is expired, future-dated or wider than seven days")
         elif value["revoked_at"] is not None:
             _aware(value["revoked_at"], "Authorization revocation time")
             raise RuntimeError("Authorization has been revoked")

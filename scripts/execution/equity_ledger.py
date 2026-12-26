@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import sqlite3
@@ -337,7 +338,7 @@ class EquityLedger:
                 )
             if row["order_id"] is not None and row["order_id"] != order.order_id:
                 raise ValueError("Provider order identity changed")
-            if order.raw.get("ref_id", ref) != ref or (order.symbol, order.side) != (
+            if (order.raw.get("ref_id") or ref) != ref or (order.symbol, order.side) != (
                 intent["symbol"],
                 intent["side"],
             ):
@@ -360,6 +361,8 @@ class EquityLedger:
                 "SELECT execution_id FROM equity_v1_fills WHERE ref=?", (ref,)
             ).fetchall()
             if not {r["execution_id"] for r in existing} <= {e.execution_id for e in order.executions}:
+                if row["state"] == "open" and not order_is_terminal(order):
+                    return False  # An older state of an order that is still open, so the engine keeps waiting for it.
                 raise ValueError("Provider snapshot dropped previously observed fills")
             for execution in order.executions:
                 values = (
@@ -391,6 +394,29 @@ class EquityLedger:
             )
         return (row["order_id"] is None
                 and order.created_at < datetime.fromisoformat(intent["created_at"]) - timedelta(seconds=5))
+
+    def record_late_fills(self, account: str, symbol: str, quantity: float, orders: list[BrokerOrder], *,
+                          observed_at: datetime) -> bool:
+        """Record executions that the broker listed only after it had ended our orders, if they explain its quantity.
+
+        Otherwise nothing is recorded: the owner may have traded the difference already, as the user guide says.
+        """
+        with self._lock:
+            refs = {row["order_id"]: row["ref"] for row in self._db.execute(
+                "SELECT order_id,ref FROM equity_v1_intents WHERE account=? AND state='terminal'", (account,)
+            ).fetchall()}
+            known = {row["execution_id"] for row in self._db.execute(
+                "SELECT execution_id FROM equity_v1_fills WHERE account=?", (account,)).fetchall()}
+        # Years of finished orders may be listed, but only an execution that is not recorded yet can explain anything.
+        ours = [order for order in orders if order.order_id in refs and order.symbol == symbol
+                and any(execution.execution_id not in known for execution in order.executions)]
+        with contextlib.suppress(ValueError), self.transaction():
+            for order in sorted(ours, key=lambda order: order.created_at, reverse=True):
+                self.observe(account, refs[order.order_id], order, observed_at=observed_at)
+                if math.isclose(self.inventory(account).get(symbol, 0), quantity, abs_tol=1e-8, rel_tol=1e-8):
+                    return True
+            raise ValueError("The listed executions do not explain the broker's quantity")
+        return False
 
     def inventory(self, account: str) -> dict[str, float]:
         with self._lock:

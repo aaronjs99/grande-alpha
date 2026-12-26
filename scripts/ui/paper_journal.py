@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from grande_alpha.research.paper.journal import read_journal, save_journal_csv
 from grande_alpha.ui.agent_desk import PACIFIC
+from grande_alpha.ui.themes import fit_screen
 
 
 def _label(text=''):
@@ -49,7 +50,7 @@ class PaperJournalDialog(QDialog):
         self._closed = False
         self.setWindowTitle('GRANDE · Paper journal')
         self.setMinimumSize(350, 440)
-        self.resize(920, 590)
+        fit_screen(self, 920, 590)
         box = QVBoxLayout(self)
         box.addWidget(_label('Saved virtual trades · no broker or AI connection needed'))
         row = QHBoxLayout()

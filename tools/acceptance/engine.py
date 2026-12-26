@@ -28,7 +28,8 @@ class _EngineBroker:
         self.prices = {"TQQQ": (79.99, 80.01), "SQQQ": (19.995, 20.005), "QQQ": (600.0, 600.02), "AAPL": (99.99, 100.01)}
         self.lags, self.latency, self.fills, self.leave = {}, 0.0, True, 0.0
         self.failures, self.place_error, self.reported = {}, None, None
-        self.unquoted, self.halted, self.locked, self.refused, self.behind = set(), set(), set(), set(), timedelta(0)
+        self.unquoted, self.halted, self.locked, self.refused, self.warned = set(), set(), set(), set(), set()
+        self.behind = timedelta(0)
         self.eligibility_seconds = 0
 
     def _fail(self, name: str) -> None:
@@ -64,7 +65,10 @@ class _EngineBroker:
         return result
 
     async def eligibility(self, _account, intent):
+        from grande_alpha.broker.base import TicketRefused
         self._fail("eligibility")
+        if intent.symbol in self.warned:
+            raise TicketRefused("The broker's order review returned warnings")
         self.clock[0] += timedelta(seconds=self.eligibility_seconds)
         return (intent.symbol not in self.halted,) * 2
 
@@ -162,14 +166,18 @@ class _EngineFixture:
 
 async def _engine_position(directory: Path, clock: list) -> None:
     """Build to target in capped orders, exit in capped orders, then reverse."""
+    from dataclasses import replace
+
     from grande_alpha.execution.equity_execution import EquityOrderIntent
 
     desk = _EngineFixture(directory / "position", clock, max_order_usd=100.0)
     broker = desk.broker
     try:
         desk.trend(.006)
-        for _ in range(2):
-            await desk.cycle("RESPONSE_RECORDED", "A capped order did not build toward the target")
+        await desk.cycle("RESPONSE_RECORDED", "Entry failed")
+        await desk.cycle("WAITING_ON_POSITION", "A buy was sized from an account total that may lack the last fill")
+        desk.advance(seconds=30)
+        await desk.cycle("RESPONSE_RECORDED", "A capped order did not build toward the target")
         await desk.cycle("NO_TICKET", "The position did not settle at its target")
         require(199 < broker.positions["TQQQ"] * 80 < 200.01, "Build-up missed the policy target")
         broker.prices["TQQQ"] = (86.99, 87.01)
@@ -182,8 +190,31 @@ async def _engine_position(directory: Path, clock: list) -> None:
         for _ in range(3):
             await desk.cycle("RESPONSE_RECORDED", "A capped exit stopped early")
         require(not broker.positions["TQQQ"], "A full exit left shares behind")
+        desk.advance(seconds=30)
         await desk.cycle("RESPONSE_RECORDED", "The opposite ETF was blocked after a full exit")
         require(broker.orders[-1].symbol == "SQQQ" and broker.orders[-1].side == "buy", "The regime change was not followed")
+    finally:
+        desk.close()
+
+    # A move toward a fund that is not approved sells the approved one and does not end the session.
+    desk = _EngineFixture(directory / "one-fund", clock, symbols=("TQQQ",))
+    try:
+        for change in (.006, -.006):
+            desk.trend(change)
+            await desk.cycle("RESPONSE_RECORDED", "The only approved fund was not bought and sold")
+        await desk.cycle("NO_TICKET", "A fund that is not approved ended the session")
+        require(not desk.broker.positions["TQQQ"], "The only approved fund was kept")
+        desk.advance(seconds=30)
+        desk.trend(.006)
+        await desk.cycle("RESPONSE_RECORDED", "The only approved fund was not bought again")
+        desk.engine.stop()
+        desk.engine.scope = desk.source.scope = replace(desk.engine.scope, allowed_symbols=("SQQQ",))
+        desk.engine._digest = desk.engine.digest()
+        desk.engine.arm()
+        try:
+            await desk.cycle("STOPPED", "A holding outside the setup was ignored")
+        except RuntimeError as error:
+            require("still holds TQQQ" in str(error), f"The holding outside the setup was not named: {error}")
     finally:
         desk.close()
 
@@ -206,6 +237,7 @@ async def _engine_position(directory: Path, clock: list) -> None:
         broker.leave = .000001
         await desk.cycle("RESPONSE_RECORDED", "Exit failed")
         broker.leave = 0.0
+        desk.advance(seconds=30)
         await desk.cycle("RESPONSE_RECORDED", "A residue blocked the opposite ETF")
     finally:
         desk.close()
@@ -220,6 +252,7 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
         desk.trend(.006)
         broker.fills = False
         await desk.cycle("RESPONSE_RECORDED", "Entry failed")
+        broker.orders[0].raw["ref_id"] = None  # The recorded order id is enough to identify it.
         authority = desk.engine.authority_id
         await desk.cycle("WAITING_ON_ORDER", "A known open order was not waited for")
         for _ in range(3):
@@ -238,6 +271,10 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
         result = await desk.engine.cycle(snapshot["request"], snapshot["theses"])
         require(result["status"] == "WAITING_ON_DATA", f"Research older than the holding was used: {result}")
         await desk.cycle("NO_TICKET", "The filled order was not reconciled")
+        filled = broker.orders[0]
+        broker.orders[0] = replace(filled, state="queued", executions=(), cumulative_quantity=0.0, average_price=None)
+        await desk.cycle("WAITING_ON_ORDER", "A list that shows an older state of a finished order ended the session")
+        broker.orders[0] = filled
         require(len(broker.orders) == 1 and desk.engine.authority_id == authority, "Waiting placed or renewed something")
         broker.reported = {"TQQQ": 1.0}
         desk.advance(minutes=1)
@@ -249,8 +286,38 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
         desk.trend(.006)
         desk.broker.fills = False
         await desk.cycle("RESPONSE_RECORDED", "Entry failed")
-        desk.broker.orders.append(replace(desk.broker.orders[0], order_id="foreign", raw={}))
+        queued = desk.broker.orders[0]
+        desk.broker.fill()
+        for order in (replace(desk.broker.orders[0], state="partially_filled"), queued):
+            desk.broker.orders = [order]
+            await desk.cycle("WAITING_ON_ORDER", "An older state of a partly filled order ended the session")
+        listed, desk.broker.orders = desk.broker.orders, []
+        await desk.cycle("WAITING_ON_ORDER", "A new order that the broker does not list yet ended the session")
+        desk.broker.orders = [*listed, replace(listed[0], order_id="foreign", raw={})]
         await desk.stops("A foreign open order was waited for")
+        desk.engine.arm()
+        desk.advance(seconds=30)
+        desk.broker.orders = []
+        await desk.stops("An order that the broker never listed was waited for")
+    finally:
+        desk.close()
+    # An execution listed only after the order ended is recorded, unless the owner has already traded the difference.
+    desk = _EngineFixture(directory / "late", clock)
+    broker = desk.broker
+    try:
+        desk.trend(.006)
+        broker.fills = False
+        await desk.cycle("RESPONSE_RECORDED", "Entry failed")
+        desk.trend(0)
+        queued, broker.orders[0] = broker.orders[0], replace(broker.orders[0], state="cancelled")
+        await desk.cycle("NO_TICKET", "A cancelled order was not reconciled")
+        broker.orders[0] = queued
+        broker.fill()
+        bought, broker.positions = broker.positions, {}
+        await desk.cycle("NO_TICKET", "A late execution blocked an account whose holdings match the records")
+        broker.positions = bought
+        await desk.cycle("WAITING_ON_POSITION", "A late execution of an own order was not recorded")
+        require(desk.ledger.inventory("FIXTURE-1234") == bought, "A late execution was recorded wrongly")
     finally:
         desk.close()
     desk = _EngineFixture(directory / "resold", clock)
@@ -347,12 +414,18 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
         broker.unquoted = set()
         broker.latency, broker.lags["QQQ"] = .15, .02
         await desk.cycle("RESPONSE_RECORDED", "A quote updated during its own request ended the session")
+        broker.latency = 5
+        result = await desk.cycle("WAITING_ON_DATA", "Slow account reads did not make a check wait")
+        require("quote age limit" in str(result), f"Slow account reads were explained wrongly: {result}")
         broker.latency = 0.0
         for lag in (9, -.3):
             broker.lags["QQQ"] = lag
             await desk.cycle("HOLDING_WITHOUT_DATA", "One unusable quote was not held through")
             require((await desk.source.snapshot())["coverage"]["clock_slow"] is (lag < 0), "A slow computer clock was not reported")
         broker.lags.clear()
+        usable, broker.prices["QQQ"] = broker.prices["QQQ"], (560.0, 600.02)
+        await desk.cycle("NO_TICKET", "One wide quote sold the position")
+        broker.prices["QQQ"] = usable
         await desk.cycle("NO_TICKET", "Restored data was not used")
 
         async def slow_refresh(*_args, **_kwargs):
@@ -425,6 +498,15 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
         desk.broker.lags["AAPL"] = 9
         await desk.cycle("HOLDING_WITHOUT_DATA", "One stale stock quote was treated as a failed thesis")
         desk.broker.lags.clear()
+        for prices in ((90.0, 100.01), (99.93, 100.07)):
+            desk.broker.prices["AAPL"] = prices
+            await desk.cycle("NO_TICKET", "One wide stock quote sold the holding")
+        desk.trend(.5, "AAPL")
+        await desk.cycle("RESPONSE_RECORDED", "A wide quote kept a stock that had become too volatile")
+        desk.broker.prices["AAPL"] = (99.99, 100.01)
+        desk.trend(.001, "AAPL")
+        desk.advance(seconds=30)
+        await desk.cycle("RESPONSE_RECORDED", "The stock was not bought again")
         desk.earnings.events_for_symbols = lambda _symbols: []
         result = await desk.cycle("RESPONSE_RECORDED", "A withdrawn thesis was held")
         require(result["reasons"] == ["THESIS_INVALID"] and not desk.broker.positions["AAPL"], "Wrong stock exit")
@@ -433,10 +515,11 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
 
     # A stock that cannot be sold or priced must not hold up the exit of another holding.
     for name, disrupt, ended, status in (
-        ("wide", lambda broker: broker.prices.update(AAPL=(99.5, 100.5)), False, "RISK_BLOCKED"),
+        ("wide", lambda broker: broker.prices.update(AAPL=(99.5, 100.5)), True, "RISK_BLOCKED"),
         ("stale", lambda broker: broker.lags.update(AAPL=60), False, "HOLDING_WITHOUT_DATA"),
         ("halted", lambda broker: broker.halted.add("AAPL"), True, "RISK_BLOCKED"),
         ("locked", lambda broker: broker.locked.add("AAPL"), True, "RISK_BLOCKED"),
+        ("warned", lambda broker: broker.warned.add("AAPL"), True, "RISK_BLOCKED"),
         ("unquoted", lambda broker: broker.unquoted.add("AAPL"), False, "WAITING_ON_DATA"),
         ("refused", lambda broker: broker.refused.add("AAPL"), True, None),
         # Neither a slow check that ages the quotes nor the shared order limit may cost an exit its turn forever.
@@ -450,9 +533,11 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
         try:
             desk.trend(.006)
             desk.trend(.001, "AAPL")
+            broker.warned = {"AAPL"} if name == "warned" else set()  # The next purchase then goes first.
             for _ in range(2):
                 await desk.cycle("RESPONSE_RECORDED", "Entry failed")
-                desk.advance(seconds=61 if limited else 0)
+                broker.warned.clear()
+                desk.advance(seconds=61 if limited else 30)
             require(set(broker.positions) == {"AAPL", "TQQQ"}, "The two holdings were not bought")
             if name == "unquoted":
                 desk.advance(days=1)
@@ -476,6 +561,7 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
                     f"The blocked stock was not named: {result}")
             broker.unquoted.clear()
             if name == "unquoted":
+                desk.advance(seconds=30)
                 await desk.cycle("RESPONSE_RECORDED", "Trading did not continue once the stock had a quote")
         finally:
             desk.close()
@@ -615,6 +701,7 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         try:
             desk.trend(.006)
             await desk.cycle("RESPONSE_RECORDED", "Entry failed")
+            desk.advance(seconds=30)
             usable, desk.broker.prices["TQQQ"], desk.broker.lags["TQQQ"] = desk.broker.prices["TQQQ"], prices, lag
             blocked = await desk.cycle("RISK_BLOCKED", "A buy ignored an unusable or losing quote")
             require(("DAILY_LOSS_STOP" in str(blocked["reasons"])) is (name == "loss"), f"A {name} quote was named wrongly: {blocked}")
@@ -649,6 +736,15 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
     finally:
         desk.close()
 
+    # Clearing old quotes must not fail on a damaged page, which would leave every holding unmanaged.
+    desk = _EngineFixture(directory / "damaged", clock)
+    with desk.source.db as quotes:
+        quotes.executemany("INSERT INTO quote_samples VALUES('QQQ',?,1,1)", [(f"2026-01-01T{row:04}",) for row in range(900)])
+    desk.close()
+    path = directory / "damaged" / "market.db"
+    path.write_bytes(path.read_bytes()[:-4096] + bytes(4096))
+    type(desk.source)(path, None, None, None, None, None).close()
+
     async def no_total(_account):
         return Portfolio(0.0, 0.0, 0.0)
 
@@ -666,18 +762,47 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         desk.close()
 
     # Like a restart, waking after 100 minutes keeps the holding while price history is collected again.
-    desk = _EngineFixture(directory / "slept", clock)
+    # The same goes for sleep during a read, but an order that was being sent stays unknown.
+    desk = _EngineFixture(directory / "slept", clock, max_quote_age_seconds=60.0)
+    broker, statuses = desk.broker, []
+    get_orders = broker.get_orders
+
+    async def read_asleep(account):
+        broker.get_orders = get_orders
+        clock[0] += timedelta(minutes=100)
+        return await get_orders(account)
+
+    async def review_asleep(*args, **options):
+        clock[0] += timedelta(seconds=40)
+        return await broker.eligibility(*args, **options)
+
+    async def send_asleep(*_args):
+        clock[0] += timedelta(minutes=100)
+        await asyncio.Event().wait()
+
+    def close_lid(result):
+        statuses.append(result["status"])
+        if len(statuses) == 1:
+            clock[0] += timedelta(minutes=100)
+        elif len(statuses) == 2:
+            broker.get_orders = read_asleep
+
     try:
         desk.trend(.006)
         await desk.cycle("RESPONSE_RECORDED", "Entry failed")
-        statuses = []
-
-        def close_lid(result):
-            statuses.append(result["status"])
-            clock[0] += timedelta(minutes=100)
-
-        await run_cycles(desk.engine, desk.source.snapshot, poll_seconds=.05, max_cycles=2, cycle_reporter=close_lid)
-        require(statuses[1] == "HOLDING_WITHOUT_DATA" and len(desk.broker.orders) == 1, f"Time asleep sold a holding: {statuses}")
+        await run_cycles(desk.engine, desk.source.snapshot, poll_seconds=.05, max_cycles=4, cycle_reporter=close_lid)
+        require(statuses[1:] == ["HOLDING_WITHOUT_DATA", "WAITING_ON_DATA", "HOLDING_WITHOUT_DATA"] and len(broker.orders) == 1,
+                f"Time asleep sold a holding: {statuses}")
+        desk.engine.arm()
+        desk.trend(-.006)
+        desk.engine.eligibility = review_asleep
+        result = await desk.cycle("WAITING_ON_DATA", "A check interrupted by sleep sent an order")
+        require("slept" in result["reasons"][0] and len(broker.orders) == 1, f"Wrong reason after sleep: {result}")
+        desk.engine.eligibility = broker.eligibility
+        broker.place_order = send_asleep
+        await asyncio.wait_for(asyncio.gather(desk.cycle("STOPPED", "An order outlived sleep"), return_exceptions=True), 5)
+        require([row["state"] for row in desk.ledger.unresolved("FIXTURE-1234")] == ["unknown"],
+                "An order interrupted by sleep was not kept as unknown")
     finally:
         desk.close()
 

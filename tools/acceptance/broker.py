@@ -9,11 +9,17 @@ import os
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from grande_alpha.cli import build_parser
+from grande_alpha.execution.authorization import (
+    UserAuthorizationGate,
+    create_authorization,
+    revoke_authorization,
+)
 from grande_alpha.execution.candidate_profile import (
     candidate_template,
     save_candidate_document,
@@ -29,7 +35,10 @@ from .common import PAPER, rejected, require
 
 
 async def check_broker(directory: Path) -> None:
+    from grande_alpha.broker.base import TicketRefused
+    from grande_alpha.broker.permissions import VerifiedBrokerEligibility
     from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
+    from grande_alpha.domain.order_models import OrderIntent
     from grande_alpha.execution.standing import REQUIRED_TOOL_ARGUMENTS, ROBINHOOD_URL, validate_contract
 
     tools = [{"name": name, "inputSchema": {"type": "object", **({"properties": {
@@ -43,18 +52,22 @@ async def check_broker(directory: Path) -> None:
         "get_accounts": {"accounts": [{"account_number": "TEST-1234", "agentic_allowed": True, "state": "active"}]},
         "get_portfolio": {"total_value": "1000", "buying_power": {"buying_power": "900"}, "cash": "900"},
         "get_equity_positions": {"positions": [{"symbol": "QQQ", "quantity": "1", "shares_available_for_sells": "1"}]},
-        "get_equity_tradability": {"results": [{"symbol": "QQQ", "tradeable": True,
-                                               "all_day_tradability": "tradable", "extended_hours_fractional_tradability": True}]},
+        "get_equity_tradability": {"results": [{"symbol": "QQQ", "tradeable": True, "all_day_tradability": "tradable"}]},
+        # As for an order cancelled by hand: these empty fields must not end every later session.
+        "get_equity_orders": {"orders": [{"id": "old", "symbol": "QQQ", "side": "buy", "state": "cancelled", "quantity": "1",
+                                          "created_at": "2026-01-05T15:00:00Z", "executions": [], "cumulative_quantity": "0",
+                                          "average_price": "0.0000", "placed_agent": None}]},
     }
 
     async def call(name, _arguments):
-        return fixtures[name]  # Unexpected operations, including orders, fail.
+        return fixtures[name]  # Unexpected operations, including order placement, fail.
 
     adapter = RobinhoodMCPBroker(allow_interactive_auth=False)
     adapter._call = call
     require((await adapter.get_accounts())[0].masked.endswith("1234"), "Account decoding failed")
     (await adapter.get_portfolio("TEST-1234")).validate()
     require((await adapter.get_positions("TEST-1234"))[0].symbol == "QQQ", "Position decoding failed")
+    require((await adapter.get_orders("TEST-1234"))[0].average_price is None, "Order decoding failed")
     require("QQQ" in await adapter.get_tradability("TEST-1234", ["QQQ"]), "Tradability decoding failed")
 
     # Every trading check reads the orders twice, so a long history may be read in full only until it has finished.
@@ -74,6 +87,27 @@ async def check_broker(directory: Path) -> None:
         orders = await adapter.get_orders("TEST-1234")
         require([(order.order_id, order.state) for order in orders] == [(row["id"], row["state"]) for row in history]
                 and len(pages) == expected, f"Orders were missed, or {len(pages)} pages were read instead of {expected}")
+    adapter._call = call
+
+    # No permission row, a warning or an unusable quote bars this one ticket, not the session.
+    intent = OrderIntent("fixture", "TQQQ", "sell", "fixture", quantity=1.0)
+    row = {**fixtures["get_equity_tradability"]["results"][0], "symbol": "TQQQ"}
+    quote = {"symbol": "TQQQ", "has_traded": True, "state": "active", "last_trade_price": "80", "ask_price": "80.01",
+             **dict.fromkeys(("venue_bid_time", "venue_ask_time", "venue_last_trade_time"), "2026-11-04T16:00:00Z")}
+    with patch("grande_alpha.broker.permissions.validate_contract"):
+        for rows, checks, bid in (([], {}, "80"), ([row], {"alert": "fixture"}, "80"), ([row], {}, "0"), ([row], {}, "80")):
+            fixtures["get_equity_tradability"] = {"results": rows}
+            fixtures["review_equity_order"] = {**intent.broker_arguments("TEST-1234"), "order_checks": checks,
+                                               "quote_data": {**quote, "bid_price": bid}}
+            try:
+                allowed = await VerifiedBrokerEligibility(adapter)("TEST-1234", intent)
+            except TicketRefused:
+                allowed = None
+            require(allowed == (None if not rows or checks or bid == "0" else (True, True)),
+                    f"An order review was judged wrongly: {rows, checks, bid}")
+    fixtures["place_equity_order"] = {"order": {**intent.broker_arguments("TEST-1234"), "id": "1", "state": "queued",
+                                                "created_at": "2026-01-05T15:00:00Z"}}
+    require((await adapter.place_order("TEST-1234", intent)).raw["ref_id"] == "fixture", "A placed order lost its reference")
 
     # A provider's exception can contain credentials or account data. It must not
     # enter snapshots, diagnostics, or the research context sent to AI clients.
@@ -200,7 +234,7 @@ async def check_transport(directory: Path) -> None:
     import httpx
 
     from grande_alpha.broker import oauth, robinhood_transport
-    from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError
+    from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError, TicketRefused
     from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
     from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
     from grande_alpha.execution.standing import REQUIRED_TOOL_ARGUMENTS
@@ -286,7 +320,7 @@ async def check_transport(directory: Path) -> None:
                 if lost == "hang":
                     released.wait(20)
                 if isinstance(lost, dict):
-                    return self.reply({"jsonrpc": "2.0", "id": message["id"], "result": lost})
+                    return self.reply({"jsonrpc": "2.0", "id": message["id"], "error" if "code" in lost else "result": lost})
                 if lost in {"hang", "drop"}:
                     self.close_connection = True
                     return self.connection.close()
@@ -462,9 +496,18 @@ async def check_transport(directory: Path) -> None:
 
             # The type of a failure decides whether it is repeated, never its text.
             broker = await connected(interactive=True)
-            busy = {"isError": True, "content": [{"type": "text", "text": "PRIVATE 503 timed out"}]}
-            error = await failure(broker.get_accounts, busy)
-            require(error is None and len(calls) == 2, f"A busy answer to a read was final: {error}")
+            for busy in ({"code": -32603, "message": "Internal error"}, *(
+                    {"isError": True, "content": [{"type": "text", "text": text}]}
+                    for text in ("Rate limit exceeded", "Internal server error", "PRIVATE 503 timed out"))):
+                error = await failure(broker.get_accounts, busy)
+                require(error is None and len(calls) == 2, f"A busy answer to a read was final: {busy}: {error}")
+            for refusal in ({"code": -32602, "message": "PRIVATE"}, {"isError": True, "content": [{"type": "text", "text": "PRIVATE"}]}):
+                error = await failure(lambda broker=broker: broker._call("review_equity_order", {}), refusal)
+                require(isinstance(error, TicketRefused) and "PRIVATE" not in str(error) and len(calls) == 1,
+                        f"A refused order review did not bar only its ticket: {error}")
+            for gone in ("Unknown tool: review_equity_order", "Tool review_equity_order not found", "Input validation error: PRIVATE"):
+                error = await failure(lambda broker=broker: broker._call("review_equity_order", {}), {"code": -32602, "message": gone})
+                require(error is not None and not isinstance(error, LocalBrokerError), f"A changed tool only barred a ticket: {gone}")
             for lost, tool in ((busy, "cancel_equity_order"), (busy, "place_equity_order"),
                                ({"content": 0}, "cancel_equity_order"), ({"content": 0}, "get_accounts")):
                 error = await failure(lambda tool=tool, broker=broker: broker._call(tool, {}), lost)
@@ -721,6 +764,12 @@ async def check_control(directory: Path) -> None:
                 f"Resume accepted an interval that a review refuses: {worker.status()}")
         review(digest)
         control.start(digest)
+        # A clock that ran fast at approval and was corrected since then blocks neither the session nor a revocation.
+        fast = directory / "fast.json"
+        create_authorization(fast, "x", digest, now=datetime.now(UTC) + timedelta(hours=5))
+        require(UserAuthorizationGate(fast, "x")(digest) is True, "Correcting a fast clock withdrew an approval")
+        revoke_authorization(fast)
+        rejected(lambda: UserAuthorizationGate(fast, "x")(digest))
     finally:
         logging.getLogger().removeHandler(handler)
         handler.close()
@@ -874,6 +923,9 @@ async def check_exit(directory: Path) -> None:
 
         window = SessionWindow(directory, auto_probe=False, launcher=unavailable)
         window.status_timer.stop()
+        window._update_monitor({"running": True, "last_cycle": {"status": "WAITING_ON_ORDER",
+                                                                "reasons": ["TQQQ buy is pending_approval"]}}, "Running")
+        require("TQQQ buy is pending approval" in window.monitor_cycle_time.text(), "The monitor hid why a session waits")
         window._worker_seen = True
         requests, closed = [], []
 

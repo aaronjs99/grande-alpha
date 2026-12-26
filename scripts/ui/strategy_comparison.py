@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.research.strategy_selection import compare_strategies, load_strategy_dataset
+from grande_alpha.ui.themes import fit_screen
 
 
 class StrategyComparisonDialog(QDialog):
@@ -35,7 +36,7 @@ class StrategyComparisonDialog(QDialog):
         self._closed = False
         self.setWindowTitle("GRANDE · Compare strategies")
         self.setMinimumSize(350, 460)
-        self.resize(920, 620)
+        fit_screen(self, 920, 620)
         box = QVBoxLayout(self)
         self.summary = QLabel()
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
