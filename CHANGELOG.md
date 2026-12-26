@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.25.0 - 2026-12-26
+
+**Trade history**
+
+- **Compare with QQQ** shows what the money of each closed trade would have made in that index fund over
+  the same days, and the difference. It uses saved daily prices and asks before downloading any. In the
+  command line, `records trades --prices` compares with a price file that you name.
+- **GRANDE's trades** shows the results of GRANDE's own live orders, which no window showed before, and
+  what trading them cost. GRANDE now keeps the bid and ask of each order for this. In the command
+  line it is `records trades` without a file.
+
+**Idle money**
+
+- You may keep idle money in SGOV or BIL, funds of short-term Treasury bills, in GRANDE's account. It
+  counts in the account value, and GRANDE never trades it. Any such holding ended the session before.
+- If an open order of your own ends the session, the message names it. If a purchase is blocked for too
+  little free cash, Session details say what cannot be used.
+
+**Evidence**
+
+- The review before a live approval says what ten years of prices showed about the TQQQ/SQQQ rule: no
+  clear advantage over a steady holding of the same average size.
+- A [dated search for a better rule](docs/historical/PROFIT_RESEARCH_2026-12-26.md) tested 20 rules. None
+  is good enough to risk money on.
+
 ## 0.24.9 - 2026-12-26
 
 **Research results**

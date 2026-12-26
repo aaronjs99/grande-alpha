@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from grande_alpha.ui.themes import fit_screen
+
 
 def display_value(value: Any) -> str:
     try:
@@ -94,7 +96,8 @@ class StartApprovalDialog(QDialog):
         self.phrase = f"AUTHORIZE {review['scope_digest']}"
         self.setWindowTitle("Approve this exact session")
         self.setModal(True)
-        self.resize(660, 420)
+        fit_screen(self, 660, 500)
+        self.setMinimumSize(600, 400)  # Smaller, the texts below the terms would be cut off.
         layout = QVBoxLayout(self)
 
         title = QLabel("Final review before real-money automation")
@@ -103,10 +106,10 @@ class StartApprovalDialog(QDialog):
         summary = QPlainTextEdit(review_text(review))
         summary.setReadOnly(True)
         summary.setAccessibleName("Complete worker-reviewed session terms")
-        summary.setMinimumHeight(190)
         layout.addWidget(summary, 1)
         warning = QLabel(
-            "The worker rechecks this exact account, candidate, permit, market session, and risk "
+            (f"{review['evidence']}\n\n" if review.get("evidence") else "")
+            + "The worker rechecks this exact account, candidate, permit, market session, and risk "
             "envelope. Stop blocks new local submissions; already-sent broker orders can still fill."
             + ("\n\nApproving also withdraws your earlier approval, which was for other dates or limits."
                if review.get("replaces_approval") else "")

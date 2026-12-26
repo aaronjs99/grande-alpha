@@ -250,6 +250,8 @@ class SessionStatus:
                 + ("Nothing is bought for the rest of that day, then until the recovery delay ends or, with manual recovery, "
                    "until you run `session recovery-ack` in the command line. Sales can still run. "
                    if "DAILY_LOSS_STOP" in reasons else "")
+                + ("There is not enough free cash for this purchase. Money in SGOV or BIL, or from a sale that has not "
+                   "settled, cannot be used. " if "INSUFFICIENT_SETTLED_BUYING_POWER" in reasons else "")
                 + ("If Robinhood asks you to approve this order, approve or cancel it in the Robinhood app: until it ends, "
                    "GRANDE sends no other order, not even a sale. If you cancel it, GRANDE sends it again while it is still "
                    "due; press STOP first to prevent that. " if cycle["status"] == "WAITING_ON_ORDER" else "")

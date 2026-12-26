@@ -67,15 +67,22 @@ which may be stale; virtual fills omit fees and liquidity and do not establish a
 
 ## Trade history
 
-**Research → Trade history** shows realized results of your real share trades from Robinhood
-account-activity CSV exports. **Choose CSV files** selects every export of one account together,
-ideally from its opening, because missing earlier purchases cannot always be detected. Overlapping
-dates are counted once; if the files disagree about them, the affected symbols are left out.
-Results can be grouped by symbol, month, year or holding time. Sales whose cost the files do not
-prove, and symbols with a row that cannot be used, are excluded and listed with the reason, below
-the table. **Export closed lots** saves a new CSV and never replaces a file. Opening the window loads nothing,
-the exports stay unchanged on this PC, and no broker is contacted. Options, dividends and wash
-sales are not included. Use Robinhood's own forms for tax. The same report is available as
+**Research → Trade history** shows realized results of real share trades. **GRANDE's trades** reads
+GRANDE's own live orders from its records on this PC, and shows what trading cost: how much worse
+the fills came out than the middle of the last bid and ask that GRANDE read before each order. That
+quote can be some seconds old, so price moves count too, and a few fills say little. **Choose CSV
+files** reads Robinhood account-activity exports instead. Select every export of one account
+together, ideally from its opening, because missing earlier purchases cannot always be detected.
+Overlapping dates are counted once; if the files disagree about them, the affected symbols are left
+out. Results can be grouped by symbol, month, year or holding time. Sales whose cost the files do
+not prove, and symbols with a row that cannot be used, are excluded and listed with the reason,
+below the table. **Compare with QQQ** adds what the same money would have made in that index fund
+over the same days, by closing prices. Holding QQQ all the time could have made far more or less: a
+same-day trade counts as zero for QQQ, and money that waited between trades is left out. It uses
+daily prices saved on this PC and asks before downloading any. **Export closed lots** saves a new
+CSV and never replaces a file. Opening the window loads nothing, your trades stay on this PC, and no
+broker is contacted. Options, dividends and wash sales are not included. Use Robinhood's own forms
+for tax. The same report is available as
 [`records trades`](CONFIGURATION_CLI.md#research-and-records).
 
 ## Strategy comparison
@@ -162,10 +169,10 @@ The same applies when the approved time window ends, after one hour in the examp
 the account, and GRANDE sells nothing until you review and start a setup that expires later.
 
 Use an account that only GRANDE trades, with dividend reinvestment turned off. It records its own
-fills, never yours, so any other holding, a sale you make yourself, a reinvested dividend, or a stock
-split ends each session at its first check. The error names the symbol with both quantities. GRANDE
-can trade that account again only when the broker's quantity equals the recorded one, which takes a
-trade of the difference in the broker's own app.
+fills, never yours, so any other holding except [SGOV or BIL](#idle-money), a sale you make
+yourself, a reinvested dividend, or a stock split ends each session at its first check. The error
+names the symbol with both quantities. GRANDE can trade that account again only when the broker's
+quantity equals the recorded one, which takes a trade of the difference in the broker's own app.
 
 TQQQ and SQQQ have both split several times. After a split into more shares, selling the extra ones
 makes the quantities match, but GRANDE then counts a loss that never happened, and its daily loss
@@ -180,6 +187,10 @@ open until you close that message.
 A confirmed shutdown with no reviewed broker scope or attempted broker connection exits without a broker
 warning. This describes only this worker's session; it does not verify external accounts. Reviewed
 or uncertain broker state, unreadable execution records, open orders and holdings still warn.
+
+If the session may trade TQQQ or SQQQ, the approval dialog, or the review in the command line, says
+what ten years of prices showed about that rule: no clear advantage over a steady holding of the same
+average size.
 
 The mixed runner stores one approval for an exact account, candidate, symbol universe, and limits
 until revoked. A candidate with other dates or limits needs a fresh approval. In the desktop, the
@@ -221,6 +232,19 @@ bought until that clears.
 
 One unusually wide quote sells nothing, but can bar every purchase until it narrows. If quotes stay
 too wide, they count as missing after about 90 minutes, and the limits above then apply.
+
+## Idle money
+
+Robinhood pays no interest on idle cash without Gold. SGOV and BIL are funds that hold short-term
+Treasury bills; in December 2026 they paid about 4 % a year. You may buy either one yourself in
+GRANDE's account. GRANDE counts it in the account value, which its order sizes follow, but never
+buys or sells it, so it cannot be an allowed symbol. Buy or sell it while no session runs, because an
+open order of yours ends the session.
+
+GRANDE can only buy with the cash that is left. In a cash account the money from a sale is free
+again on the next trading day, so with less cash it also trades less often. Leave at least as much
+as it may invest at one time. These funds are not bank deposits. Their yield changes, and it is
+taxed as income.
 
 ## When worker status is unavailable
 
@@ -304,7 +328,7 @@ source code, not verified live broker behavior.
 |---|---|---|
 | Desktop mixed-worker control, status, responsive layout, and Stop | Implemented | Installed Windows and provider-observed acceptance |
 | Optional equity/crypto research and local MCP | Implemented; research only | Client-specific setup; no live order authority or model-performance claim |
-| Trade history from Robinhood CSV exports | Implemented; read-only | Check against a real export, including splits and transfers |
+| Trade history from GRANDE's live fills or Robinhood CSV exports | Implemented; read-only | Check against a real export, including splits and transfers |
 | Daily trend state and fixed-rule comparison (CLI) | Implemented; research only | Successful real Yahoo download or your own price CSV; no edge demonstrated |
 | Decision log and later scoring (CLI) | Implemented; research only | User-supplied daily stock prices and enough forward decisions |
 | Mixed earnings-stock and TQQQ/SQQQ allocation | Implemented | Current point-in-time earnings coverage and strategy evaluation |

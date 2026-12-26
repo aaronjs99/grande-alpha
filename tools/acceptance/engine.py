@@ -14,7 +14,7 @@ from grande_alpha.execution.session_worker import SessionWorker
 from grande_alpha.execution.worker_control import WorkerControlStore
 from grande_alpha.persistence.store import AuditStore
 
-from .common import require
+from .common import rejected, require
 
 
 class _EngineBroker:
@@ -152,12 +152,12 @@ class _EngineFixture:
         require(result["status"] == status, f"{message}: {result}")
         return result
 
-    async def stops(self, message: str) -> None:
+    async def stops(self, message: str) -> str:
         try:
             await self.cycle("STOPPED", message)
-        except (RuntimeError, ValueError):
+        except (RuntimeError, ValueError) as error:
             require(self.engine.authority_id is None, message)
-            return
+            return str(error)
         raise AssertionError(message)
 
     def receipts(self, category: str) -> list:
@@ -169,6 +169,8 @@ async def _engine_position(directory: Path, clock: list) -> None:
     from dataclasses import replace
 
     from grande_alpha.execution.equity_execution import EquityOrderIntent
+    from grande_alpha.research.live_trades import live_trades
+    from grande_alpha.research.trade_history import report_notes, trade_report
 
     desk = _EngineFixture(directory / "position", clock, max_order_usd=100.0)
     broker = desk.broker
@@ -193,17 +195,35 @@ async def _engine_position(directory: Path, clock: list) -> None:
         desk.advance(seconds=30)
         await desk.cycle("RESPONSE_RECORDED", "The opposite ETF was blocked after a full exit")
         require(broker.orders[-1].symbol == "SQQQ" and broker.orders[-1].side == "buy", "The regime change was not followed")
+        # Every fill was half a spread worse than the middle: one cent for TQQQ, half a cent for SQQQ.
+        activity, history, costs = live_trades(desk.audit.path)
+        report = trade_report(activity, history, costs=costs)
+        filled = [(order, order.executions[0].quantity) for order in broker.orders]
+        half_spreads = sum(quantity * (.01 if order.symbol == "TQQQ" else .005) for order, quantity in filled)
+        gain = sum(quantity * order.average_price * (1 if order.side == "sell" else -1)
+                   for order, quantity in filled if order.symbol == "TQQQ")
+        require(costs["measured_fills"] == len(broker.orders) == 6 and abs(float(costs["cost"]) - half_spreads) < 1e-6
+                and abs(float(report["totals"]["realized_pnl"]) - gain) < .006 and [item.symbol for item in history.open] == ["SQQQ"]
+                and any(note.startswith("Trading cost: $0.0") for note in report_notes(report)),
+                f"The report on GRANDE's own live trades is wrong: {report}")
     finally:
         desk.close()
 
     # A move toward a fund that is not approved sells the approved one and does not end the session.
+    # Idle money in a Treasury-bill fund counts in the account value, needs no quote and is never traded.
     desk = _EngineFixture(directory / "one-fund", clock, symbols=("TQQQ",))
+    desk.broker.cash, desk.broker.positions["SGOV"], desk.broker.prices["SGOV"] = 300.0, 7.0, (100.0, 100.01)
+    desk.broker.unquoted.add("SGOV")
+    rejected(replace(desk.engine.scope, allowed_symbols=("TQQQ", "SGOV")).validate)
     try:
         for change in (.006, -.006):
             desk.trend(change)
             await desk.cycle("RESPONSE_RECORDED", "The only approved fund was not bought and sold")
+            require(change < 0 or 199 < desk.broker.positions["TQQQ"] * 80 < 200.01, "A Treasury-bill fund changed the size")
         await desk.cycle("NO_TICKET", "A fund that is not approved ended the session")
         require(not desk.broker.positions["TQQQ"], "The only approved fund was kept")
+        require(desk.broker.positions["SGOV"] == 7 and "SGOV" not in {order.symbol for order in desk.broker.orders},
+                "GRANDE traded the owner's Treasury-bill fund")
         desk.advance(seconds=30)
         desk.trend(.006)
         await desk.cycle("RESPONSE_RECORDED", "The only approved fund was not bought again")
@@ -294,7 +314,8 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
         listed, desk.broker.orders = desk.broker.orders, []
         await desk.cycle("WAITING_ON_ORDER", "A new order that the broker does not list yet ended the session")
         desk.broker.orders = [*listed, replace(listed[0], order_id="foreign", raw={})]
-        await desk.stops("A foreign open order was waited for")
+        require("not in GRANDE's records (TQQQ buy)" in await desk.stops("A foreign open order was waited for"),
+                "The owner's own open order was not named")
         desk.engine.arm()
         desk.advance(seconds=30)
         desk.broker.orders = []
@@ -687,13 +708,14 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
         broker.orders = [replace(candidate, side="sell"), replace(candidate, created_at=clock[0] - timedelta(days=1), order_id="old")]
         broker.reported = {"TQQQ": 2.5}
         await blocked(approved, "Resolved an order despite unexplained holdings")
-        broker.reported = None
+        broker.reported = {"SGOV": 7.0}  # The owner's Treasury-bill fund is no sign of an order.
         require(len(desk.ledger.unresolved("FIXTURE-1234")) == 1, "A refusal changed the durable record")
         used = desk.ledger.daily_usage("FIXTURE-1234", "2026-11-04")
         result = await worker.handle("resolve_order", approved)
         require(result["resolved"] is True and not desk.ledger.unresolved("FIXTURE-1234"), f"Resolution failed: {result}")
         require(used["orders"] == 1 and desk.ledger.daily_usage("FIXTURE-1234", "2026-11-04") == used,
                 "A resolved order no longer counts toward daily limits")
+        broker.reported = None
         require(len(desk.receipts("mixed_order_resolved")) == 1, "Resolution was not audited")
         await blocked(approved, "Resolved an order twice")
         broker.orders = []

@@ -48,7 +48,9 @@ def format_table(headers: list[str], rows: list[list[Any]], width: int | None = 
     available = width or shutil.get_terminal_size((120, 30)).columns
     available = max(54, available)
     string_rows = [[_cell(value) for value in row] for row in rows]
-    minimums = [max(5, len(header)) for header in headers]
+    # An amount is never cut in two: its first line would read as another amount.
+    minimums = [max(5, len(header), *(len(row[column]) for row in string_rows if "$" in row[column] and " " not in row[column]))
+                for column, header in enumerate(headers)]
     preferred = []
     for column, header in enumerate(headers):
         content = max([len(header), *(len(row[column]) for row in string_rows)])

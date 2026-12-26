@@ -18,6 +18,14 @@ from grande_alpha.domain.order_models import OrderIntent
 from grande_alpha.domain.policy import EASTERN
 from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
 
+# Treasury-bill funds in which the owner may keep idle money beside GRANDE's trades.
+CASH_FUNDS = frozenset({"SGOV", "BIL"})
+
+
+def without_cash_funds(positions: list[Position], inventory: dict[str, float]) -> list[Position]:
+    """Leave out the owner's Treasury-bill funds: they count in the account value, and GRANDE never trades them."""
+    return [p for p in positions if p.symbol not in CASH_FUNDS or inventory.get(p.symbol, 0) > 0]
+
 
 def symbol_valid(symbol) -> bool:
     return isinstance(symbol, str) and re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", symbol) is not None
@@ -71,6 +79,8 @@ class EquityScope:
                 or any(not symbol_valid(s) for s in self.allowed_symbols)
                 or len(set(self.allowed_symbols)) != len(self.allowed_symbols)):
             raise ValueError("An exact unique equity universe is required")
+        if CASH_FUNDS & set(self.allowed_symbols):
+            raise ValueError("SGOV and BIL are for your own idle money and cannot be traded; remove them from the allowed symbols")
         for timestamp in (self.starts_at,):
             if not isinstance(timestamp, datetime) or timestamp.tzinfo is None or timestamp.utcoffset() is None:
                 raise ValueError("Scope times must be timezone-aware")

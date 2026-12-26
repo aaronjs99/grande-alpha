@@ -71,7 +71,8 @@ class HistoricalDataProvider:
             response.raise_for_status()
         except httpx.HTTPStatusError as error:
             raise RuntimeError(f"Yahoo returned HTTP {error.response.status_code} for {symbol}; nothing was saved. "
-                               "This source is unsupported and may refuse requests; try again later or supply your own CSV") from None
+                               "This source is unsupported and may refuse requests; try again later, or use your own "
+                               "price CSV on the command line") from None
         except httpx.HTTPError as error:
             raise RuntimeError(f"Yahoo request for {symbol} failed ({type(error).__name__}); nothing was saved") from None
         return parse_yahoo_chart(response.json(), symbol)

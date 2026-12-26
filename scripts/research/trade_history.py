@@ -1,6 +1,6 @@
 """Realized results of past share trades: FIFO lots, net of fees, unknown costs kept out of totals.
 
-Read-only arithmetic on the owner's own exports. Nothing here can place, size or approve an order.
+Read-only arithmetic on the owner's own exports or GRANDE's records. Nothing here can place, size or approve an order.
 """
 
 from __future__ import annotations
@@ -25,9 +25,12 @@ GROUPS = ("symbol", "month", "year", "holding")
 HOLDING_BUCKETS = ((0, "Same day"), (5, "1-5 days"), (30, "6-30 days"), (365, "31-365 days"),
                    (None, "Over 365 days"))
 LOT_COLUMNS = ("symbol", "opened", "closed", "days_held", "quantity", "proceeds", "cost", "realized_pnl")
+EXPORT_LIMITATION = ("Use every export of one account from its opening. Shares bought before the first row are only "
+                     "noticed when a sale exceeds the recorded shares.")
+LIVE_LIMITATION = ("These are the fills that GRANDE recorded on this PC for its own live orders. It records neither "
+                   "share splits nor trades you make yourself, so after either of them these results can differ from what "
+                   "you really made or lost.")
 LIMITATIONS = (
-    "Use every export of one account from its opening. Shares bought before the first row are only "
-    "noticed when a sale exceeds the recorded shares.",
     "Realized share trades only: no options (including premiums on assigned shares), dividends, "
     "interest or wash-sale adjustment. This is not a tax record; Robinhood's tax forms prevail.",
     "Past results do not authorize or size any order.",
@@ -269,6 +272,14 @@ def match_fifo(activity: ActivityFile) -> TradeHistory:
     return TradeHistory(tuple(known), tuple(excluded), tuple(still_open), tuple(assumed_flat))
 
 
+def qqq_closes(path: Path) -> dict[date, Decimal]:
+    """QQQ's split-adjusted closes from a file that `research daily download` saved or a daily price CSV."""
+    from grande_alpha.research.daily_prices import load_daily
+
+    history = load_daily(path)
+    return dict(zip(history.days, (Decimal(str(value)) for value in history.prices["QQQ"]["close"]), strict=True))
+
+
 def _cents(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"))
 
@@ -284,22 +295,35 @@ def _results(outcomes: list[Decimal]) -> dict:
             "profit_factor": _cents(won / lost) if lost else None}
 
 
-def _groups(sales: tuple[SaleDay, ...], by: str) -> list[dict]:
+def _against_index(lots: list[ClosedLot], closes: dict[date, Decimal] | None) -> dict:
+    """What the same money would have made in QQQ from the close of each buying day to that of the selling day."""
+    if closes is None:
+        return {}
+    compared = [lot for lot in lots if lot.opened in closes and lot.closed in closes]
+    index = _cents(sum((lot.cost * (closes[lot.closed] / closes[lot.opened] - 1) for lot in compared), Decimal(0)))
+    difference = _cents(sum((lot.pnl for lot in compared), Decimal(0))) - index  # Rounded, so the columns add up.
+    return {"compared_lots": len(compared), "uncompared_lots": len(lots) - len(compared),
+            "qqq_pnl": index if compared else None, "difference": difference if compared else None}
+
+
+def _groups(sales: tuple[SaleDay, ...], by: str, closes: dict[date, Decimal] | None) -> list[dict]:
     if by == "holding":
-        lots: dict[str, list[Decimal]] = defaultdict(list)
+        lots: dict[str, list[ClosedLot]] = defaultdict(list)
         for sale in sales:
             for lot in sale.lots:
                 label = next(name for limit, name in HOLDING_BUCKETS if limit is None or lot.days_held <= limit)
-                lots[label].append(lot.pnl)
+                lots[label].append(lot)
         return [{"group": label, "closed_lots": len(lots[label]),
-                 "realized_pnl": _cents(sum(lots[label], Decimal(0)))}
+                 "realized_pnl": _cents(sum((lot.pnl for lot in lots[label]), Decimal(0))),
+                 **_against_index(lots[label], closes)}
                 for _limit, label in HOLDING_BUCKETS if lots[label]]
-    outcomes: dict[str, list[Decimal]] = defaultdict(list)
+    grouped: dict[str, list[SaleDay]] = defaultdict(list)
     for sale in sales:
-        label = {"symbol": sale.symbol, "month": f"{sale.day:%Y-%m}", "year": f"{sale.day:%Y}"}[by]
-        outcomes[label].append(sale.pnl)
-    order = sorted(outcomes, key=lambda label: (-sum(outcomes[label]), label)) if by == "symbol" else sorted(outcomes)
-    return [{"group": label, **_results(outcomes[label])} for label in order]
+        grouped[{"symbol": sale.symbol, "month": f"{sale.day:%Y-%m}", "year": f"{sale.day:%Y}"}[by]].append(sale)
+    order = (sorted(grouped, key=lambda label: (-sum(sale.pnl for sale in grouped[label]), label))
+             if by == "symbol" else sorted(grouped))
+    return [{"group": label, **_results([sale.pnl for sale in grouped[label]]),
+             **_against_index([lot for sale in grouped[label] for lot in sale.lots], closes)} for label in order]
 
 
 def _excluded(sales: tuple[SaleDay, ...]) -> dict:
@@ -314,25 +338,37 @@ def _excluded(sales: tuple[SaleDay, ...]) -> dict:
             "symbols": symbols}
 
 
-def trade_report(activity: ActivityFile, history: TradeHistory, by: str = "symbol") -> dict:
-    """Summarize known results by group and state everything that was left out."""
+def trade_report(activity: ActivityFile, history: TradeHistory, by: str = "symbol",
+                 qqq: dict[date, Decimal] | None = None, costs: dict | None = None) -> dict:
+    """Summarize known results by group and state everything that was left out.
+
+    ``qqq`` holds QQQ's daily closes, split-adjusted, to compare each closed lot with. ``costs`` comes
+    with GRANDE's own live trades and says what trading them cost.
+    """
     if by not in GROUPS:
         raise ValueError(f"Group results by one of: {', '.join(GROUPS)}")
     totals = _results([sale.pnl for sale in history.known])
     if by == "holding":
         totals["closed_lots"] = sum(len(sale.lots) for sale in history.known)
+    totals |= _against_index([lot for sale in history.known for lot in sale.lots], qqq)
+    groups = _groups(history.known, by, qqq)
+    for row in (totals, *groups):
+        if row.get("compared_lots") and not row["uncompared_lots"]:
+            row["difference"] = row["realized_pnl"] - row["qqq_pnl"]  # From the figures shown, so they add up.
     return {
         "operation": "read_only_trade_history", "broker_calls": 0, "grouped_by": by,
         "first_day": activity.first_day, "last_day": activity.last_day,
         "complete": not (history.excluded or history.assumed_flat or activity.problems),
-        "totals": totals, "groups": _groups(history.known, by),
+        "totals": totals, "groups": groups,
         "excluded": _excluded(history.excluded), "assumed_flat": list(history.assumed_flat),
         "open": [{"symbol": item.symbol, "quantity": plain(item.quantity),
                   "cost": None if item.cost is None else _cents(item.cost)} for item in history.open],
         "other": {code: {"rows": count, "net_cash": cash} for code, (count, cash) in sorted(activity.other.items())},
         "duplicate_rows": activity.duplicate_rows, "problems": list(activity.problems),
-        "limitations": list(LIMITATIONS),
-    }
+        "limitations": [EXPORT_LIMITATION if costs is None else LIVE_LIMITATION, *LIMITATIONS],
+    } | ({} if qqq is None else {"qqq_prices": {"first_day": min(qqq), "last_day": max(qqq)}}
+         ) | ({} if costs is None else {"trading_costs": costs | {name: _cents(costs[name]) for name in ("traded", "cost")} | {
+             "basis_points": _cents(costs["cost"] / costs["traded"] * 10_000) if costs["traded"] else None}})
 
 
 def plain(quantity: Decimal) -> str:
@@ -356,13 +392,55 @@ def report_table(report: dict) -> tuple[list[str], list[list[str]]]:
     """Return headers and text rows, ending with the overall row."""
     first = {"symbol": "Symbol", "month": "Month", "year": "Year", "holding": "Held"}[report["grouped_by"]]
     rows = [*report["groups"], {"group": "All", **report["totals"]}] if report["groups"] else []
+    index = "qqq_prices" in report
+    headers = [first, "Lots closed" if report["grouped_by"] == "holding" else "Sale days", "Realized P/L",
+               *(["Same in QQQ", "Difference"] if index else [])]
+
+    def compared(row: dict) -> list[str]:
+        mark = "*" if row["compared_lots"] and row["uncompared_lots"] else ""
+        return [_dollars(row[name], signed=True) + mark for name in ("qqq_pnl", "difference")]
+
+    cells = [[row["group"], str(row["closed_lots" if report["grouped_by"] == "holding" else "sale_days"]),
+              _dollars(row["realized_pnl"], signed=True), *(compared(row) if index else [])] for row in rows]
     if report["grouped_by"] == "holding":
-        return [first, "Lots closed", "Realized P/L"], [
-            [row["group"], str(row["closed_lots"]), _dollars(row["realized_pnl"], signed=True)] for row in rows]
-    return [first, "Sale days", "Realized P/L", "Win rate", "Per sale day", "Profit factor"], [
-        [row["group"], str(row["sale_days"]), _dollars(row["realized_pnl"], signed=True),
-         f"{row['win_rate']:.0%}", _dollars(row["per_sale_day"], signed=True),
-         "-" if row["profit_factor"] is None else str(row["profit_factor"])] for row in rows]
+        return headers, cells
+    return [*headers, "Win rate", "Per sale day", "Profit factor"], [
+        [*cell, f"{row['win_rate']:.0%}", _dollars(row["per_sale_day"], signed=True),
+         "-" if row["profit_factor"] is None else str(row["profit_factor"])]
+        for cell, row in zip(cells, rows, strict=True)]
+
+
+def _cost_notes(costs: dict) -> list[str]:
+    notes = []
+    if costs["measured_fills"]:
+        notes.append(f"Trading cost: {_dollars(costs['cost'])} on {_dollars(costs['traded'])} traded, or "
+                     f"{costs['basis_points']} basis points ({_dollars(costs['basis_points'] / 10)} per $1,000). That is how much "
+                     f"{'better' if costs['basis_points'] < 0 else 'worse'} {_count(costs['measured_fills'], 'fill')} came out than "
+                     "the middle of the last bid and ask that GRANDE read before the order, with fees. That quote can be some "
+                     "seconds old, so price moves count too, and a few fills say little. It is already in the results, or in the "
+                     "cost of shares still open.")
+    if costs["unmeasured_fills"]:
+        notes.append(f"Cost not measured: {_count(costs['unmeasured_fills'], 'fill')} without a saved quote. "
+                     "GRANDE saves it since version 0.25.0, unless the broker's reply to the order was lost.")
+    return notes
+
+
+def _index_notes(report: dict) -> list[str]:
+    totals, prices = report["totals"], report["qqq_prices"]
+    notes = []
+    if totals["compared_lots"]:
+        index, gap = totals["qqq_pnl"], totals["difference"]
+        notes.append(f"Compared with QQQ: these trades made {_dollars(index + gap, signed=True)}. The same money in QQQ, "
+                     "from the close of the day you bought to the close of the day you sold, would have made "
+                     f"{_dollars(index, signed=True)}, a difference of {_dollars(gap, signed=True)}.")
+    if totals["uncompared_lots"]:
+        notes.append(f"Not compared: {_count(totals['uncompared_lots'], 'closed lot')} opened or closed on a day without "
+                     f"a QQQ price; prices cover {prices['first_day']} to {prices['last_day']}."
+                     + (" Figures marked * leave such lots out; Realized P/L includes them." if totals["compared_lots"] else ""))
+    return [*notes, "QQQ is measured by closing prices only: a same-day trade counts as zero whatever QQQ did that day, "
+            "so the difference says little about trades held a day or two. Dividends and money that waited between "
+            "trades are not counted: QQQ held all the time could have made far more or less. Leveraged funds take more "
+            "risk than QQQ, so beating it in a rising market with them is not skill by itself."]
 
 
 def report_notes(report: dict, *, max_problems: int = 20) -> list[str]:
@@ -376,6 +454,10 @@ def report_notes(report: dict, *, max_problems: int = 20) -> list[str]:
         notes.append("No share sale has a known cost, so there is no result to report.")
     elif count < FEW_SALE_DAYS:
         notes.append(f"{_count(count, 'sale day')}: too few to judge an edge.")
+    if count and "qqq_prices" in report:
+        notes += _index_notes(report)
+    if "trading_costs" in report:
+        notes += _cost_notes(report["trading_costs"])
     excluded = report["excluded"]
     if excluded["sale_days"]:
         notes.append(f"Excluded, cost unknown: {_count(excluded['sale_days'], 'sale day')} "
@@ -386,7 +468,7 @@ def report_notes(report: dict, *, max_problems: int = 20) -> list[str]:
         notes.append(f"Assumed: older shares missing from these files were already sold before later results "
                      f"for {', '.join(report['assumed_flat'])}. Add earlier exports to confirm.")
     if report["open"]:
-        notes.append("Still open in these files; compare with Robinhood: " + ", ".join(
+        notes.append("Still open; compare with Robinhood: " + ", ".join(
             f"{item['symbol']} {item['quantity']} "
             f"({'cost unknown' if item['cost'] is None else 'cost ' + _dollars(item['cost'])})"
             for item in report["open"]) + ".")

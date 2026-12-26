@@ -28,6 +28,7 @@ from grande_alpha.execution.equity_execution import (
     EquityScope,
     assess_ticket,
     quote_executable,
+    without_cash_funds,
 )
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
 from grande_alpha.strategy.mixed_portfolio import (
@@ -362,6 +363,7 @@ class MixedExecutionEngine:
         inventory = self.ledger.inventory(self.scope.account_number)
         if len({p.symbol for p in positions}) != len(positions):
             raise RuntimeError("Duplicate position symbols")
+        positions = without_cash_funds(positions, inventory)
         actual = {p.symbol: p.quantity for p in positions}
         self._require_matching_positions(inventory, actual, orders)
         quotes = await read_with_backoff(
@@ -410,6 +412,11 @@ class MixedExecutionEngine:
             raise _NotSent("WAITING_ON_ORDER", "The broker's order list does not show the last order's current state yet")
         hint = ("; stop trading, then see 'session resolve-order'"
                 if any(row["order_id"] not in live for row in pending) else "")
+        bound = self.ledger.bound_order_ids(account)
+        unknown = sorted(f"{order.symbol} {order.side}" for key, order in live.items() if key not in bound)
+        if unknown and not hint:
+            raise RuntimeError(f"Robinhood lists an open order that is not in GRANDE's records ({', '.join(unknown)}). "
+                               "Let it finish or cancel it in the Robinhood app, then start again")
         raise RuntimeError(f"Outstanding order must reconcile before another allocation{hint}")
 
     def _require_matching_positions(self, inventory: dict, actual: dict, orders: list) -> None:
@@ -645,8 +652,9 @@ class MixedExecutionEngine:
                     order = await self.broker.place_order(account.account_number, intent)
                     self._observe(ref, order)
                     reasons = [selected["exit_reason"]] if selected["exit_reason"] else []
+                    quote = quotes[intent.symbol]  # Kept so that the cost of the fill can be measured later.
                     self.audit.receipt("mixed_order", "Stock-capable order response recorded",
-                                       {"ref": ref, "reasons": reasons}, "warning")
+                                       {"ref": ref, "reasons": reasons, "bid": quote.bid, "ask": quote.ask}, "warning")
                     return {"status": "RESPONSE_RECORDED", "submitted": True, "ref": ref, "reasons": reasons}
             except _NotSent as outcome:
                 return outcome.result

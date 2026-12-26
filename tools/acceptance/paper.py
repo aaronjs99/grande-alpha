@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import json
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -282,6 +282,7 @@ async def check_trades(directory: Path) -> None:
 
     from grande_alpha.cli import main as cli
     from grande_alpha.data.robinhood_activity import read_activity
+    from grande_alpha.research.daily_prices import next_session
     from grande_alpha.research.trade_history import match_fifo, save_closed_lots
     from grande_alpha.ui.session_window import SessionWindow
 
@@ -426,6 +427,24 @@ async def check_trades(directory: Path) -> None:
     odd = export("odd.csv", row("3/1/2024", "ODD", "", "5", "", "$9.00"))
     require("code (blank) with a share quantity is not recognised" in trades(odd, "--json"),
             "An unknown code was described as a share movement")
+    # QQQ rises 2% from the buying to the selling day; a same-day trade counts as zero and an older one is left out.
+    session, rows = date(2024, 1, 2), ["date,symbol,open,high,low,close"]
+    for _ in range(252):
+        close = 102 if session >= date(2024, 3, 4) else 100
+        rows += [f"{session},{name},{price},{price},{price},{price}" for name, price in (("QQQ", close), ("TQQQ", 50), ("SQQQ", 50))]
+        session = next_session(session)
+    prices = directory / "prices.csv"
+    prices.write_text("\n".join(rows), encoding="utf-8")
+    compared = export("compared.csv", *fills("PAST", ("6/1/2022", "Buy", "1", "$10.00", "($10.00)"), ("6/2/2022", "Sell", "1", "$11.00", "$11.00")),
+                      *fills("ACME", ("3/1/2024", "Buy", "10", "$100.00", "($1,000.00)"), ("3/4/2024", "Sell", "10", "$110.00", "$1,100.00")),
+                      *fills("DAY", ("3/5/2024", "Buy", "1", "$50.00", "($50.00)"), ("3/5/2024", "Sell", "1", "$45.00", "$45.00")))
+    for by in ("symbol", "holding"):
+        totals = json.loads(trades(compared, "--prices", prices, "--by", by, "--json"))["totals"]
+        require((totals["realized_pnl"], totals["qqq_pnl"], totals["difference"], totals["compared_lots"], totals["uncompared_lots"])
+                == ("96.00", "20.00", "75.00", 2, 1), f"The comparison with QQQ is wrong: {totals}")
+    shown = trades(compared, "--prices", prices, "--width", "2000")
+    require("would have made +$20.00, a difference of +$75.00" in shown and "+$75.00*" in shown and "+$80.00*" not in shown
+            and "qqq" not in trades(compared, "--json"), "The comparison with QQQ is unclear or appears without prices")
     # A redirected Windows console cannot show every character in a path.
     with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="cp1252")):
         require(cli(["records", "trades", str(first), "--lots-csv", str(directory / "\u682a.csv")]) == 0,
@@ -450,6 +469,20 @@ async def check_trades(directory: Path) -> None:
         await dialog._task
         require(dialog.table.item(dialog.table.rowCount() - 1, 2).text() == "+$2,023.90"
                 and "MOVED" in dialog.notes.toPlainText(), "Trade history did not show results and exclusions")
+        await dialog._load_prices(prices, directory, dialog._epoch)
+        require(dialog.table.horizontalHeaderItem(3).text() == "Same in QQQ" and dialog.compare_button.isEnabled()
+                and "Compared with QQQ" in dialog.notes.toPlainText(), "Trade history did not compare the trades with QQQ")
+        await dialog._load_prices(wrong, directory, dialog._epoch)
+        with patch("grande_alpha.ui.trade_history.latest_daily", lambda _folder: (wrong, True)), \
+                patch("grande_alpha.ui.trade_history.QMessageBox.question") as asked:
+            dialog.compare_button.click()
+            dialog.reject()  # Cancels the comparison only.
+        require(asked.called and dialog.table.rowCount() and dialog.export_button.isEnabled(),
+                "Unusable prices were not offered for replacement, or closing lost the trades")
+        dialog.load(None)
+        await dialog._task
+        require("has not recorded a live trade" in dialog.status.text() and dialog.own_button.isEnabled(),
+                "Missing live trades did not leave a usable dialog")
         dialog.reject()
     finally:
         window._closing = True

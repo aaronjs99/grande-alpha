@@ -47,8 +47,8 @@ explains each step.
 ## What it does
 
 - **Paper trading** on synthetic prices or current broker quotes, with a saved journal.
-- **Trade history** from your Robinhood CSV exports: realized results by symbol, month, year or
-  holding time, read on this PC only.
+- **Trade history** of GRANDE's live orders or your Robinhood CSV exports, read on this PC only:
+  realized results, trading costs of GRANDE's orders, and what the same money would have made in QQQ.
 - **Strategy comparison** of a few fixed rules against cash, after costs and on later dates.
 - **Daily trend study and decision log** in the command line, which score your own views later.
 - **Live stock and ETF sessions** through Robinhood, within one approved account, symbol list and
