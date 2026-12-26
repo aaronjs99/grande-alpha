@@ -198,7 +198,8 @@ broker's own order history shows the order never arrived, stop trading, connect 
 `session resolve-order` to list it (this needs the worker that `session connect` starts), then
 `session resolve-order <ref>` to record it as absent. The command checks broker orders and holdings
 again and refuses if any could be that order. It never cancels or resends anything, and the attempt
-still counts toward daily limits.
+still counts toward daily limits. The same command helps if Robinhood accepted an order but never lists
+it, from one day after it was sent.
 
 A browser sign-in opens only while GRANDE is connecting, including when a review or Start has to
 connect first. If a broker read or order review is lost during a session, GRANDE reconnects by itself
@@ -213,9 +214,10 @@ history is being collected again, it waits longer, but never past 90 minutes in 
 of more than about an hour can still end in a sale. Closed hours do not count, and neither does time
 when no session is running or the computer is asleep. Exits for age or a lost earnings thesis still
 apply. If the broker itself cannot be reached, nothing can be sold until it responds. While one of
-its orders is open, the session waits and cannot send another order, including an exit. A holding
-that cannot be sold or priced does not hold up the exit of another one, but nothing is bought until
-that clears.
+its orders is open, the session waits and cannot send another order, including an exit. If you cancel
+that order in the Robinhood app, GRANDE sends it again while it is still due, so press **STOP** first.
+A holding that cannot be sold or priced does not hold up the exit of another one, but nothing is
+bought until that clears.
 
 One unusually wide quote sells nothing, but can bar every purchase until it narrows. If quotes stay
 too wide, they count as missing after about 90 minutes, and the limits above then apply.

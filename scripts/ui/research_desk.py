@@ -313,7 +313,8 @@ class ResearchDesk(QWidget):
         ai_working = any(str(s).startswith("Analyzing") for s in (desk.get("analysis_status") or {}).values())
         for name, card in self.cards.items():
             stage = str(statuses.get(name, "Idle"))
-            shown = "Unavailable" if not reachable else stage
+            shown = ("Unavailable" if not reachable else
+                     "AI unavailable · point here for the reason" if "AI unavailable" in stage else stage)
             if name == "VELA" and running and ai_working:
                 shown = "AI analyzing"
             self.stages[name].setText(shown)

@@ -43,6 +43,8 @@ from grande_alpha.strategy.mixed_portfolio import (
 OPEN_ORDER_WARNING = timedelta(minutes=5)
 # Broker positions and the account total may trail a fill, and the order list an order's state, for this long.
 POSITION_LAG_GRACE = timedelta(seconds=30)
+# These concern one purchase only, so the next one may still go.
+OWN_BUY_BLOCKS = {"ALLOCATION_ENVELOPE", "QUOTE_NOT_EXECUTABLE", "INSTRUMENT_NOT_TRADABLE", "FRACTIONAL_ELIGIBILITY_MISSING"}
 
 
 def mixed_candidate_digest(scope: EquityScope, policy: AllocationPolicy, earnings_thresholds: dict) -> str:
@@ -407,7 +409,7 @@ class MixedExecutionEngine:
                 and (self.ledger.orders_since(account, since) or self.ledger.recent_fill_quantities(account, since))):
             raise _NotSent("WAITING_ON_ORDER", "The broker's order list does not show the last order's current state yet")
         hint = ("; stop trading, then see 'session resolve-order'"
-                if any(row["state"] in {"unknown", "submitting"} for row in pending) else "")
+                if any(row["order_id"] not in live for row in pending) else "")
         raise RuntimeError(f"Outstanding order must reconcile before another allocation{hint}")
 
     def _require_matching_positions(self, inventory: dict, actual: dict, orders: list) -> None:
@@ -540,7 +542,7 @@ class MixedExecutionEngine:
             )
             loss_stopped = loss["loss_latched"] or loss["recovery_blocked"]
         elif intent.side == "buy":
-            raise _NotSent("RISK_BLOCKED", "QUOTE_NOT_EXECUTABLE")  # No loss was observed, so name no loss stop.
+            raise _NotSent("RISK_BLOCKED", "HOLDING_QUOTE_NOT_EXECUTABLE")  # No loss was observed, so name no loss stop.
         decision = assess_ticket(intent, self.scope, account=account, portfolio=portfolio,
                                  positions=positions, quotes=quotes, now=now, reconciled_at=reconciled_at,
                                  tradable=tradable, fractional=fractional,
@@ -599,7 +601,8 @@ class MixedExecutionEngine:
                             f"{symbol}: {int(minutes)} of {blind_hold_limit(research_request, symbol)} minutes"
                             for symbol, minutes in allocation["held_without_data"].items()]}
                     if not reviews:
-                        return {"status": "NO_TICKET", "submitted": False}
+                        return {"status": "NO_TICKET", "submitted": False,
+                                "reasons": [f"{symbol}: quote too wide to buy on" for symbol in allocation["wide_quotes"]]}
                     for selected in sells or reviews:
                         symbol = selected["symbol"]
                         first = bool(sells) and selected is sells[0]
@@ -615,8 +618,9 @@ class MixedExecutionEngine:
                             blocked.append(f"{symbol}: {refusal}")  # The next exit, or the next buy, may still go.
                         except _NotSent as outcome:
                             reasons = outcome.result["reasons"] or [outcome.result["status"]]
-                            # A blocked exit gives way only to another exit, and a buy only when it is capped.
-                            if not sells and reasons != ["ALLOCATION_ENVELOPE"]:
+                            # A blocked exit gives way only to another exit, and a buy only for a reason of its own.
+                            if not sells and not OWN_BUY_BLOCKS.issuperset(reasons):
+                                outcome.result["reasons"][:0] = blocked  # Name the purchases that gave way, too.
                                 raise
                             blocked += [f"{symbol}: {reason}" for reason in reasons]
                             if sells and "ORDER_RATE_LIMIT" in reasons:

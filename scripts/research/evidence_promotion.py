@@ -32,7 +32,7 @@ def promotion_report(
     walk: WalkForwardResult | None,
     random_percentile: float,
     now: datetime | None = None,
-    total_trial_count: int | None = None,
+    trial_sharpes: list[float] | None = None,
     holdout_result: SandboxResult | None = None,
     holdout_id: int | None = None,
     evidence_sessions: int | None = None,
@@ -62,12 +62,14 @@ def promotion_report(
     else:
         one_sided_p = 1.0
     daily_returns = base_result.daily_returns
-    counted_trials = max(len(sensitivity), total_trial_count or 0)
+    neighbor_sharpes = [point.sharpe for point in sensitivity]
+    trial_sharpes = trial_sharpes or neighbor_sharpes
+    counted_trials = max(len(sensitivity), len(trial_sharpes))
     adjusted_p = min(1.0, one_sided_p * max(1, counted_trials))
-    dsr = deflated_sharpe_ratio(
-        daily_returns,
-        [point.sharpe for point in sensitivity],
-        total_trials=counted_trials,
+    # The spread covers every registered trial, as the count does; a wider spread of the neighbors still counts.
+    dsr = min(
+        deflated_sharpe_ratio(daily_returns, sharpes, total_trials=counted_trials)
+        for sharpes in (trial_sharpes, neighbor_sharpes)
     )
     coverage_rank = {"regular_hours": 0, "extended_hours": 1, "all_day_hours": 2}
     session_covered = coverage_rank.get(bundle.market_hours, -1) >= coverage_rank.get(
@@ -147,6 +149,7 @@ def promotion_report(
                 f"development: {development_quality.missing_intervals} missing bars; "
                 f"{development_quality.missing_sessions} missing sessions; "
                 f"{development_quality.duplicate_timestamps} duplicate; "
+                f"{development_quality.invalid_session_bars} closed-session bars; "
                 f"{development_quality.session_coverage_pct:.1f}% complete sessions"
                 if development_quality
                 else "unknown"

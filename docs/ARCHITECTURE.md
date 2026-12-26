@@ -122,11 +122,12 @@ order is sized from it: buys and partial sales wait, while a full exit does not.
 A cycle sends at most one order, and due exits come first. An exit that is blocked by its own
 quote, eligibility, order review or sellable shares gives way to the next due exit, never to a buy,
 and `RISK_BLOCKED` names each blocked symbol. A buy that the broker refuses to check, or warns about,
-gives way to the next buy. The exit tried first in a cycle, sent or not, is tried
-last afterwards. Every due exit therefore gets a first turn with fresh quotes, however slow the
-eligibility checks are and even if the broker keeps rejecting another one. While the order rate limit
-holds every exit back, the first keeps its turn. Quote age and spread are checked for the symbol being
-sold; a buy needs them for every holding, because its exposure limit depends on them.
+or that its own quote, eligibility or allocation cap blocks, gives way to the next buy. The exit tried
+first in a cycle, sent or not, is tried last afterwards. Every due exit therefore gets a first turn
+with fresh quotes, however slow the eligibility checks are and even if the broker keeps rejecting
+another one. While the order rate limit holds every exit back, the first keeps its turn. Quote age and
+spread are checked for the symbol being sold; a buy needs them for every holding, because its exposure
+limit depends on them.
 
 The broker adapter leaves out a symbol whose own quote row is unusable, for example untraded,
 inactive, one-sided, crossed or without venue times. A malformed response or duplicate symbols
@@ -166,11 +167,12 @@ permit. A process restart must reacquire the lease and reconcile unresolved orde
 act. A lease that lapsed while the computer slept is taken back unless another engine holds it: a
 check it interrupted sends nothing, and an order being sent at that moment stays `unknown`.
 A ticket recorded but never sent is released once the new session holds the lease. An order
-left `unknown` or `submitting` blocks the account until broker records identify it or a user
-resolves it with `session resolve-order`. That needs stopped trading, a typed phrase and fresh
-broker orders and positions, and is refused if any of them could be the order. Without our
-reference, that means any unfinished order for the same symbol and side, or a finished one dated
-later than five minutes before the ticket. The resulting
+left `unknown` or `submitting`, or one that the broker accepted but does not list, blocks the account
+until broker records identify it or a user resolves it with `session resolve-order`. That needs
+stopped trading, a typed phrase and fresh broker orders and positions, and is refused if any of them
+could be the order. Without our reference, that means any unfinished order for the same symbol and
+side, or a finished one dated later than five minutes before the ticket. An accepted order must also
+be a day old, because it may only be listed late. The resulting
 state, `resolved_absent`, still counts toward daily limits and writes an audit receipt. Approval
 does not expand when a strategy or limit changes. Loss recovery deadlines are stored separately
 from the daily loss latch, so restarting cannot shorten a delay or erase that day's loss. Alpha

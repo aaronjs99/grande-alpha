@@ -161,4 +161,12 @@ class ResearchEvidenceMethods:
                 row = self._connection.execute(
                     "SELECT * FROM research_promotions WHERE id=?", (promotion_id,)
                 ).fetchone()
-        return self._decode_research_promotion(row) if row is not None else None
+            # A receipt stores only its strategy's fingerprint; the registered trial has the name.
+            trial = row and self._connection.execute(
+                "SELECT config_json FROM research_trials WHERE trial_fingerprint=? LIMIT 1",
+                (row["strategy_fingerprint"],),
+            ).fetchone()
+        if row is None:
+            return None
+        name = json.loads(trial["config_json"]).get("strategy_name") if trial else None
+        return self._decode_research_promotion(row) | {"strategy_name": name}

@@ -55,7 +55,8 @@ class LocalAgentChat:
         for message in messages[-4:]:
             if message.get("role") not in {"user", "assistant"} or not isinstance(message.get("content"), str):
                 raise ValueError("Invalid conversation")
-            history.append({"role": message["role"], "content": message["content"][:800]})
+            limit = 2000 if message is messages[-1] else 800  # The new question goes out in full.
+            history.append({"role": message["role"], "content": message["content"][:limit]})
         system = (
             "You are GRANDE's local paper research assistant. Speak briefly using only the supplied snapshot. "
             "Explain realized vs unrealized P&L and missing or stale data. Never promise profits, claim to browse, "

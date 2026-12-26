@@ -19,6 +19,7 @@ GIB = 1024**3
 MIB = 1024**2
 API = "http://127.0.0.1:11434/api"
 RAM_RESERVE = 2 * GIB
+AI_BUSY = "Another GRANDE AI request is in progress; retry after it finishes"
 
 
 def available_memory_bytes() -> int | None:
@@ -88,7 +89,7 @@ class LocalOllamaClient:
             raise ValueError("Optional AI context or output exceeds its limit")
         lock = ProcessLock(self.lock_path or data_dir() / "local-ai.lock")
         if not lock.acquire():
-            raise ValueError("Another GRANDE AI request is in progress; retry after it finishes")
+            raise ValueError(AI_BUSY)
         try:
             async with asyncio.timeout(timeout_seconds):
                 async with self.client_factory(

@@ -181,6 +181,7 @@ class SessionWorker:
             raise RuntimeError("A live runner already owns this worker")
         self._phase = "Recovering" if recover else "Starting"
         self._last_error = ""
+        self.runtime.last_cycle = {}  # The last check of an earlier session says nothing about this one.
         self._task = asyncio.create_task(self.runtime.run(state, recover=recover))
         self._task.add_done_callback(lambda task: self._finished(task, state.generation))
 

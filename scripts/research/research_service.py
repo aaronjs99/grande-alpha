@@ -121,7 +121,7 @@ def run_evidence_lab(
                 for candidate, point in zip(candidates, points, strict=True)
             ],
         )
-        total_trial_count = store.research_trial_count(development.dataset_hash)
+        trial_sharpes = store.research_trial_sharpes(development.dataset_hash)
         stressed = cost_stress(development, config, replay_runner)
         random_percentile = random_entry_control(
             development,
@@ -154,7 +154,7 @@ def run_evidence_lab(
             stressed,
             walk,
             random_percentile,
-            total_trial_count=total_trial_count,
+            trial_sharpes=trial_sharpes,
             evidence_sessions=evidence_development_sessions,
             evidence_quality=development.quality,
             holdout_quality=holdout_quality,
@@ -193,7 +193,7 @@ def run_evidence_lab(
             stressed,
             walk,
             random_percentile,
-            total_trial_count=total_trial_count,
+            trial_sharpes=trial_sharpes,
             holdout_result=holdout_result,
             holdout_id=holdout_id if holdout_result is not None else None,
             evidence_sessions=evidence_development_sessions,
@@ -225,7 +225,7 @@ def run_evidence_lab(
             "dataset_hash": report.dataset_hash,
             "gates": [asdict(gate) for gate in report.gates],
             "note": note.strip(),
-            "registered_trial_count": total_trial_count,
+            "registered_trial_count": len(trial_sharpes),
             "provenance_hash": bundle.provenance_hash,
             "development_quality": (
                 asdict(development.quality) if development.quality is not None else None

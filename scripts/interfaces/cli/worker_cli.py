@@ -64,7 +64,7 @@ def add_session_commands(root_commands) -> None:
         command.set_defaults(func=command_worker_control)
 
     resolve = commands.add_parser(
-        "resolve-order", help="List uncertain orders, or interactively record one the broker never received"
+        "resolve-order", help="List uncertain orders, or interactively record one that the broker does not have"
     )
     resolve.add_argument("ref", nargs="?", help="Order reference; omit to list unresolved orders")
     resolve.set_defaults(func=command_resolve_order)
@@ -234,7 +234,7 @@ def command_resolve_order(args) -> int:
     _show(ticket)
     phrase = f"RESOLVE {args.ref}"
     _approval(
-        "Check your broker's own order history first. This records that the broker never received the order "
+        "Check your broker's own order history first. This records that the broker does not have the order "
         "shown, so trading can start again. It is refused if any broker order or holding could be this one, "
         "and the attempt still counts toward daily limits.",
         phrase,

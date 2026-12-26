@@ -252,6 +252,7 @@ def _print_evidence(promotion: dict[str, Any], args: argparse.Namespace) -> None
         f"dataset {promotion['dataset_hash'][:16]}…"
     )
     print(f"Source: {promotion['source']}")
+    print(f"Strategy: {promotion['strategy_name'] or 'not recorded'}")
     print(promotion_overview(all_gates))
     print()
     print(
@@ -316,6 +317,7 @@ def command_sandbox_run(args: argparse.Namespace) -> int:
     payload = {
         "run_id": result.run_id,
         "source": result.source,
+        "strategy": config.strategy_name,
         "dataset_hash": bundle.dataset_hash,
         "metrics": result.metrics(),
         "fills": [fill.as_dict() for fill in result.fills],
@@ -326,6 +328,7 @@ def command_sandbox_run(args: argparse.Namespace) -> int:
         return 0
     print(f"Sandbox run {result.run_id} | {'saved' if not args.no_save else 'not saved'}")
     print(f"Source: {result.source}")
+    print(f"Strategy: {config.strategy_name}")
     print(
         format_table(
             ["Metric", "Value"],

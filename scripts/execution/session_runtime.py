@@ -38,6 +38,8 @@ from grande_alpha.research.worker_research import WorkerResearch
 CONNECT_CLOSE_SECONDS = 12.0
 # The broker's order list may trail an attempt that did arrive.
 RESOLVE_MINIMUM_AGE = timedelta(minutes=1)
+# An order the broker accepted may only be listed late; a day order can no longer fill after this.
+RESOLVE_ACCEPTED_AGE = timedelta(days=1)
 # How far this computer's clock may run ahead of the broker's when a finished order
 # without our reference is dated before the ticket.
 RESOLVE_CLOCK_SKEW = timedelta(minutes=5)
@@ -354,9 +356,14 @@ class BrokerSessionRuntime:
         ticket = next((row for row in self.unresolved_orders(state) if row["ref"] == ref), None)
         if ticket is None:
             raise ValueError("No unresolved order has that reference")
-        if ticket["state"] not in {"unknown", "submitting"} or ticket["order_id"] is not None:
-            raise ValueError("That order does not need this; the next session releases or reconciles it")
-        if utc_now() - datetime.fromisoformat(ticket["submitted_at"]) < RESOLVE_MINIMUM_AGE:
+        if ticket["state"] == "reserved":
+            raise ValueError("That order does not need this; the next session releases it")
+        age = utc_now() - datetime.fromisoformat(ticket["submitted_at"])
+        if ticket["order_id"] is not None and age < RESOLVE_ACCEPTED_AGE:
+            return {"resolved": False, "ref": ref, "reasons": [
+                "The broker accepted this order, so it may still appear or fill; start trading again, "
+                "or try this a day after it was sent"]}
+        if age < RESOLVE_MINIMUM_AGE:
             return {"resolved": False, "ref": ref, "reasons": [
                 "The attempt is under a minute old and may not be listed by the broker yet"]}
         audit = AuditStore(self.data_dir / "grande_alpha.db")
@@ -381,7 +388,7 @@ class BrokerSessionRuntime:
                     raise RuntimeError("Worker control changed while the order was checked; try again")
                 with audit.transaction():
                     ledger.resolve_absent(state.account, ref)
-                    audit.receipt("mixed_order_resolved", "User recorded an uncertain order as never received by the broker",
+                    audit.receipt("mixed_order_resolved", "User recorded an uncertain order as absent at the broker",
                                   {**ticket, "orders_checked": len(orders), "positions_checked": len(positions)}, "warning")
             finally:
                 ledger.release_lease(state.account, owner)
@@ -398,7 +405,8 @@ class BrokerSessionRuntime:
         if len({order.order_id for order in orders}) != len(orders):
             reasons.append("The broker returned duplicate order identities")
         for order in orders:
-            if ticket["ref"] in {str(order.raw.get(key)) for key in ("ref_id", "client_order_id", "client_id")}:
+            if (order.order_id == ticket["order_id"]
+                    or ticket["ref"] in {str(order.raw.get(key)) for key in ("ref_id", "client_order_id", "client_id")}):
                 reasons.append("The broker has an order with this reference; start trading to reconcile it")
             elif (order.symbol == ticket["symbol"] and order.side == ticket["side"] and order.order_id not in bound
                   and (not order_is_terminal(order) or order.created_at is None or order.created_at.tzinfo is None

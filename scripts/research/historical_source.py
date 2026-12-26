@@ -177,6 +177,7 @@ def load_csv_history_bytes(
     required = {"timestamp", "symbol", "open", "high", "low", "close"}
     series: dict[str, list[Bar]] = {"QQQ": [], "TQQQ": [], "SQQQ": []}
     declared_coverage: set[str] = set()
+    seen: dict[tuple[str, datetime], Bar] = {}
     with io.StringIO(raw_csv.decode("utf-8-sig"), newline="") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames or not required <= {name.lower() for name in reader.fieldnames}:
@@ -201,18 +202,13 @@ def load_csv_history_bytes(
             values = [float(normalized[name]) for name in ("open", "high", "low", "close")]
             if any(not math.isfinite(value) or value <= 0 for value in values):
                 continue
-            series[symbol].append(
-                Bar(
-                    symbol,
-                    timestamp,
-                    values[0],
-                    values[1],
-                    values[2],
-                    values[3],
-                    1,
-                    float(normalized.get("volume") or 0.0),
-                )
-            )
+            bar = Bar(symbol, timestamp, *values, 1, float(normalized.get("volume") or 0.0))
+            first = seen.setdefault((symbol, timestamp), bar)
+            if first != bar and repr(first) != repr(bar) and require_offset:  # Two NaN volumes are never equal.
+                # Keeping either row would let the order of the file decide the result.
+                raise ValueError(f"CSV repeats {symbol} at {timestamp.isoformat()} with different values; "
+                                 "keep one row for each symbol and timestamp")
+            series[symbol].append(bar)
     frames = align_bars(series["QQQ"], series["TQQQ"], series["SQQQ"])
     if len(frames) < 30:
         raise ValueError(f"CSV produced only {len(frames)} aligned candles")

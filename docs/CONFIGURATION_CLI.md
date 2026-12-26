@@ -88,7 +88,8 @@ notifications remain local. `records notifications --unread` reads the on-device
 [research](RESEARCH.md) for data provenance and cost assumptions.
 
 CSV timestamps need a UTC offset, such as `2026-01-06T14:30:00Z`, or epoch seconds. Replay rejects
-times and dates without one; `data audit` reports such a file as not ready.
+times and dates without one, and a file that repeats a symbol and time with different values;
+`data audit` reports such a file as not ready.
 
 Records lists, status and evidence inspection open existing databases read-only. Missing records
 stay absent, and incompatible databases report an error instead of being initialized or migrated.
@@ -172,7 +173,7 @@ separate read-only research bridge.
 Use `session revoke` to stop and revoke the exact account permit. `session recovery-ack` clears a
 manual recovery pause; it does not reset that trading day's loss.
 `session resolve-order` lists orders whose outcome is unresolved; run `session connect` first. With
-a reference, it records an uncertain order as never received by the broker, after trading is
+a reference, it records an uncertain order as absent at the broker, after trading is
 stopped, a typed phrase in an interactive terminal, and a fresh check of broker orders and holdings.
 Exit `1` means the broker evidence did not allow it; the reasons are printed and nothing changes.
 

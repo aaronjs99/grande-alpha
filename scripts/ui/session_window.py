@@ -72,6 +72,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._client: LocalControlClient | None = client_factory(self.data_dir)
         self._status: dict[str, Any] = {"worker_reachable": False, "control_record": "unchecked"}
         self._last_worker_status: dict[str, Any] = {}
+        self._refusal_day = ""  # The trading day of the last reported refusal.
         self._last_status_at: str | None = None
         self._status_epoch = 0
         self._review_result: dict[str, Any] | None = None
@@ -98,7 +99,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._tasks: set[asyncio.Task] = set()
 
         self.setWindowTitle(f"GRANDE Alpha {__version__}")
-        self.setMinimumSize(390, 560)
+        self.setMinimumSize(390, 420)
         fit_screen(self, 1120, 780)
         self._build_ui()
         self._build_menus()

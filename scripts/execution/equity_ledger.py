@@ -244,7 +244,7 @@ class EquityLedger:
                 raise ValueError("Attempted orders cannot be abandoned or reset")
 
     def resolve_absent(self, account: str, ref: str):
-        """Record a user's finding that an attempted order never reached the broker.
+        """Record a user's finding that the broker has no trace of an attempted order.
 
         The state stays distinct from 'abandoned' so the attempt keeps counting
         toward the daily limits. Only the audited resolution path may call this.
@@ -252,11 +252,11 @@ class EquityLedger:
         with self.transaction():
             cursor = self._db.execute(
                 "UPDATE equity_v1_intents SET state='resolved_absent' WHERE ref=? AND account=? "
-                "AND state IN ('submitting','unknown') AND order_id IS NULL",
+                "AND state IN ('submitting','unknown','open')",
                 (ref, account),
             )
             if cursor.rowcount != 1:
-                raise ValueError("Only an attempted order without a broker identity can be resolved as absent")
+                raise ValueError("Only an attempted order without a known end can be resolved as absent")
 
     def unresolved(self, account: str) -> list[dict]:
         with self._lock:

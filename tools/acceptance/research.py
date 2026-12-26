@@ -167,6 +167,71 @@ async def _paper_cadence(quote_seconds: int, slow_after: int = 0) -> list[str]:
     return sides
 
 
+async def _check_paper_ai(directory: Path) -> None:
+    """Both markets get the one local model in turn, whole requests fit its client, and a missing model is named."""
+    from dataclasses import replace
+    from datetime import timedelta
+
+    import httpx
+
+    from grande_alpha.domain.market_models import Quote
+    from grande_alpha.execution.process_lock import ProcessLock
+    from grande_alpha.research.agent_analyst import OllamaAnalyst
+    from grande_alpha.research.agent_models import AgentSettings, AssetClass, Instrument
+    from grande_alpha.research.agent_runtime import AgentRuntime
+    from grande_alpha.research.agent_sources import ResearchSources
+    from grande_alpha.research.desk_snapshot import desk_snapshot
+    from grande_alpha.research.local_ollama import LocalOllamaClient
+
+    clock, asked, models = [datetime(2026, 1, 6, 16, tzinfo=UTC)], [], [{"name": "fixture:latest", "size": 2**30}]
+
+    async def ollama(request):
+        await asyncio.sleep(0)
+        if not request.url.path.endswith("/chat"):
+            return httpx.Response(200, json={"models": models, "capabilities": ["completion"]})
+        keys = list(json.loads(request.content)["format"]["properties"]["decisions"]["properties"])
+        asked.append(keys[0].split(":")[0])
+        answer = {"decisions": {key: {"action": "hold", "reason": "Fixture", "source_ids": []} for key in keys}}
+        return httpx.Response(200, json={"done": True, "message": {"content": json.dumps(answer)}})
+
+    async def quotes(symbols):
+        return {symbol: Quote(symbol, 100 / 3, 100.01 / 3, 100 / 3, clock[0], clock[0], clock[0]) for symbol in symbols}
+
+    async def pairs():
+        return [Instrument(AssetClass.CRYPTO, f"FIXTURE{number}-USD") for number in range(20)]
+
+    async def no_feeds(*_args, **_kwargs):
+        pass
+
+    sources = ResearchSources(clock=lambda: clock[0])
+    sources.refresh = no_feeds
+    client = LocalOllamaClient(lock_path=directory / "ai.lock", memory_available=lambda: 2**36, client_factory=lambda **options:
+                               httpx.AsyncClient(transport=httpx.MockTransport(ollama), **options))
+    runtime = AgentRuntime(equity_quotes=quotes, crypto_pairs=pairs, crypto_quotes=lambda items: quotes([item.symbol for item in items]),
+                           connected=lambda: True, log=lambda *_a, **_k: None, clock=lambda: clock[0],
+                           analyst=OllamaAnalyst(client=client), sources=sources)
+    runtime.start_paper(AgentSettings(paper_strategy="adaptive", news_enabled=True, local_ai_enabled=True, local_ai_model="fixture",
+                                      research_brief="x" * 2000, crypto_brief="x" * 2000), "broker_quotes")
+    runtime._task.cancel()
+    await asyncio.gather(runtime._task, return_exceptions=True)
+    runtime.snapshot = replace(runtime.snapshot, running=True)
+    chat = ProcessLock(directory / "ai.lock")
+    for poll in range(50):
+        if poll == 24:
+            require(chat.acquire(), "A finished AI request kept the model")
+        if poll == 26:
+            chat.release()
+        if poll == 36:
+            models.clear()
+        await runtime.cycle()
+        await asyncio.gather(*runtime._background_tasks)
+        require(not models or "unavailable" not in runtime.snapshot.analyst, "A chat question made the desk call local AI unavailable")
+        clock[0] += timedelta(seconds=5)
+    require(asked == ["equity", "crypto"] * 2, f"A market got no AI context: {asked}")
+    require("not installed" in desk_snapshot(runtime.snapshot)["team_status"]["VELA"], "The desk hid why local AI does not work")
+    await runtime.close()
+
+
 def _check_paper_intents() -> None:
     from datetime import timedelta
 
@@ -297,10 +362,16 @@ async def _check_replay(directory: Path) -> None:
     )
     from grande_alpha.domain.market_models import Bar
     from grande_alpha.domain.policy import market_session_allowed, session_bounds
+    from grande_alpha.execution.candidate_execution import contract_from_config, size_entry
+    from grande_alpha.persistence.store import AuditStore
     from grande_alpha.research.bar_replay import SandboxReplayEngine
     from grande_alpha.research.historical import assess_quality
     from grande_alpha.research.historical_models import HistoricalBundle, ReplayFrame
-    from grande_alpha.research.historical_source import HistoricalDataProvider, load_csv_history
+    from grande_alpha.research.historical_source import (
+        HistoricalDataProvider,
+        deterministic_demo,
+        load_csv_history,
+    )
     from grande_alpha.research.research_service import run_evidence_lab
     from grande_alpha.research.sandbox_models import SandboxConfig
 
@@ -369,6 +440,17 @@ async def _check_replay(directory: Path) -> None:
     require(math.isclose(ratio([0.002, -0.001] * 50, 1, True), math.sqrt(0.5), rel_tol=1e-9)
             and math.isclose(ratio([-0.001] * 50, 1, True), -1), "Sortino does not use standard downside deviation")
 
+    require(size_entry(contract_from_config(SandboxConfig()), equity=50, settled_cash=1e-15, price=50,
+                       realized_volatility=None).requested_quantity == 0, "Replay counted a rounding residue as a trade")
+    store, compared = AuditStore(directory / "evidence.db"), []
+    with patch("grande_alpha.research.evidence_promotion.deflated_sharpe_ratio",
+               side_effect=lambda _returns, sharpes, total_trials: compared.append((len(sharpes), total_trials)) or 0.0):
+        for name in ("multi_horizon_trend", "cash", "close_momentum"):
+            run_evidence_lab(deterministic_demo(1), SandboxConfig(strategy_name=name), store)
+    require(max(compared[-2:]) == (6, 6), "Deflated Sharpe left out strategies tried earlier on the same data, or counted cash")
+    require(store.research_promotion().get("strategy_name") == "close_momentum", "An evidence receipt does not name its strategy")
+    store.close()
+
     source = directory / "history.csv"
 
     def write_csv(suffix):
@@ -382,6 +464,13 @@ async def _check_replay(directory: Path) -> None:
     require(load_csv_history(source).frames[0].start == datetime(2026, 1, 6, 14, 30, tzinfo=UTC), "CSV times moved")
     require_declared_interval(load_csv_history(source))
     rejected(lambda: require_declared_interval(load_csv_history(source, "5m")))
+    text = source.read_text(encoding="utf-8")
+    repeated = text.splitlines()[1]
+    source.write_text(f"{text}\n{repeated}", encoding="utf-8")
+    require(len(load_csv_history(source).frames) == 60, "A CSV row repeated without a change was refused")
+    source.write_text(f"{text}\n{repeated.replace('101', '102')}", encoding="utf-8")
+    rejected(lambda: load_csv_history(source))  # The order of the rows would decide the result.
+    require(not audit_csv_dataset(source, "1m").input_ready, "The audit accepted a CSV that contradicts itself")
     write_csv("")
     rejected(lambda: load_csv_history(source))
     rejected(lambda: load_audited_csv_dataset(source, "1m"))
@@ -436,6 +525,7 @@ async def check_research(directory: Path) -> None:
     require(await _paper_cadence(10) == ["buy", "sell"], "Paper orders never filled when a quote repeated between polls")
     require(await _paper_cadence(30, slow_after=150) == ["buy", "sell"], "A paper stop never filled on slow quotes")
     _check_paper_intents()
+    await _check_paper_ai(directory)
     await _check_earnings(directory)
     await _check_replay(directory)
     await _check_sources()

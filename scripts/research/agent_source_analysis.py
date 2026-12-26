@@ -8,6 +8,7 @@ contracts, account mapping, risk ledger, and strategy evidence before that chang
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -21,6 +22,7 @@ from grande_alpha.research.agent_analyst import (
     AnalystResponseError,
 )
 from grande_alpha.research.agent_sources import REFRESH_SECONDS
+from grande_alpha.research.local_ollama import AI_BUSY
 
 AI_TIMEOUT_SECONDS = AI_REQUEST_TIMEOUT_SECONDS
 
@@ -85,8 +87,10 @@ class AgentSourceAnalysis:
             error = f"Ollama returned HTTP {exc.response.status_code}; check the model and Ollama server log"
         except AnalystResponseError as exc:
             error = str(exc)
-        except (ValueError, TypeError, KeyError):
+        except (json.JSONDecodeError, UnicodeDecodeError, TypeError, KeyError):
             error = "AI returned an invalid decision format or source citation"
+        except ValueError as exc:  # The local client's own words, such as a missing model or too little RAM.
+            error = str(exc)
         except Exception:
             error = "AI request failed; check the Ollama server log"
         return {"proposals": None if error else proposals, "error": error}
@@ -143,6 +147,12 @@ class AgentSourceAnalysis:
             rejected = proposals is None
             result = failure if rejected else "AI result received"
             self._ai_jobs.pop(market)
+            if self.adaptive_paper:
+                if failure == AI_BUSY:  # A chat question, or a request just cancelled, still has the model.
+                    self._ai_due[market] = self._now() + timedelta(seconds=20)
+                self._publish(analyst="Adaptive paper trend · AI " + ("waits for its turn" if failure == AI_BUSY else
+                                                                      f"unavailable: {failure}" if rejected else
+                                                                      f"context: {settings.local_ai_model}"))
         output = []
         for item in decisions:
             if item not in eligible:
@@ -186,7 +196,10 @@ class AgentSourceAnalysis:
         # Rotate discovery after consuming this batch; immediately re-analyzing
         # the same follow-up quotes would pin the scan to these symbols forever.
         due = self._ai_due.get(market)
-        if job is None and eligible and not completed and (not self.adaptive_paper or due is None or self._now() >= due):
+        # Local AI answers one request at a time, so the other market takes the next poll after this one.
+        busy = any(not running['task'].done() for running in self._ai_jobs.values())
+        if (job is None and not busy and eligible and not completed
+                and (not self.adaptive_paper or due is None or self._now() >= due)):
             task = self._background(self._ask_analyst(settings, observations, prompts))
             if self.adaptive_paper:
                 self._ai_due[market] = self._now() + timedelta(seconds=60)
