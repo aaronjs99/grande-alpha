@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.26.1 - 2026-12-26
+
+- The setup form says that the list of allowed symbols is what turns the two live rules on, and that neither
+  showed a clear advantage on past prices. As before, the list is empty in a new setup.
+- The form no longer saves a setup whose only symbol is QQQ. GRANDE only watches QQQ, so such a session could
+  never buy anything.
+
 ## 0.26.0 - 2026-12-26
 
 - **Session details** says how much of the account's cash was, at the last check, more than the setup's

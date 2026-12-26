@@ -148,6 +148,13 @@ illustrative settings, not personalized risk advice or a guarantee that losses c
 stop. The stop acts when GRANDE's result falls by that amount from its highest point since the last
 check of the previous trading day, so it can act on a day that is still ahead. Fill your exact
 account and allowed symbols, check the Strategy tab, and save the candidate.
+
+The list of allowed symbols is what turns the live rules on. It is empty in a new setup, also after
+**Fill example**, and a setup without symbols cannot be reviewed or started. TQQQ and SQQQ turn on the ETF
+rule, a stock the earnings rule. GRANDE only watches QQQ and never buys it. **STOP** turns the rules off
+again. `session revoke` in the command line also withdraws the stored approval. It needs GRANDE's background
+worker, so run it before **Stop and exit**, or run `session connect` first. Neither one sells what GRANDE holds.
+
 **Edit setup** reopens a draft or complete candidate and saves a new copy. Unfilled fields remain
 blank; incomplete candidates cannot reach Review or Start. Preparing a file works while disconnected.
 The setup panel displays saved limits; **Edit setup** is the one place to change them. Cancelling
