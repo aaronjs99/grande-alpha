@@ -183,6 +183,8 @@ def plan(payload: Any) -> dict[str, Any]:
         raise ValueError("Holdings exceed supplied total portfolio capital")
     scores, exclusions = {}, {}
     seen = set()
+    held = {symbol for symbol, amount in existing.items() if amount > RESIDUE_USD}
+    wide = set()  # Only the spread fails: no reason to buy, but none to sell either.
     for row in earnings["results"]:
         symbol = row["symbol"]
         if symbol in seen:
@@ -190,7 +192,8 @@ def plan(payload: Any) -> dict[str, Any]:
         seen.add(symbol)
         if symbol in {"TQQQ", "SQQQ"}:
             raise ValueError("Leveraged ETFs cannot also be earnings-stock candidates")
-        if row["status"] != "RESEARCH_CANDIDATE" or symbol in exits:
+        only_wide = row["failed_thresholds"] == ["max_spread_bps"] and symbol in held
+        if symbol in exits or (row["status"] != "RESEARCH_CANDIDATE" and not only_wide):
             exclusions[symbol] = exits.get(symbol, "EARNINGS_SCREEN_FAILED")
             continue
         if symbol not in risk:
@@ -204,14 +207,20 @@ def plan(payload: Any) -> dict[str, Any]:
         limits = payload["earnings"]["thresholds"]
         strength = min(3, metrics["price_scaled_surprise_bps"]/limits["min_surprise_bps"])
         strength *= min(3, metrics["post_announcement_momentum_bps"]/limits["min_momentum_bps"])
+        # A held stock with a wide quote keeps its share, so that the other holdings are not resized.
         scores[symbol] = strength * policy.volatility_floor/max(vol, policy.volatility_floor)
+        if only_wide:
+            wide.add(symbol)
     etf = {"bull": "TQQQ", "bear": "SQQQ"}.get(market["regime"])
     etf_score = 0.0
     if (etf is not None and etf not in exits and confidence >= policy.min_regime_confidence
             and (now-observed).total_seconds() <= policy.max_signal_age_seconds
-            and spread <= policy.max_spread_bps and volatility <= policy.max_daily_volatility):
-        etf_score = confidence * policy.volatility_floor/max(volatility, policy.volatility_floor)
-    elif etf:
+            and volatility <= policy.max_daily_volatility):
+        if spread <= policy.max_spread_bps:
+            etf_score = confidence * policy.volatility_floor/max(volatility, policy.volatility_floor)
+        else:
+            wide.add(etf)
+    if etf and not etf_score:
         exclusions[etf] = exits.get(etf, "ETF_SIGNAL_UNQUALIFIED")
     # Scores are deterministic heuristics, not probabilities or estimated returns.
     stock_score = sum(scores.values())/len(scores) if scores else 0.0
@@ -230,15 +239,15 @@ def plan(payload: Any) -> dict[str, Any]:
     gross_proxy = sum(w*(3 if s in {"TQQQ", "SQQQ"} else 1) for s, w in weights.items())
     scale = min(1, policy.max_gross_leverage_proxy/gross_proxy) if gross_proxy else 1
     targets = {s: round(capital*w*scale, 8) for s, w in weights.items() if w > 0}
-    held = {symbol for symbol, amount in existing.items() if amount > RESIDUE_USD}
     holding_blind = (held & blind) - set(exits)
-    if market["regime"] == "unavailable" or holding_blind:
-        # Missing data is not a signal: keep what cannot be evaluated and add nothing anywhere.
+    kept = holding_blind | (held & wide) - set(exits)
+    if market["regime"] == "unavailable" or kept:
+        # Missing data or a wide spread is not a signal: keep the holding and add nothing anywhere.
         for symbol in set(targets) - held:
             targets.pop(symbol)
             exclusions[symbol] = "DATA_UNAVAILABLE"
         targets = {symbol: min(target, existing[symbol]) for symbol, target in targets.items()}
-        targets |= {symbol: existing[symbol] for symbol in holding_blind}
+        targets |= {symbol: existing[symbol] for symbol in kept}
         gross_proxy, scale = sum(v*(3 if s in ETFS else 1) for s, v in targets.items())/capital, 1
     deltas = []
     for symbol in sorted(set(existing) | set(targets)):

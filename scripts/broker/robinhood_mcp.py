@@ -6,7 +6,7 @@ import itertools
 from datetime import timedelta
 from typing import Any
 
-from grande_alpha.broker.base import Broker, BrokerError, LocalBrokerError, order_is_terminal
+from grande_alpha.broker.base import Broker, BrokerError, LocalBrokerError, TicketRefused, order_is_terminal
 from grande_alpha.broker.discovery import RobinhoodDiscovery
 from grande_alpha.broker.oauth import CredentialTokenStorage
 from grande_alpha.broker.robinhood_contract import (
@@ -184,10 +184,6 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             item = EquityTradability(
                 symbol=str(row.get("symbol", "")).upper(),
                 tradeable=_required_bool(row.get("tradeable"), field="tradeable"),
-                extended_hours_fractional_tradeable=_required_bool(
-                    row.get("extended_hours_fractional_tradability"),
-                    field="extended_hours_fractional_tradability",
-                ),
             )
             results[item.symbol] = item
         return results
@@ -256,9 +252,6 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         created_at = _required_datetime(
             row.get("created_at"), field="order creation timestamp"
         )
-        placed_agent = _required_text(
-            row.get("placed_agent"), field="order placed_agent"
-        ).lower()
         if side not in {"buy", "sell"}:
             raise LocalBrokerError("Robinhood order side must be buy or sell")
         dollar = row.get("dollar_based_amount") or {}
@@ -311,9 +304,8 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             state=state,
             quantity=quantity,
             dollar_amount=dollar_amount,
-            average_price=_number(row.get("average_price")) if row.get("average_price") is not None else None,
+            average_price=_number(row.get("average_price")) or None,  # Zero means that nothing was executed.
             created_at=created_at,
-            placed_agent=placed_agent,
             raw=row,
             executions=tuple(executions),
             cumulative_quantity=(
@@ -391,48 +383,15 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         quote_data = data.get("quote_data")
         if not isinstance(quote_data, dict):
             raise LocalBrokerError("Robinhood review omitted required quote_data")
-        if _required_bool(
-            quote_data.get("has_traded"), field="review quote has_traded"
-        ) is not True:
-            raise LocalBrokerError("Robinhood review quote_data reports an untraded instrument")
-        listing_state = _required_text(
-            quote_data.get("state"), field="review quote listing state"
-        ).lower()
-        if listing_state != "active":
-            raise LocalBrokerError("Robinhood review quote_data instrument is not active")
         quote_symbol = _required_text(
             quote_data.get("symbol"), field="review quote symbol"
         ).upper()
         if quote_symbol != intent.symbol.strip().upper():
             raise LocalBrokerError("Robinhood review quote_data echoed a different symbol")
-        quote = Quote(
-            symbol=quote_symbol,
-            bid=_required_number(
-                quote_data.get("bid_price"), field="review quote bid price"
-            ),
-            ask=_required_number(
-                quote_data.get("ask_price"), field="review quote ask price"
-            ),
-            last=_required_number(
-                quote_data.get("last_trade_price"), field="review quote last price"
-            ),
-            timestamp=_required_datetime(
-                quote_data.get("venue_last_trade_time"),
-                field="review quote last-trade timestamp",
-            ),
-            bid_timestamp=_required_datetime(
-                quote_data.get("venue_bid_time"),
-                field="review quote venue bid timestamp",
-            ),
-            ask_timestamp=_required_datetime(
-                quote_data.get("venue_ask_time"),
-                field="review quote venue ask timestamp",
-            ),
-        )
         try:
-            quote.validate()
-        except ValueError as exc:
-            raise LocalBrokerError(f"Robinhood review quote_data is invalid: {exc}") from exc
+            quote = self._parse_quote(quote_symbol, quote_data)
+        except (BrokerError, ValueError) as exc:
+            raise TicketRefused("The broker's order review has no usable quote") from exc
         return OrderReview(
             intent=intent,
             market_data_disclosure=disclosure,
@@ -455,7 +414,8 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         )
         if echoed_ref is not None and str(echoed_ref) != intent.ref_id:
             raise LocalBrokerError("Robinhood placement echoed a different reference id")
-        return self._parse_order(row)
+        # This answers our own request, so the order is ours even if the broker leaves the reference out.
+        return self._parse_order({**row, "ref_id": intent.ref_id})
 
     async def cancel_order(self, account_number: str, order_id: str) -> bool:
         data = await self._call(

@@ -230,12 +230,14 @@ class SessionStatus:
             cycle_time = self._age_text(cycle.get("at"))
             reasons = "; ".join(str(reason) for reason in cycle.get("reasons") or ())
             # Codes such as TQQQ: QUOTE_NOT_EXECUTABLE become words; the symbol stays as it is.
-            why = re.sub(r"[A-Z]+(?:_[A-Z]+)+", lambda code: code[0].replace("_", " ").lower(), reasons)
+            why = re.sub(r"[A-Z]+(?:_[A-Z]+)+", lambda code: code[0].lower(), reasons).replace("_", " ")
             self.monitor_cycle_time.setText(
                 (f"Reason: {why}. " if why else "")
                 + ("Nothing is bought for the rest of that day, then until the recovery delay ends or, with manual recovery, "
                    "until you run `session recovery-ack` in the command line. Sales can still run. "
                    if "DAILY_LOSS_STOP" in reasons else "")
+                + ("If Robinhood asks you to approve this order, approve or cancel it in the Robinhood app: until it ends, "
+                   "GRANDE sends no other order, not even a sale. " if cycle["status"] == "WAITING_ON_ORDER" else "")
                 + f"Last check {cycle_time}. "
                 + (
                     "The broker response is not a fill confirmation."

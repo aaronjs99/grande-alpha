@@ -31,6 +31,7 @@ from grande_alpha.research.trade_history import (
     save_closed_lots,
     trade_report,
 )
+from grande_alpha.ui.themes import fit_screen
 
 INTRODUCTION = (
     "Choose the account-activity CSV files you exported from Robinhood (Account, Reports and statements, "
@@ -54,7 +55,7 @@ class TradeHistoryDialog(QDialog):
         self._epoch = 0
         self.setWindowTitle("GRANDE · Trade history")
         self.setMinimumSize(350, 460)
-        self.resize(920, 620)
+        fit_screen(self, 920, 620)
         box = QVBoxLayout(self)
         row = QHBoxLayout()
         self.choose_button = QPushButton("Choose CSV files…")

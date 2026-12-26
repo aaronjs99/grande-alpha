@@ -153,7 +153,9 @@ async def _paper_cadence(quote_seconds: int, slow_after: int = 0) -> list[str]:
     runtime = AgentRuntime(equity_quotes=quotes, crypto_pairs=empty, crypto_quotes=empty,
                            connected=lambda: True, log=lambda *_a, **_k: None,
                            clock=lambda: clock[0], paper=ledger)
-    runtime.start_paper(AgentSettings(equity_symbols=("ABC",), paper_strategy="adaptive"), "broker_quotes")
+    adaptive = AgentSettings(equity_symbols=("ABC",), paper_strategy="adaptive")
+    rejected(lambda: runtime.start_paper(adaptive, "broker_quotes", 1000, 401))  # Above the exposure limit it would never buy.
+    runtime.start_paper(adaptive, "broker_quotes")
     runtime._task.cancel()
     await asyncio.gather(runtime._task, return_exceptions=True)
     runtime.snapshot = replace(runtime.snapshot, running=True)

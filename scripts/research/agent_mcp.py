@@ -64,7 +64,8 @@ def create_server(bridge: AgentBridge) -> FastMCP:
         and existing research checks still apply. News/optional AI run in background.
         Optional inputs: news feeds, unverified public Bluesky search, and a named local Ollama model.
         Social requires news. Ollama receives research observations, not broker credentials.
-        $1–$1,000,000 initial virtual cash; $1–initial_cash per buy. Prior sessions
+        $1–$1,000,000 initial virtual cash; $1–initial_cash per buy, or at most 40% of it
+        with broker_quotes. Prior sessions
         remain archived locally. Read paper results in get_research_context;
         stop_research stops simulation and discards pending simulated orders.
         """

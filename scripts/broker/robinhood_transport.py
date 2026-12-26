@@ -22,7 +22,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.shared.auth import OAuthClientMetadata
 from mcp.types import CONNECTION_CLOSED
 
-from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError
+from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError, TicketRefused
 from grande_alpha.broker.oauth import OAuthCallbackServer, StoredOAuthProvider
 from grande_alpha.broker.robinhood_contract import _exception_details, _tool_contract
 
@@ -37,12 +37,23 @@ TOOL_TIMEOUT_SECONDS = {
     "review_equity_order": 15.0,
 }
 PLACEMENT_TOOLS = frozenset({"place_equity_order"})
+# These ask about one ticket and send nothing, so a refusal says nothing about another ticket.
+TICKET_TOOLS = frozenset({"get_equity_tradability", "review_equity_order"})
 DEFAULT_TOOL_TIMEOUT_SECONDS = 10.0
 DISCONNECT_GRACE_SECONDS = 3.0
 DISCONNECT_CANCEL_SECONDS = 2.0
 REOPEN_TIMEOUT_SECONDS = 10.0
 # How long the server may answer "not found" while it restarts before a session gives up.
 NOT_FOUND_GRACE_SECONDS = 600.0
+# How servers and gateways word a failure that passes by itself.
+BUSY_ANSWER = re.compile(
+    r"timed out|timeout|deadline exceeded|rate limit|too many requests|throttled|try again later|server error|internal error"
+    r"|temporarily unavailable|service unavailable|no healthy upstream|bad gateway|connection (?:reset|closed|refused)"
+    r"|\b(?:429|502|503|504)\b|\b(?:http|status|code|error)\W{0,3}500\b", re.IGNORECASE)
+# How they say that a tool is gone or takes other arguments, or that the sign-in ended. That bars every ticket.
+GONE_ANSWER = re.compile(
+    r"unknown tool|\btool (?:[^\s:]+ )?not found|method not found|input validation error|\d validation errors? for"
+    r"|unauthori[sz]ed|unauthenticated|(?:sign|log) in again", re.IGNORECASE)
 
 
 def _changes_orders(name: str) -> bool:
@@ -54,6 +65,17 @@ def _unanswered(name: str, problem: str, outcome: str) -> LocalBrokerError:
     if _changes_orders(name):
         return LocalBrokerError(f"Robinhood {name} {problem}; {outcome}")
     return BrokerReadUnavailable(f"Robinhood {name} {problem}; it is safe to try again")
+
+
+def _harmless(name: str, message: str) -> LocalBrokerError | None:
+    """The error to raise if an error answer need not end the session: the server is busy, or refuses one ticket."""
+    if _changes_orders(name):
+        return None
+    if BUSY_ANSWER.search(message) is not None:
+        return _unanswered(name, "is temporarily unavailable", "")
+    if name in TICKET_TOOLS and GONE_ANSWER.search(message) is None:
+        return TicketRefused("The broker refused to check this order")
+    return None
 
 
 def _is_not_found(exc: BaseException) -> bool:
@@ -336,7 +358,7 @@ class RobinhoodTransport:
                 # The SDK reports its own read timeout as McpError 408, not TimeoutError.
                 if isinstance(exc, McpError) and exc.error.code != httpx.codes.REQUEST_TIMEOUT:
                     if not request.future.done():
-                        request.future.set_exception(exc)
+                        request.future.set_exception(_harmless(request.name, exc.error.message) or exc)
                 else:
                     # The SDK holds its sign-in lock until this request is answered, so later
                     # requests could not leave this computer. End the connection.
@@ -467,9 +489,7 @@ class RobinhoodTransport:
                 if getattr(item, "type", "") == "text":
                     message = item.text
                     break
-            if not _changes_orders(name) and re.search(r"timed out|\b(?:429|502|503|504)\b", message.casefold()):
-                raise BrokerReadUnavailable(f"Robinhood {name} is temporarily unavailable; it is safe to try again")
-            raise BrokerError(message)
+            raise _harmless(name, message) or BrokerError(message)
         payload = getattr(result, "structuredContent", None)
         if not payload:
             for item in getattr(result, "content", []):

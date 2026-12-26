@@ -66,6 +66,12 @@ def _check_controls(window) -> None:
             QApplication.sendEvent(control, QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, turn), Qt.MouseButton.NoButton,
                                                         Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
             require(value() == before, "Scrolling a setup page changed a live-session setting")
+    editor.inputs["allowed_symbols"].setText("TQQQ")
+    editor._document()
+    editor.policy_inputs["max_etf_fraction"].setText("0.02")
+    rejected(editor._document)  # Below the rebalance band, so the fund would never be bought.
+    editor.inputs["allowed_symbols"].setText("TQQQ, AAPL")
+    editor._document()  # The stock still can be, so such a setup must stay editable.
     editor.deleteLater()
     cadence = window.poll_seconds.value()
     for text in ("2.5", "2,5"):  # Either decimal sign works, whatever the computer's language.

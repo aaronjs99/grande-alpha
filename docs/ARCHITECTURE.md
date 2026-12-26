@@ -87,15 +87,18 @@ also block concurrent Start during cleanup.
 6. Reconcile order and fill truth. A placement never waits for a browser sign-in. If one is
    interrupted, times out or is cancelled, the broker connection closes so that it cannot be sent
    later. An uncertain placement remains unresolved; it is never blindly retried. Repeated fills are
-   deduplicated by broker identity. An exact order reference or an already recorded order ID
-   identifies an order whatever its timestamps say. An order dated more than five seconds before its
-   ticket writes an audit warning to correct this computer's clock.
+   deduplicated by broker identity. A fill that the broker lists only after it ended the order is recorded
+   if it explains the broker's quantity. An exact order reference, the reply to the placement
+   itself or an already recorded order ID identifies an order whatever its timestamps say. An order
+   dated more than five seconds before its ticket writes an audit warning to correct this computer's
+   clock.
 
 A read, order review or cancellation that times out closes the connection. A dropped connection, a
 server error or an HTTP 404, which means that Robinhood no longer knows the connection, also ends
 it. The next request that is not a placement opens a new one within ten seconds, without a browser
-sign-in. A read or review may then be asked again; a cancellation is never repeated, because its
-outcome is unknown. A placement is refused on a lost connection and never opens one. The new
+sign-in. A read or review may then be asked again, as may one whose reply says that the server is
+busy or failed; a cancellation is never repeated, because its outcome is unknown. A placement is
+refused on a lost connection and never opens one. The new
 connection must offer exactly the same tools. Changed tools, a required sign-in or another refusal
 end the session. A server that answers a new connection with HTTP 404 may be restarting, so that is
 waited out like an outage for ten minutes and then ends the session. Nothing reopens after Stop, a
@@ -107,16 +110,19 @@ refresh and save it. A process that cannot get the lock within 20 seconds refres
 reports an outage.
 
 A cycle that cannot act yet reports a waiting status, sends nothing and renews no authority. It
-waits for its own open order (`WAITING_ON_ORDER`, with one audit warning after five minutes), for
+waits for its own open order (`WAITING_ON_ORDER`, with one audit warning after five minutes; for up to
+30 seconds the broker's order list may lack a new order or show an older state of a finished one), for
 positions that trail a fill by up to 30 seconds (`WAITING_ON_POSITION`), for a current market
 snapshot (`WAITING_ON_DATA`), and for a temporary read or review failure before an order is reserved
 (`READ_UNAVAILABLE`). An unknown, foreign, duplicate or missing order, or any other position
 difference, still ends the session. Holdings worth one cent or less may be too small to sell and
-count as flat.
+count as flat. The broker's account total may trail a fill as well, so for the same 30 seconds no
+order is sized from it: buys and partial sales wait, while a full exit does not.
 
 A cycle sends at most one order, and due exits come first. An exit that is blocked by its own
-quote, eligibility or sellable shares gives way to the next due exit, never to a buy, and
-`RISK_BLOCKED` names each blocked symbol. The exit tried first in a cycle, sent or not, is tried
+quote, eligibility, order review or sellable shares gives way to the next due exit, never to a buy,
+and `RISK_BLOCKED` names each blocked symbol. A buy that the broker refuses to check, or warns about,
+gives way to the next buy. The exit tried first in a cycle, sent or not, is tried
 last afterwards. Every due exit therefore gets a first turn with fresh quotes, however slow the
 eligibility checks are and even if the broker keeps rejecting another one. While the order rate limit
 holds every exit back, the first keeps its turn. Quote age and spread are checked for the symbol being
@@ -130,7 +136,10 @@ trade on, and other holdings can still exit.
 
 When quotes or price history are missing, `plan()` receives the regime `unavailable` or lists the
 stock in `data_unavailable`. It then keeps that holding and opens nothing, while thesis and
-holding-age exits still apply. The limit is `MAX_BLIND_HOLD_MINUTES`, 45 minutes of
+holding-age exits still apply. A quote wider than the strategy or earnings limit likewise bars
+buying but is no reason to sell. Until it narrows, the last good price counts as far as the current
+bid and ask allow it, and an exit that the signal then calls for is not delayed.
+The limit without data is `MAX_BLIND_HOLD_MINUTES`, 45 minutes of
 regular-session time, after which an exit with reason `DATA_UNAVAILABLE` is due. Like every
 order, it still needs a fresh quote for that symbol. The total is stored per account and symbol
 in `equity_v1_blind_holds`. Each plan adds the session time since that session last checked the
@@ -154,7 +163,9 @@ operation; open orders and positions must be checked at the broker after an outa
 
 The mixed engine uses a process lease, immutable account/order references, and an exact-scope
 permit. A process restart must reacquire the lease and reconcile unresolved orders before it can
-act. A ticket recorded but never sent is released once the new session holds the lease. An order
+act. A lease that lapsed while the computer slept is taken back unless another engine holds it: a
+check it interrupted sends nothing, and an order being sent at that moment stays `unknown`.
+A ticket recorded but never sent is released once the new session holds the lease. An order
 left `unknown` or `submitting` blocks the account until broker records identify it or a user
 resolves it with `session resolve-order`. That needs stopped trading, a typed phrase and fresh
 broker orders and positions, and is refused if any of them could be the order. Without our
