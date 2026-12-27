@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from typing import Any
 
 from grande_alpha.execution.equity_execution import CASH_FUND_YIELD
 from grande_alpha.execution.worker_ipc import WorkerNotRunning
-from grande_alpha.execution.worker_status import disconnected_worker_status, leftover_text, outdated_worker
+from grande_alpha.execution.worker_status import (
+    broker_silent,
+    disconnected_worker_status,
+    leftover_text,
+    outdated_worker,
+    refused_order,
+    session_end,
+)
 from grande_alpha.ui.research_desk import money
 from grande_alpha.ui.session_components import display_value
 from grande_alpha.ui.session_panels import SIGN_IN_PROMPT
@@ -28,22 +35,6 @@ class SessionStatus:
             and self._status.get('broker_context_seen') is False
             and not any(self._status.get(key) for key in ('account', 'scope_digest', 'last_cycle', 'last_data_at'))
         )
-
-    @staticmethod
-    def _session_end(status: dict[str, Any]) -> str:
-        """Why the last live session ended without Stop; empty for any other state."""
-        if status.get("phase") not in {"Error", "Recovery blocked"} or not status.get("error"):
-            return ""
-        return (f"Trading ended by itself. {status['error']}. Any holdings and open orders stay at the broker and are "
-                "no longer managed; check them there.")
-
-    @staticmethod
-    def _refused_order(status: dict[str, Any]) -> str:
-        """The due orders that Robinhood refused in the last check. The session goes on, so it would look healthy."""
-        cycle = status.get("last_cycle")
-        if status.get("running") is not True or not isinstance(cycle, dict) or cycle.get("status") != "RISK_BLOCKED":
-            return ""
-        return "; ".join(str(reason) for reason in cycle.get("reasons") or () if ": The broker" in str(reason))
 
     def _schedule_status(self) -> None:
         if self._status_in_flight or self._closing:
@@ -208,8 +199,8 @@ class SessionStatus:
         if phase != previous_phase and previous_phase is not None:  # After the order: it went out before a stop.
             self._log("info", f"Status: {phase}")
         if error and error != previous_error:
-            self._show_error(self._session_end(status) or f"Worker reported: {error}")
-        refused = self._refused_order(status)
+            self._show_error(session_end(status) or f"Worker reported: {error}")
+        refused = refused_order(status)
         day = str(status["last_cycle"].get("at"))[:10] if refused else ""
         if refused and day != self._refusal_day:  # Once a trading day; the amber notice stays.
             self._log("warning", f"Robinhood refused an order that is due. {refused}. GRANDE asks again at every check; "
@@ -239,12 +230,16 @@ class SessionStatus:
             self.monitor_data.setText("Broker market data not requested")
             return
         if not running:
-            self.monitor_summary.setText(" ".join(filter(None, (self._session_end(status), leftover_text(status))))
+            self.monitor_summary.setText(" ".join(filter(None, (session_end(status), leftover_text(status))))
                                          or ("No session is running. This was its last check." if isinstance(cycle, dict) and cycle
                                              else "Start a session to monitor it here."))
         elif phase == "Waiting for market":
             self.monitor_summary.setText(
                 "The market is closed. GRANDE stays ready, but reads no prices and sends no orders until it opens."
+            )
+        elif phase == "Waiting for Robinhood":
+            self.monitor_summary.setText(
+                "Robinhood cannot be reached, so nothing is bought or sold. GRANDE tries again until it answers, your approved time ends or you press STOP."
             )
         else:
             self.monitor_summary.setText(
@@ -416,13 +411,9 @@ class SessionStatus:
             mode = "Paper" if paper.get("active") is True else "Research"
             trading = self._status.get("running") is True
             active = trading or report.get("running") is True
-            ended = not active and bool(self._session_end(self._status))
-            refused = bool(self._refused_order(self._status))
+            ended = not active and bool(session_end(self._status))
+            refused, silent = bool(refused_order(self._status)), broker_silent(self._status)
             behind = not active and bool(leftover_text(self._status))
-            since = (self._status.get("last_cycle") or {}).get("unread_since")
-            silent = (trading and self._status.get("phase") == "Running" and bool(since)  # Not while the market is closed.
-                      and datetime.fromisoformat(self._status["last_cycle"]["at"]) - datetime.fromisoformat(since)
-                      > timedelta(minutes=5))
             self._set_status_notice(
                 "● Trading · Robinhood refuses an order · check session details" if refused else
                 "● Trading · Robinhood cannot be reached · check session details" if silent else

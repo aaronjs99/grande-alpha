@@ -1,6 +1,7 @@
 # User guide
 
-GRANDE Alpha is a local Windows application for trading research and controlled broker execution.
+GRANDE Alpha is a local application for trading research and controlled broker execution, for Windows
+and, with [fewer functions](#on-an-android-phone), for Android.
 It is experimental software, not investment advice. No included strategy has been shown to be
 profitable. Leveraged and inverse ETFs can lose substantial value.
 
@@ -9,9 +10,12 @@ profitable. Leveraged and inverse ETFs can lose substantial value.
 Use Windows 10 or 11 and Python 3.11 or 3.12. From the repository root in PowerShell:
 
 ```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
 .\grande.ps1 setup
 .\grande.ps1 run
 ```
+
+Windows blocks scripts by default; the first line allows them in this window only.
 
 `setup` uses the selected system Python; a persistent virtual environment is not required. The
 desktop package is optional for command-line use: install the core package without the desktop
@@ -211,7 +215,7 @@ maximum in the setup, and sold when it is above the maximum.
 
 **Session details** shows the latest strategy check, the last order, what GRANDE recorded as held, and when
 GRANDE last read prices. While a session runs, the desk shows the same in place of the paper figures. The activity log
-names each order; with **Check every** below three seconds it can leave some out. When Robinhood cannot be reached for more than five minutes, the desk shows an amber notice. A broker response is not proof of a fill; check orders, fills, balances and positions
+names each order; with **Check every** below three seconds it can leave some out. When Robinhood cannot be reached for more than five minutes of market hours, the desk shows an amber notice. A broker response is not proof of a fill; check orders, fills, balances and positions
 directly with Robinhood. Desktop Connect and paper startup never recover saved live intent; an
 unresolved running intent needs Stop and a new review.
 
@@ -255,9 +259,9 @@ does, GRANDE asks for a new review and approval before it trades again.
 The mixed runner stores one approval for an exact account, setup, list of symbols, and limits
 until revoked. A setup with other dates or limits needs a fresh approval, and the question for it says
 that approving also withdraws the earlier one. After a crash or restart, only
-`session resume` in the command line continues the saved session. It may use the unchanged approval
-only after checking the durable ledger and account lease; it must not blindly repeat an uncertain
-order. Manual loss-stop recovery requires an explicit acknowledgement. A timed delay makes recovery
+`session resume` in the command line, or **Continue the saved session** on the phone, continues the saved session.
+It may use the unchanged approval only after checking the durable ledger and account lease; it must not blindly repeat
+an uncertain order. While Robinhood cannot be reached it waits, until **STOP** or the end of the approved time. Manual loss-stop recovery requires an explicit acknowledgement. A timed delay makes recovery
 eligible only after its stored deadline, and never resets the same day's loss latch. A loss stop can
 allow backed, risk-reducing exits; ordinary Stop or Revoke cannot.
 
@@ -292,6 +296,64 @@ bought until that clears.
 
 One unusually wide quote sells nothing, but can bar every purchase until it narrows. If quotes stay
 too wide, they count as missing after about 90 minutes, and the limits above then apply.
+
+## On an Android phone
+
+The Android app runs the same engine as the desktop inside the phone, with the same ETF rule, limits and approval. **It was
+tested in an emulator with a stand-in broker, not on a real phone and not with Robinhood**, so begin with the paper demo.
+It needs a 64-bit phone with Android 8 or later and is built from this repository as [android/README.md](../android/README.md)
+describes. It has the paper demo and paper trading with broker quotes, the last paper run with its latest 100 fills, live
+sessions with TQQQ and SQQQ, and the trade history of its own orders. Older paper runs, single stocks, Robinhood's CSV files,
+strategy comparison, news and AI exist only on the PC.
+
+- **Let only one device trade an account.** The PC and the phone do not know about each other: each has its own records,
+  approval, daily limits and loss stop. Change from one to the other only while GRANDE holds nothing and no order is open.
+  The other device does not know what this one bought, so it ends each session at its first check, and nobody manages the
+  holding. It also counts the day's orders and losses from zero. Choose **Stop and exit** on the one device before you
+  connect the other. On the phone it is under **Settings and help**, the symbol at the top right.
+- **Allow notifications and unrestricted battery use** when the app asks. It refuses to approve, start or continue a live
+  session while Android's battery setting for GRANDE is **Restricted**, while its notifications or one of their two kinds,
+  **Session** and **Alerts**, are off, and while **Alerts** are silent. With a battery setting between Restricted and
+  Unrestricted it trades, but Android can put it to sleep while the phone lies still, and it can then neither buy nor sell.
+  If you turn the notifications off during a session, it goes on, but you hear no alarm. GRANDE does not check whether the
+  phone is muted or on Do Not Disturb; then you do not hear its alarms either.
+- **To approve**, you type `AUTHORIZE`; the app adds the code of the setup, which it shows under the field. On the PC you type
+  both.
+- **What you see and hear.** The **Today** page shows the day's checks, orders and limits. While GRANDE's engine runs, one
+  notification shows what it does and has its own **STOP**. During a live session, others call you:
+
+  | Notification | When it comes |
+  |---|---|
+  | **Order sent** | After an order. Check the fill in the Robinhood app |
+  | **Loss stop reached** | At once. Nothing is bought for the rest of the day, or for longer if your setup says so |
+  | **GRANDE stopped trading** or **GRANDE stopped** | The session has ended by itself, also at the end of the approved time |
+  | **Robinhood refuses an order** | At the first refusal. GRANDE asks again at every check |
+  | **Android holds GRANDE back** | Battery use is now **Restricted**, **Session** is off or **Alerts** are silent |
+  | **GRANDE does not answer** | The engine has not answered for one minute |
+  | **This phone's clock is slow** | After two minutes. GRANDE can neither buy nor sell until you set the clock |
+  | **Robinhood cannot be reached** | After five minutes of market hours without an answer |
+  | **An order waits at Robinhood** | It has been open for five minutes. No other order is sent until it ends |
+  | **GRANDE has stopped checking** | There was no check for seven minutes of market hours |
+  | **STOP is saved** or **STOP failed** | You pressed STOP in the notification, but the engine did not confirm it. Check your orders in the Robinhood app |
+
+  Each trouble is told once until it is over. The app itself sends these, so none comes while the phone is off or after
+  Android has ended the app.
+- **What ends a session.** **STOP**, the end of the approved time, or an error that GRANDE cannot wait out, such as a holding
+  that it did not buy. A session goes on while the screen is off. It keeps the phone awake, so leave the phone on its charger.
+- **Android can end the app**, for example when memory is short. A restart of the phone and an update of the app end it, too.
+  Then nothing trades, and what GRANDE bought stays in the account without anyone managing it. The notification **Live
+  session interrupted** tells you, after a restart only once you have unlocked the phone. It can come late or not at all.
+  Nothing goes on by itself: open the app, type `RESUME` and press **Continue the saved session**, or press **STOP**. Before
+  you install an update, choose **Stop and exit**.
+- **STOP**, on every page and in the notification, blocks new orders and ends the session or the paper run. **Stop and exit**
+  also ends GRANDE's engine. Neither cancels an order already sent or sells anything. To trade again, you review and approve
+  again.
+- **Buttons instead of commands.** The **Live** page has **Withdraw the approval** for `session revoke`, which needs no
+  connection to Robinhood, **Clear the loss pause** for `session recovery-ack`, and **An order has no answer** for
+  `session resolve-order`. **Settings and help** has **Sign out** for `broker forget`.
+- **Remove the app only while GRANDE holds nothing.** This deletes the setup, the approval, all records and the sign-in, which
+  is encrypted with a key that Android keeps for this app. A new installation does not know the holding and cannot trade the
+  account until it is sold. Removing the app does not revoke access at Robinhood and does not sell anything.
 
 ## Idle money
 
@@ -408,6 +470,7 @@ source code, not verified live broker behavior.
 | Durable references, deduplicated fills, process lease | Implemented in source | Provider-observed ambiguous-submission and partial-fill recovery |
 | Daily mixed loss stop and recovery delay | Implemented in source | Live reconciliation across external broker activity |
 | User-started hidden mixed worker and local control | Implemented in source | Installed Windows operation, restart, and provider-observed recovery |
+| Android app with the same worker, notifications and alarms | Implemented in source | A real phone, the Robinhood sign-in and a real session; so far tested only in an emulator with a stand-in broker |
 | Public signed binary or paid plan | Not included | Signing, support, provider and legal review; billing is not included |
 
 The desktop and CLI control the same user-started hidden worker. The old attended ETF and

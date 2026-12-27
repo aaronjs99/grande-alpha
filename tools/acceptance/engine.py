@@ -223,7 +223,9 @@ async def _engine_position(directory: Path, clock: list) -> None:
                 desk.trend(sign * change)
                 desk.broker.prices[fund] = (price - .01, price + .01)
                 desk.broker.prices["QQQ"] = (600.01 - spread / 2, 600.01 + spread / 2)
-                await desk.cycle(status, f"A move of {sign * change:.2%} with {fund} at ${price} was followed wrongly")
+                result = await desk.cycle(status, f"A move of {sign * change:.2%} with {fund} at ${price} was followed wrongly")
+                require(not result["submitted"] or result["reasons"] == (["MOVE_TURNED_AROUND"] if change <= 0 else []),
+                        f"A move of {sign * change:.2%} gives a wrong reason for the order: {result}")
             require([order.side for order in desk.broker.orders] == ["buy", "buy", "sell", "sell", "buy", "sell"]
                     and not desk.broker.positions[fund], "The gap between buying and selling did not hold")
         finally:
@@ -666,6 +668,8 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
         events = [base | {"event_id": name, "symbol": name, "bid": 99.999, "ask": 100.001} for name in "AB"]
         planned = plan(asked | strong | {"earnings": request["earnings"] | {"events": events}, "holdings": full})
         require(not any(row["review_rebalance"] for row in planned["rebalance_reviews"]), "A rise of the fund sold part of a stock")
+        planned = plan(asked | {"earnings": request["earnings"] | {"events": []}, "holdings": full[1:2]})
+        require(planned["rebalance_reviews"][0]["exit_reason"] == "NO_EARNINGS_REPORT", f"A sale got a wrong reason: {planned}")
         desk.broker.lags["AAPL"] = 9
         await desk.cycle("HOLDING_WITHOUT_DATA", "One stale stock quote was treated as a failed thesis")
         desk.broker.lags.clear()
@@ -1019,8 +1023,8 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
             with patch.object(control, "stop", side_effect=control.stop if user_stops else sqlite3.OperationalError("disk full")):
                 await asyncio.wait([worker._task])
                 await asyncio.sleep(0)
-            require(worker.status()["phase"] == phase and bool(worker.status()["error"]) is not user_stops,
-                    f"The end of a session was misreported: {worker.status()}")
+            require(worker.status()["phase"] == phase and bool(worker.status()["error"]) is not user_stops
+                    and not worker.status()["running"], f"The end of a session was misreported: {worker.status()}")
             ending.clear()
         worker._finished(worker._task, control.current().generation)
         require(not worker.status()["running"] and "during a check" in worker.status()["error"],
@@ -1041,6 +1045,9 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
                 cycle_reporter({"status": "READ_UNAVAILABLE"})
                 clock[0] += timedelta(minutes=6)
             require(runtime.last_cycle["unread_since"] == began, "An outage was dated from its latest failure")
+            clock[0] += timedelta(days=1)
+            cycle_reporter({"status": "READ_UNAVAILABLE"})
+            require(runtime.last_cycle["unread_since"] == clock[0].isoformat(), "One failed check in the morning counted the night as an outage")
             running.last_order = "buy TQQQ, still unanswered"  # STOP came before Robinhood's reply, so no check reports it.
 
         runtime = BrokerSessionRuntime(directory, control=control)

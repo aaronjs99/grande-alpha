@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from grande_alpha.cli import build_parser
+from grande_alpha.execution import session_runtime
 from grande_alpha.execution.authorization import (
     UserAuthorizationGate,
     create_authorization,
@@ -371,9 +372,14 @@ async def check_transport(directory: Path) -> None:
               patch.object(oauth.keyring, "delete_password", lambda service, name: vault.pop((service, name), None)),
               patch.object(oauth, "data_dir", lambda: directory),
               patch.object(robinhood_transport, "OAuthCallbackServer", lambda: callback),
-              patch.object(robinhood_transport.webbrowser, "open", lambda url, _new: browser.append(url)),
+              patch.object(robinhood_transport.webbrowser, "open", lambda url, _new: browser.append(url) or True),
               patch.object(robinhood_transport, "DEFAULT_TOOL_TIMEOUT_SECONDS", .3),
               patch.dict(robinhood_transport.TOOL_TIMEOUT_SECONDS, {"place_equity_order": .3})):
+            with patch.object(robinhood_transport.webbrowser, "open", return_value=False):
+                try:
+                    await local_broker(True).connect()
+                except LocalBrokerError as error:
+                    require("No browser" in str(error), f"A sign-in without a browser was explained wrongly: {error}")
             await connected(interactive=True)
             accepted = ""
             await asyncio.sleep(.6)
@@ -600,6 +606,53 @@ async def check_transport(directory: Path) -> None:
                 refresh_status = 200
                 await runtime.close()
 
+            # A session resumed during an outage waits for Robinhood and for its account, but not after Stop.
+            exits.enter_context(patch.object(session_runtime, "CONNECT_AGAIN_SECONDS", .1))
+            for stopped in (False, True):
+                runtime = BrokerSessionRuntime(directory, control=control, broker_factory=local_broker,
+                                               contract_validator=lambda _broker: None)
+                runtime.permit = lambda _state: True
+                phases = []
+
+                async def verify(_account, runtime=runtime, phases=phases):
+                    phases.append(runtime.phase)
+                    if len(phases) == 1:
+                        raise BrokerReadUnavailable("fixture")
+
+                runtime._verify_live_account = verify
+                runtime.run = lambda state, *, recover, runtime=runtime: runtime._connect_again(state)
+                worker, outage = SessionWorker(control, runtime), 503
+                control.start("fixture", expected_generation=control.current().generation)
+                await worker.recover()
+                async with asyncio.timeout(10):
+                    while not runtime.last_cycle:
+                        await asyncio.sleep(.02)
+                status = worker.status()
+                require(status["running"] and status["phase"] == "Waiting for Robinhood" and not status["error"],
+                        f"An outage ended a resumed session: {status}")
+                if stopped:
+                    await worker.stop()
+                outage, before = 0, len(opened)
+                await asyncio.sleep(1)
+                require(runtime.connected is not stopped and len(opened) - before == int(not stopped)
+                        and phases == ["Waiting for Robinhood"] * 2 * (not stopped) and not worker.status()["error"],
+                        f"A resumed session {'connected after Stop' if stopped else 'did not connect after an outage'}")
+                await worker.close()
+            # A server that has moved does not come back, so the wait for it ends.
+            exits.enter_context(patch.object(robinhood_transport, "NOT_FOUND_GRACE_SECONDS", .3))
+            runtime = BrokerSessionRuntime(directory, control=control, broker_factory=local_broker)
+            runtime.permit = lambda _state: True
+            runtime.run = lambda state, *, recover: runtime._connect_again(state)
+            worker, outage = SessionWorker(control, runtime), 404
+            control.start("fixture", expected_generation=control.current().generation)
+            await worker.recover()
+            async with asyncio.timeout(10):
+                while worker.status()["running"]:
+                    await asyncio.sleep(.02)
+            require(worker.status()["phase"] == "Error", f"A server that has moved was waited for: {worker.status()}")
+            await worker.close()
+            outage = 0
+
             # Another process may have rotated the shared refresh token.
             broker = await connected()
             broker.storage._set("tokens", json.dumps({"access_token": accepted, "refresh_token": "ROTATED"}))
@@ -682,7 +735,7 @@ async def check_control(directory: Path) -> None:
     from grande_alpha.execution import worker_process
     from grande_alpha.execution.equity_ledger import ExecutionLeaseBusy
     from grande_alpha.execution.session_runtime import mixed_candidate_digest
-    from grande_alpha.interfaces.cli import broker_cli, worker_cli
+    from grande_alpha.interfaces.cli import worker_cli
 
     draft = candidate_template()
     draft["scope"].update(
@@ -797,6 +850,23 @@ async def check_control(directory: Path) -> None:
             await worker.recover()
         require("review again" in worker.status()["error"] and not worker.status()["running"],
                 f"Resume accepted an interval that a review refuses: {worker.status()}")
+        # A resumed session waits for Robinhood only while its approved time lasts, and says at once that it is over.
+        draft["scope"]["expires_at"] = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+        save_candidate_document(candidate, draft, overwrite=True)
+        digest = mixed_candidate_digest(*validate_candidate(draft))
+        review(digest)
+        await request("authorize", {"phrase": f"AUTHORIZE {digest}", "withdraw_earlier": True})
+        with (patch.object(runtime, "connect", side_effect=BrokerReadUnavailable("fixture")),
+              patch.object(session_runtime, "CONNECT_AGAIN_SECONDS", .05)):
+            for phase in ("Waiting for Robinhood", "Recovery blocked"):
+                control.start(digest)
+                await worker.recover()
+                await asyncio.sleep(.1)
+                require(worker.status()["phase"] == phase, f"A resumed session shows {worker.status()} instead of {phase}")
+                async with asyncio.timeout(5):
+                    while worker.status()["running"]:
+                        await asyncio.sleep(.02)
+                require("time window" in worker.status()["error"], f"The end of the approved time was not named: {worker.status()}")
         review(digest)
         control.start(digest)
         # A clock that ran fast at approval and was corrected since then blocks neither the session nor a revocation.
@@ -820,7 +890,7 @@ async def check_control(directory: Path) -> None:
 
     parser = build_parser()
     with (patch.object(worker_cli, "data_dir", lambda: directory), patch.object(worker_cli, "launch_worker", launch),
-          patch.object(broker_cli, "data_dir", lambda: directory), patch("builtins.print"),
+          patch("grande_alpha.broker.oauth.data_dir", lambda: directory), patch("builtins.print"),
           patch.object(worker_cli.sys, "stdin", SimpleNamespace(isatty=lambda: True))):
         def run(*words):
             arguments = parser.parse_args(words)

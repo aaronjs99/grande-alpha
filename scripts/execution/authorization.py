@@ -100,7 +100,7 @@ class UserAuthorizationGate:
         if set(value) != required:
             raise RuntimeError("Authorization permit fields are invalid")
         if value["scope_digest"] != scope_digest or value["account_number"] != self.account_number:
-            raise RuntimeError("The saved approval is for another candidate or account; review again in the desktop, "
+            raise RuntimeError("The saved approval is for another setup, account or trading rule; review again in the app, "
                                "or run 'session revoke' in the command line, then approve this one")
         terms = value["terms"]
         expected_terms = AUTHORIZATION_TERMS if version == 1 else PERSISTENT_TERMS

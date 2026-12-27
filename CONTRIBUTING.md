@@ -14,11 +14,13 @@ Thank you for helping improve GRANDE Alpha. Contributions are welcome through
 
 ## Development setup
 
-GRANDE Alpha supports 64-bit Windows with Python 3.11 or 3.12.
+GRANDE Alpha supports 64-bit Windows with Python 3.11 or 3.12. The Android app builds as [android/README.md](android/README.md)
+describes; it packs the same `scripts/`, so a change there can affect the phone, too.
 
 ```powershell
 git clone https://github.com/aaronjs99/grande-alpha.git
 cd grande-alpha
+Set-ExecutionPolicy -Scope Process Bypass -Force
 .\grande.ps1 setup
 .\grande.ps1 verify
 ```
@@ -55,7 +57,9 @@ shutdown reporting, history downloads and a paper session through local IPC. No 
 ```
 
 For UI changes, also exercise the supported portrait and landscape layouts and attach only redacted
-screenshots. For packaging changes, run `.\grande.ps1 build` and treat the result as an unsigned candidate.
+screenshots. For packaging changes, run `.\grande.ps1 build` and treat the result as an unsigned candidate. For changes in
+`android/`, run there `./gradlew assembleDebug lintDebug`, then `node page/test/page.js` (needs Node and Playwright with
+Chromium), and open the app in an emulator.
 
 ## Pull requests
 

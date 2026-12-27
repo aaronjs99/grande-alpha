@@ -31,9 +31,11 @@ class SessionWorker:
 
     def status(self) -> dict:
         state = self.control.current()
+        # An error means that the session has ended, also while a full disk keeps its end from being recorded.
+        running = state.running and not self._last_error
         return {
             "version": __version__,
-            "running": state.running,
+            "running": running,
             "phase": self._phase if self._phase in {"Error", "Recovery blocked", "Reviewed", "Authorized", "Stopped"} else getattr(self.runtime, "phase", self._phase),
             "account_masked": getattr(self.runtime, "account_masked", ""),
             "account": state.account,
@@ -46,7 +48,7 @@ class SessionWorker:
             "research": self.runtime.research_status() if hasattr(self.runtime, "research_status") else {},
             "error": self._last_error,
             "generation": state.generation,
-            **({"order_unresolved": False, "held": []} if state.running else self.control.left_behind()),
+            **({"order_unresolved": False, "held": []} if running else self.control.left_behind()),
         }
 
     async def handle(self, operation: str, payload: dict) -> dict:

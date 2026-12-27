@@ -75,8 +75,10 @@ class PaperLedger:
     def __init__(self, path: Path | None = None) -> None:
         # An open journal can hold the file for longer than 0.1 s on a slow PC.
         self._db = sqlite3.connect(str(path) if path else ":memory:", timeout=2)
-        self._db.execute("CREATE TABLE IF NOT EXISTS paper_sessions (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
-        self._db.execute("CREATE TABLE IF NOT EXISTS paper_fills (session_id TEXT, number INTEGER, payload TEXT NOT NULL, PRIMARY KEY(session_id, number))")
+        with self._db:
+            self._db.execute("BEGIN")  # An open journal must never see one table without the other.
+            self._db.execute("CREATE TABLE IF NOT EXISTS paper_sessions (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+            self._db.execute("CREATE TABLE IF NOT EXISTS paper_fills (session_id TEXT, number INTEGER, payload TEXT NOT NULL, PRIMARY KEY(session_id, number))")
         row = self._db.execute("SELECT payload FROM paper_sessions ORDER BY rowid DESC LIMIT 1").fetchone()
         self.state = json.loads(row[0]) if row else None
         if self.state and "wins" not in self.state:

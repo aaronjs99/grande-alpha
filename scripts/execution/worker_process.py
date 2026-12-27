@@ -10,7 +10,9 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from grande_alpha.configuration.config import data_dir
 from grande_alpha.execution.process_lock import ProcessLock
@@ -61,20 +63,13 @@ async def serve(runtime_data_dir: Path, *, recover_existing: bool = True) -> int
                 lock.release()
 
 
-def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: float = 30,
-                  recover_existing: bool = True) -> LocalControlClient:
-    """Return the existing worker or start one hidden for this user."""
-    target = Path(runtime_data_dir or data_dir()).resolve()
-    client = LocalControlClient(target)
-    try:
-        current_worker_status(client, timeout_seconds=0.5)
-        return client
-    except (LocalControlError, OSError):
-        pass
-    target.mkdir(parents=True, exist_ok=True)
+def _start_process(target: Path, recover_existing: bool) -> subprocess.Popen:
+    """Start the worker as a hidden process of its own."""
     executable = Path(sys.executable)
     packaged = bool(getattr(sys, "frozen", False))
-    if os.name == "nt" and not packaged and executable.name.lower() != "pythonw.exe":
+    if packaged:
+        executable = executable.with_name("GRANDEAlpha.exe")  # The packaged command line starts the same worker, too.
+    elif os.name == "nt" and executable.name.lower() != "pythonw.exe":
         windowed = executable.with_name("pythonw.exe")
         if not windowed.is_file():
             raise RuntimeError("This Python installation has no pythonw.exe for a hidden worker")
@@ -85,12 +80,26 @@ def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: floa
     if not recover_existing:
         command.append("--no-recovery")
     with (target / "worker-startup.log").open("wb") as startup_log:
-        process = subprocess.Popen(
+        return subprocess.Popen(
             command + ["--data-dir", str(target)],
             stdin=subprocess.DEVNULL, stdout=startup_log, stderr=subprocess.STDOUT,
             cwd=str(target), close_fds=True, creationflags=creationflags,
             start_new_session=os.name != "nt",
         )
+
+
+def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: float = 30, recover_existing: bool = True,
+                  start: Callable[[Path, bool], Any] = _start_process) -> LocalControlClient:
+    """Return the existing worker or start one; what ``start`` returns has a ``poll`` for the exit code."""
+    target = Path(runtime_data_dir or data_dir()).resolve()
+    client = LocalControlClient(target)
+    try:
+        current_worker_status(client, timeout_seconds=0.5)
+        return client
+    except (LocalControlError, OSError):
+        pass
+    target.mkdir(parents=True, exist_ok=True)
+    process = start(target, recover_existing)
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         try:
@@ -101,7 +110,7 @@ def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: floa
             if exit_code == 3:
                 raise RuntimeError(
                     "A saved live session is still marked running, so nothing was started. End it with STOP "
-                    "in the desktop or `session stop`, or continue it with `session resume`"
+                    "in the app or `session stop`, or continue it with `session resume`"
                 ) from None
             if exit_code not in {None, 2}:
                 raise RuntimeError(
@@ -114,6 +123,27 @@ def launch_worker(runtime_data_dir: Path | None = None, *, timeout_seconds: floa
     )
 
 
+def keep_log(directory: Path) -> None:
+    """Write this worker's own messages to its log file."""
+    logging.basicConfig(
+        filename=directory / "worker.log", level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    # The MCP library logs provider replies and token errors in full, partly on the root logger;
+    # GRANDE logs its own failures.
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(lambda record: re.search(r"(^|[\\/])mcp[\\/](client|shared)[\\/]", record.pathname) is None)
+
+
+def run_worker(directory: Path, *, recover_existing: bool) -> int:
+    """Serve until shutdown in the calling thread and return the exit code."""
+    try:
+        return asyncio.run(serve(directory, recover_existing=recover_existing))
+    except Exception:
+        logging.exception("The local worker stopped unexpectedly")
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="grande-alpha-worker")
     parser.add_argument("--data-dir", type=Path, default=data_dir())
@@ -121,19 +151,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Refuse saved live intent and start without automatic live recovery")
     args = parser.parse_args(argv)
     args.data_dir.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(
-        filename=args.data_dir / "worker.log", level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    # The MCP library logs provider replies and token errors in full, partly on the root logger;
-    # GRANDE logs its own failures.
-    for handler in logging.getLogger().handlers:
-        handler.addFilter(lambda record: re.search(r"(^|[\\/])mcp[\\/](client|shared)[\\/]", record.pathname) is None)
-    try:
-        return asyncio.run(serve(args.data_dir, recover_existing=not args.no_recovery))
-    except Exception:
-        logging.exception("The local worker stopped unexpectedly")
-        return 1
+    keep_log(args.data_dir)
+    return run_worker(args.data_dir, recover_existing=not args.no_recovery)
 
 
 if __name__ == "__main__":

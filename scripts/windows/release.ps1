@@ -174,12 +174,15 @@ embedded bootloader, runtime-hook, hook, or packaging-support code that the inst
 does not enumerate. This provenance record is not a file-level inventory or distribution approval.
 "@ | Set-Content -LiteralPath (Join-Path $ReleaseRoot 'BUILD-PROVENANCE.txt') -Encoding utf8
     @'
-UNSIGNED RELEASE CANDIDATE
+UNSIGNED BUILD
 
-This executable has not been Authenticode-signed and may be blocked by Windows Smart App Control
-or enterprise Code Integrity policy. It is an internal preview, not a public-installation artifact,
-and must not be distributed. Signing alone is insufficient: third-party notice review and clean-
-profile verification remain open release gates.
+These programs carry no code signature. Windows shows a warning before it starts them, and Smart App
+Control or a company policy can block them. Compare the SHA-256 of the archive with the one that was
+published beside it. If they differ, do not start the programs.
+
+The licence texts of everything that is packed here are in _internal\licences. Qt and PySide6 are used
+under the LGPL 3.0: their files in _internal\PySide6 and _internal\shiboken6 may be replaced by other
+builds of the same version. Their sources are at https://download.qt.io/official_releases/.
 
 RUNTIME-SBOM.cdx.json records the frozen installed application runtime environment mirrored into
 this build, including the setuptools/pkg_resources runtime embedded in the package. The packaged

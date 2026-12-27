@@ -3,8 +3,8 @@
 [![Python 3.11–3.12](https://img.shields.io/badge/python-3.11–3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-GRANDE Alpha is a Windows desktop app and command line for trading research, paper trading and
-tightly limited broker execution. It runs on your own computer. Research and the paper demo need
+GRANDE Alpha is a Windows desktop app, an Android app and a command line for trading research, paper
+trading and tightly limited broker execution. It runs on your own device. Research and the paper demo need
 no broker account; connecting a broker and trading real money are separate steps that you approve.
 
 > [!WARNING]
@@ -13,23 +13,29 @@ no broker account; connecting a broker and trading real money are separate steps
 > yet been proven end to end with the broker.
 
 <p>
-  <img src="docs/images/agent-desk.png" width="71%" alt="Agent desk running the synthetic paper demo in the light theme">
-  <img src="docs/images/agent-desk-narrow.png" width="23%" alt="The same desk in a narrow window with the dark theme">
+  <img src="docs/images/agent-desk.webp" width="74%" alt="The paper demo on the PC, sped up. It starts with $1,000.00 of virtual money and ends with $999.57">
+  <img src="docs/images/phone.png" width="21.5%" alt="The end of the same paper demo in the Android app, in an emulator: $999.57 of virtual money">
 </p>
 
-*The paper demo in a wide and a narrow window. Prices and results are synthetic.*
+*The same paper demo on the PC (sped up) and in an Android emulator. The prices are random numbers, and this run ended with a loss.*
 
 ## Install
 
 You need Windows 10 or 11 and Python 3.11 or 3.12. In PowerShell, from the repository folder:
 
 ```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
 .\grande.ps1 setup
 .\grande.ps1 run
 ```
 
-`.\grande.ps1 install` also adds desktop and Start Menu shortcuts, and `.\grande.ps1 help` lists
-the other tasks.
+Windows blocks scripts by default; the first line allows them in this window only. After the setup you can also
+double-click **Start GRANDE Alpha.cmd**. `.\grande.ps1 install` adds desktop and Start Menu shortcuts, and
+`.\grande.ps1 help` lists the other tasks.
+
+The Android app must be [built from this source](android/README.md) too. It has the same ETF rule and limits, but no rule
+for single stocks. It was tested in an emulator only, not on a real phone and not with Robinhood; read
+[what differs](docs/USER_GUIDE.md#on-an-android-phone) first.
 
 ## First use
 
@@ -47,14 +53,14 @@ explains each step.
 ## What it does
 
 - **Paper trading** on synthetic prices or current broker quotes, with a saved journal.
-- **Trade history** of GRANDE's live orders or your Robinhood CSV exports, read on this PC only:
+- **Trade history** of GRANDE's live orders or your Robinhood CSV exports, read only on your device:
   realized results, trading costs of GRANDE's orders, and what the same money would have made in QQQ.
 - **Strategy comparison** of a few fixed rules against cash, after costs and on later dates.
 - **Daily trend study and decision log** in the command line, which score your own views later.
 - **Live stock and ETF sessions** through Robinhood, within one approved account, symbol list and
   set of limits.
-- **Optional AI**, off by default: chat with a local Ollama model, or connect an AI client for
-  research. Neither can approve trading or place an order.
+- **Optional AI**, off by default: chat with a local Ollama model, comments from such a model in paper
+  runs on broker quotes, or your own AI client for research. None can approve trading or place an order.
 
 ## Limits
 

@@ -203,6 +203,23 @@ class CredentialTokenStorage(TokenStorage):
         return found
 
 
+def forget_sign_in() -> dict:
+    """Remove the stored sign-in; refused while a worker runs, because it holds the sign-in in memory."""
+    lock = ProcessLock(data_dir() / "app.lock")
+    if not lock.acquire():
+        raise RuntimeError("The local worker is running; use session shutdown, then forget the sign-in")
+    # A refresh in another command would save the sign-in again after it was removed.
+    sign_in = ProcessLock(data_dir() / "sign-in.lock")
+    try:
+        if not sign_in.acquire():
+            raise RuntimeError("Another GRANDE Alpha command is renewing the sign-in; try again in a moment")
+        removed = CredentialTokenStorage().clear()
+    finally:
+        sign_in.release()
+        lock.release()
+    return {"stored_sign_in_removed": removed, "provider_access_revoked": False, "orders_cancelled": False}
+
+
 class StoredOAuthProvider(OAuthClientProvider):
     """Let the SDK refresh a cached sign-in instead of asking for a new browser login.
 

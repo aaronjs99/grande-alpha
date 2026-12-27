@@ -156,11 +156,13 @@ def read_journal(path: Path, *, session_id: str | None = None, before: int | Non
     result = {"sessions": [], "session": None, "fills": [], "fill_count": 0, "next_before": None,
               "_journal_path": str(source)}
     try:
-        source.stat()
+        if not source.stat().st_size:  # The first run is just creating it.
+            return result
     except FileNotFoundError:
         return result
     try:
-        with contextlib.closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True, timeout=5)) as db:
+        # Not mode=ro: after a crash in the middle of a save, SQLite must first undo the unfinished change.
+        with contextlib.closing(sqlite3.connect(f"{source.as_uri()}?mode=rw", uri=True, timeout=5)) as db:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
             summaries = {}

@@ -149,8 +149,7 @@ def failure_text(operation: str, error: BaseException) -> str:
         return ("Another session, or a check of an uncertain order, still holds this account. "
                 "Wait 30 seconds and try again; it can take up to two minutes")
     if isinstance(error, BrokerError):
-        return ("Broker connection or request failed; check the connection, or sign in again with Connect "
-                "(CLI: session connect --authenticate). See worker.log")
+        return "Broker connection or request failed; check the connection, or sign in again with Connect. See worker.log"
     return f"{operation[:64]} failed ({type(error).__name__}); see worker.log"
 
 
@@ -264,6 +263,8 @@ class LocalControlServer:
             response = await self._dispatch(request)
             writer.write(_encode(response))
             await writer.drain()
+        except ConnectionError:
+            pass  # The client did not wait for the answer.
         except (LocalControlError, asyncio.IncompleteReadError, TimeoutError):
             try:
                 writer.write(_encode(_error(None, "protocol", "Invalid control message")))
