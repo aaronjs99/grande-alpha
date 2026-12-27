@@ -30,13 +30,10 @@ SIGN_IN_PROMPT = (
     "within five minutes, then return here."
 )
 REVIEW_PROMPT = (
-    "The worker will verify the exact Agentic account and return the account, symbols, "
-    "time window, risk limits, allocation policy, and earnings thresholds."
+    "GRANDE checks the account with Robinhood and then lists here exactly what you would approve: account, symbols, "
+    "time window, limits and rules."
 )
-START_PROMPT = (
-    "Start stays locked until the worker has reviewed this exact candidate. "
-    "Final approval requires the displayed exact-scope phrase."
-)
+START_PROMPT = "Start stays locked until you have reviewed this exact setup. You approve it by typing the phrase shown."
 
 
 class _OptionLabel(QLabel):
@@ -84,7 +81,7 @@ class SessionPanelBuilder:
 
         cycle_heading = QLabel("Latest strategy check")
         cycle_heading.setObjectName("settingsDescription")
-        self.monitor_cycle = QLabel("No cycle reported yet")
+        self.monitor_cycle = QLabel("No check yet")
         self.monitor_cycle.setObjectName("dialogTitle")
         self.monitor_cycle.setWordWrap(True)
         self.monitor_cycle_time = QLabel("")
@@ -94,7 +91,7 @@ class SessionPanelBuilder:
 
         data_heading = QLabel("Market data")
         data_heading.setObjectName("settingsDescription")
-        self.monitor_data = QLabel("No market snapshot reported yet")
+        self.monitor_data = QLabel("No prices read yet")
         self.monitor_data.setWordWrap(True)
         self.monitor_idle = QLabel("")
         self.monitor_idle.setObjectName("settingsDescription")
@@ -143,13 +140,13 @@ class SessionPanelBuilder:
 
         self.limits_group = QGroupBox("2  Set limits")
         limits_layout = QVBoxLayout(self.limits_group)
-        self.limits_group.setToolTip("Choose a candidate. Edit setup changes its settings and saves a new copy.")
+        self.limits_group.setToolTip("Choose a setup file. Edit setup changes its settings and saves a new copy.")
 
         candidate_row = QHBoxLayout()
         self.candidate_edit = QLineEdit()
-        self.candidate_edit.setPlaceholderText("Choose or prepare a candidate (.json)")
+        self.candidate_edit.setPlaceholderText("Choose or prepare a setup (.json)")
         self.candidate_edit.setReadOnly(True)
-        self.candidate_edit.setAccessibleName("Strategy and limits candidate file")
+        self.candidate_edit.setAccessibleName("Session setup file")
         candidate_button = QPushButton("Choose…")
         candidate_button.clicked.connect(self._choose_candidate)
         candidate_row.addWidget(self.candidate_edit, 1)
@@ -166,7 +163,7 @@ class SessionPanelBuilder:
         limits_layout.addLayout(prepare_row)
 
         self.candidate_limits = QPlainTextEdit()
-        self.candidate_limits.setAccessibleName("Loaded candidate limits")
+        self.candidate_limits.setAccessibleName("Limits of the chosen setup")
         self.candidate_limits.setReadOnly(True)
         self.candidate_limits.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.candidate_limits.setMinimumHeight(154)
@@ -177,10 +174,10 @@ class SessionPanelBuilder:
         support_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self._setup_forms.append(support_form)
         self.authorization_edit = QLineEdit(str(self.data_dir / "mixed-authorization.json"))
-        self.authorization_edit.setAccessibleName("Local exact-scope authorization file")
+        self.authorization_edit.setAccessibleName("File that holds your approval")
         self.authorization_edit.textChanged.connect(self._review_input_changed)
         authorization_row = self._path_row(self.authorization_edit, self._choose_authorization)
-        support_form.addRow("Local permit", authorization_row)
+        support_form.addRow("Your approval", authorization_row)
         self.earnings_edit = QLineEdit(str(self.data_dir / "earnings.db"))
         self.earnings_edit.setAccessibleName("Local earnings observations database")
         self.earnings_edit.textChanged.connect(self._review_input_changed)
@@ -196,10 +193,10 @@ class SessionPanelBuilder:
         self.poll_seconds.setValue(5.0)
         self.poll_seconds.setSuffix(" s")
         self.poll_seconds.valueChanged.connect(self._review_input_changed)
-        support_form.addRow("Decision cadence", self.poll_seconds)
+        support_form.addRow("Check every", self.poll_seconds)
         limits_layout.addLayout(support_form)
 
-        self.candidate_state = QLabel("New session prepares a candidate. Choose an existing file to continue one.")
+        self.candidate_state = QLabel("New session prepares a setup. Choose an existing file to continue one.")
         self.candidate_state.setObjectName("settingsDescription")
         self.candidate_state.setWordWrap(True)
         limits_layout.addWidget(self.candidate_state)
@@ -248,7 +245,8 @@ class SessionPanelBuilder:
         self.research_button = QPushButton("Enable research MCP")
         self.research_button.clicked.connect(lambda: self._spawn(self._toggle_research()))
         paper_note = QLabel(
-            "Virtual money. Demo prices are synthetic; current quotes require Connect and an eligible account."
+            "Virtual money. Demo prices are random numbers; current quotes require Connect and an eligible account. "
+            "Paper uses test rules of its own, not the rules of a live session, so its results say nothing about one."
         )
         paper_note.setObjectName("settingsDescription")
         paper_note.setWordWrap(True)
@@ -285,6 +283,7 @@ class SessionPanelBuilder:
         research_layout.addLayout(paper_form)
         paper_buttons = QHBoxLayout()
         self.paper_start_button = QPushButton("Start virtual paper")
+        self.paper_start_button.setObjectName("primary")
         self.paper_start_button.clicked.connect(lambda: self._spawn(self._start_paper()))
         self.paper_stop_button = QPushButton("Stop paper")
         self.paper_stop_button.clicked.connect(lambda: self._spawn(self._stop_paper()))

@@ -47,7 +47,13 @@ from grande_alpha.ui.session_lifecycle import SessionWindowLifecycle
 from grande_alpha.ui.session_panels import REVIEW_PROMPT, START_PROMPT, SessionPanelBuilder
 from grande_alpha.ui.session_setup import SessionSetup
 from grande_alpha.ui.session_status import SessionStatus
-from grande_alpha.ui.themes import appearance_settings, apply_application_theme, current_theme, fit_screen
+from grande_alpha.ui.themes import (
+    appearance_settings,
+    apply_application_theme,
+    current_theme,
+    fit_screen,
+    level_labels,
+)
 
 
 class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SessionPanelBuilder, QMainWindow):
@@ -73,6 +79,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._status: dict[str, Any] = {"worker_reachable": False, "control_record": "unchecked"}
         self._last_worker_status: dict[str, Any] = {}
         self._refusal_day = ""  # The trading day of the last reported refusal.
+        self._logged_order = None  # The last order named in Activity.
         self._last_status_at: str | None = None
         self._status_epoch = 0
         self._review_result: dict[str, Any] | None = None
@@ -147,7 +154,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self.stop_button.setObjectName("stopAgent")
         self.stop_button.setMinimumHeight(32)
         self.stop_button.setAccessibleName("Stop trading and paper research")
-        self.stop_button.setToolTip("Fence new local submissions and stop research. Verify already-sent orders and holdings with the broker.")
+        self.stop_button.setToolTip("Sends no new orders and stops research. Check orders already sent and your holdings in the Robinhood app.")
         self.stop_button.clicked.connect(lambda: self._spawn(self._stop()))
         for button in (self.setup_button, self.chat_button, self.stop_button):
             row.addWidget(button)
@@ -258,6 +265,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
                 QFormLayout.RowWrapPolicy.WrapAllRows if width < 480
                 else QFormLayout.RowWrapPolicy.WrapLongRows
             )
+            level_labels(form, beside=width >= 480)
         self._reflow_grid(self.status_layout, self.status_cards, 1 if width < 560 else 2)
 
     def eventFilter(self, watched, event):  # noqa: N802 - Qt API
@@ -290,6 +298,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         stop = QAction("Stop trading", self)
         stop.triggered.connect(lambda: self._spawn(self._stop()))
         stop.setShortcut("Ctrl+Shift+S")
+        stop.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)  # Also while another window of the app is in front.
         session.addAction(stop)
         refresh = QAction("Refresh status", self)
         refresh.setShortcut("F5")
@@ -313,16 +322,16 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         compare.triggered.connect(self._show_strategy_comparison)
         help_menu = menu_bar.addMenu("Help")
         about = QAction("About GRANDE Alpha", self)
-        about.triggered.connect(
-            lambda: QMessageBox.information(
-                self,
-                "About GRANDE Alpha",
-                f"GRANDE Alpha {__version__}\n\n"
-                "This desktop is a local control panel for a separate user-owned worker. "
-                "It does not guarantee profits, fills, or availability.",
-            )
-        )
+        about.triggered.connect(self._show_about)
         help_menu.addAction(about)
+
+    def _show_about(self) -> None:
+        box = QMessageBox(QMessageBox.Icon.Information, "About GRANDE Alpha", f"GRANDE Alpha {__version__}\n\n"
+                          "This desktop is a local control panel for a separate user-owned worker. "
+                          "It does not guarantee profits, fills, or availability.", parent=self)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.setModal(False)  # STOP must stay within reach.
+        box.show()
 
     def _show_paper_journal(self) -> None:
         from grande_alpha.ui.paper_journal import PaperJournalDialog
@@ -344,7 +353,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         from grande_alpha.ui.strategy_comparison import StrategyComparisonDialog
         if self._strategy_dialog is None:
             self._strategy_dialog = StrategyComparisonDialog(self)
-        self._strategy_dialog.open()
+        self._strategy_dialog.show()  # Not modal: STOP must stay within reach.
         self._strategy_dialog.raise_()
 
     # ---------- Responsive layout ----------
@@ -460,8 +469,8 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
     def _render_review(self, review: dict[str, Any]) -> None:
         self.review_summary.setPlainText(review_text(review))
         self.start_summary.setText(
-            "Ready for exact-scope approval. Starting can submit real-money orders only within the "
-            "reviewed scope; it does not guarantee a trade or a profit."
+            "Ready for your approval. A started session sends real-money orders, but only within these terms. "
+            "It guarantees neither a trade nor a profit."
         )
         self._refresh_controls()
 
@@ -511,11 +520,11 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
                 # pipe delivery. Reapply it after Start returns so Stop wins.
                 result = await self._request("stop", {}, timeout_seconds=8)
                 self._apply_status(result)
-                self._log("warning", "Start completed during Stop; the stop fence was reapplied.")
+                self._log("warning", "STOP was pressed while the session started, so it was stopped again.")
                 return
             self._worker_seen = True
             self._apply_status(result)
-            self._log("success", "Session started. The worker will abstain outside its exact rules.")
+            self._log("success", "Session started. GRANDE trades only within the terms you approved.")
         except Exception as error:
             self._show_error(f"Session did not start: {error}")
         finally:
@@ -540,7 +549,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             else:
                 self._log(
                     "warning",
-                    "Trading stopped. New local submissions are fenced; verify broker orders and holdings separately.",
+                    "Trading stopped. GRANDE sends no new orders. Check open orders and holdings in the Robinhood app.",
                 )
         except Exception as error:
             try:
@@ -548,12 +557,13 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
                 self._apply_disconnected_status(fallback)
                 self._log(
                     "warning",
-                    "Worker IPC was unavailable. The durable local stop fence was written; broker orders and holdings are unverified.",
+                    "The background worker did not answer. The stop is saved, so it sends no new orders; check orders and "
+                    "holdings in the Robinhood app.",
                 )
             except Exception as fallback_error:
                 self._show_error(
-                    f"Stop could not be confirmed ({error}); local fence also failed ({fallback_error}). "
-                    "Use the broker directly now."
+                    f"The stop could be neither confirmed ({error}) nor saved ({fallback_error}). "
+                    "Stop your orders in the Robinhood app now."
                 )
         finally:
             self._stop_in_flight = False

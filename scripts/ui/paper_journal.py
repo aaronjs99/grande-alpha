@@ -77,6 +77,8 @@ class PaperJournalDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         for index, width in enumerate((50, 170, 150, 65, 110, 115, 120)):
             self.table.setColumnWidth(index, width)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.table.horizontalHeader().setStretchLastSection(True)
         box.addWidget(self.table, 1)
         self.status = _label('No journal loaded')
         box.addWidget(self.status)

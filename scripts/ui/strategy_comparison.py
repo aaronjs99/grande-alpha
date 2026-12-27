@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.research.strategy_selection import compare_strategies, load_strategy_dataset
-from grande_alpha.ui.themes import fit_screen
+from grande_alpha.ui.themes import fill_width, fit_screen
 
 
 class StrategyComparisonDialog(QDialog):
@@ -67,8 +67,7 @@ class StrategyComparisonDialog(QDialog):
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(0, 200)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.table.setAccessibleName("Development-period strategy comparison")
         box.addWidget(self.table, 1)
         self.status = QLabel("Virtual research only. The current paper and broker settings stay under their existing controls.")
@@ -120,9 +119,17 @@ class StrategyComparisonDialog(QDialog):
             dialog = HistoryDownloadDialog(self)
             self._download_dialog = dialog
             dialog.history_ready.connect(self._download_ready)
-            dialog.finished.connect(lambda _result: setattr(self, "_download_dialog", None))
+            dialog.finished.connect(self._download_closed)
             dialog.finished.connect(dialog.deleteLater)
-        self._download_dialog.open()
+            self.choose.setEnabled(False)
+            self.run_button.setEnabled(False)
+        self._download_dialog.show()  # Not modal: STOP must stay within reach.
+        self._download_dialog.raise_()
+
+    def _download_closed(self, _result):
+        self._download_dialog = None
+        self.choose.setEnabled(True)
+        self.run_button.setEnabled(self.path is not None)
 
     def _download_ready(self, path):
         if not self._closed:
@@ -131,6 +138,14 @@ class StrategyComparisonDialog(QDialog):
             self.source.setText(path.name)
             self.status.setText("Saved history ready. Compare to check coverage, costs and later test dates.")
             self.run_button.setEnabled(True)
+
+    def _fit_table(self):
+        fill_width(self.table, 200)
+        self.table.resizeRowsToContents()
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._fit_table()
 
     def showEvent(self, event):
         self._closed = False
@@ -193,16 +208,16 @@ class StrategyComparisonDialog(QDialog):
                     "\n".join(row["rejection_reasons"]) or "Passed development screen")
                 item.setToolTip(explanation)
                 self.table.setItem(index, column, item)
-        self.table.resizeRowsToContents()
+        self._fit_table()
         dataset, split = report["dataset"], report["split"]
         self.summary.setText(f"{dataset['sessions']} sessions · {dataset['interval']} · development {split['development_start'][:10]} to {split['development_end'][:10]}")
         selected = report["selected_for_holdout"]
         result = report["holdout"]["base"]["return_pct"]
-        outcome = "Cash retained: no rule passed the after-cost screen" if selected == "cash" else (
+        outcome = "Keep cash: no rule passed the test after costs" if selected == "cash" else (
             f"{selected.replace('_', ' ')}: later test {result:+.2f}% · research screen passed"
             if report["holdout"]["passed"] else
-            f"Cash retained: {selected.replace('_', ' ')} failed the later test ({result:+.2f}%)")
-        caveat = ("data rights and provenance need review" if not dataset.get("provenance_verified") else
+            f"Keep cash: {selected.replace('_', ' ')} failed the later test ({result:+.2f}%)")
+        caveat = ("check where these prices come from and that you may use them" if not dataset.get("provenance_verified") else
                   "further validation required")
         self.status.setText(f"{outcome}.\nResearch only · {caveat}.")
         self.status.setToolTip("\n".join(report["blockers"]))

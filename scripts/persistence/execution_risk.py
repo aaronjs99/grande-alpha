@@ -127,7 +127,7 @@ class ExecutionRiskMethods:
                 peak = max(peak, row["peak_pnl"])
                 limit = min(limit, row["loss_limit"])
                 latched = bool(row["loss_latched"])
-            latched = latched or peak - pnl >= limit
+            latched = latched or peak - pnl >= limit - 1e-8  # Sums of cents are not exact.
             self._connection.execute(
                 "INSERT INTO mixed_daily_pnl VALUES(?,?,?,?,?,?) "
                 "ON CONFLICT(account_number,et_date) DO UPDATE SET "

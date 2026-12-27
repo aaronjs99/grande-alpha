@@ -43,18 +43,18 @@ class SessionSetup:
 
     def _choose_candidate(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Choose strategy and limits candidate", str(self.data_dir), "JSON files (*.json)"
+            self, "Choose a session setup", str(self.data_dir), "JSON files (*.json)"
         )
         if path:
             self.candidate_edit.setText(path)
             self._load_candidate(Path(path))
 
     def _load_candidate(self, path: Path) -> None:
-        self._invalidate_review("Candidate changed")
+        self._invalidate_review("Setup changed")
         self._candidate_ready = False
         try:
             if not path.is_file() or path.stat().st_size > 65_536:
-                raise ValueError("Choose an existing candidate no larger than 64 KiB")
+                raise ValueError("Choose an existing setup no larger than 64 KiB")
             document = load_json(path, max_bytes=65_536)
             check_candidate_shape(document)
             scope = document["scope"]
@@ -68,17 +68,17 @@ class SessionSetup:
             try:
                 validate_candidate(document)
                 self._candidate_ready = True
-                self.candidate_state.setText(f"Loaded {symbols}. Ready for Review after connecting. Edit setup saves a new copy.")
+                self.candidate_state.setText(f"Loaded {symbols}. Next: connect, then review the exact session. Edit setup saves a new copy.")
             except ValueError as error:
-                self.candidate_state.setText(f"Draft · Edit setup to complete this candidate. {error}")
-            self._invalidate_review("Candidate loaded")
+                self.candidate_state.setText(f"Draft · choose Edit setup to complete it. {error}")
+            self._invalidate_review("Setup loaded")
             self._clear_banner()
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
             self._candidate_document = None
             self._candidate_ready = False
             self.candidate_limits.clear()
-            self.candidate_state.setText("Candidate not ready.")
-            self._show_error(f"Could not load the candidate: {error}")
+            self.candidate_state.setText("The setup is not ready.")
+            self._show_error(f"Could not load the setup: {error}")
         finally:
             self._refresh_controls()
 
@@ -89,7 +89,7 @@ class SessionSetup:
     def _choose_authorization(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Choose local permit file",
+            "Choose where your approval is saved",
             self.authorization_edit.text() or str(self.data_dir / "mixed-authorization.json"),
             "JSON files (*.json)",
         )

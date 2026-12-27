@@ -47,16 +47,12 @@ def add_config_commands(root_commands) -> None:
     import_legacy.add_argument("--json", action="store_true")
     import_legacy.set_defaults(func=command_config_import_legacy)
 
-    from grande_alpha.interfaces.cli.research_commands import command_glossary, command_plans
+    from grande_alpha.interfaces.cli.research_commands import command_glossary
 
     glossary = commands.add_parser("glossary", help="Search definitions of trading and research terms")
     glossary.add_argument("query", nargs="?")
     output_options(glossary)
     glossary.set_defaults(func=command_glossary)
-
-    plans = commands.add_parser("plans", help="Show the free Community entitlement and truthful Pro roadmap")
-    output_options(plans)
-    plans.set_defaults(func=command_plans)
 
 
 def command_config_show(args: argparse.Namespace) -> int:

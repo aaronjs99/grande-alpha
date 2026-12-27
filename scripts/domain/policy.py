@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from grande_alpha.domain.market_calendar import REGULAR_OPEN, regular_session_times
+from grande_alpha.domain.market_calendar import EARLY_CLOSE, REGULAR_OPEN, regular_session_times
 from grande_alpha.domain.market_models import Regime, Signal
 
 EASTERN = ZoneInfo("America/New_York")
@@ -59,9 +59,10 @@ def session_bounds(timestamp: datetime, market_hours: str) -> tuple[datetime, da
             datetime.combine(trade_date, closed_at, tzinfo=EASTERN),
         )
     if market_hours == "extended_hours":
+        shortened = regular_session_times(trade_date)[1] == EARLY_CLOSE
         return (
             datetime.combine(trade_date, time(7, 0), tzinfo=EASTERN),
-            datetime.combine(trade_date, time(20, 0), tzinfo=EASTERN),
+            datetime.combine(trade_date, time(17 if shortened else 20, 0), tzinfo=EASTERN),
         )
     if market_hours == "all_day_hours":
         closed = datetime.combine(trade_date, time(20, 0), tzinfo=EASTERN)

@@ -7,6 +7,9 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
 
 # Price history needs six samples within its 30-minute warm-up.
 MAX_POLL_SECONDS = 360
@@ -28,6 +31,19 @@ class WorkerState:
         if not 0 < self.poll_seconds <= MAX_POLL_SECONDS:
             raise RuntimeError(f"The reviewed decision interval is longer than {MAX_POLL_SECONDS} seconds; "
                                "review again with a shorter one")
+
+
+def left_behind(connection: sqlite3.Connection) -> dict[str, Any]:
+    """What GRANDE's own records call open or held at the broker. While no session runs, nothing manages it."""
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE name='equity_v1_fills'").fetchone() is None:
+        return {"order_unresolved": False, "held": []}
+    return {
+        "order_unresolved": connection.execute(
+            "SELECT 1 FROM equity_v1_intents WHERE state IN ('submitting','unknown','open')").fetchone() is not None,
+        "held": [f"{quantity:.6f} {symbol}" for symbol, quantity in connection.execute(
+            "SELECT symbol,SUM(CASE side WHEN 'buy' THEN quantity ELSE -quantity END) AS held FROM equity_v1_fills "
+            "GROUP BY account,symbol HAVING held*MAX(price)>?", (RESIDUE_USD,))],
+    }
 
 
 class WorkerControlStore:
@@ -59,6 +75,10 @@ class WorkerControlStore:
 
     def close(self) -> None:
         self._db.close()
+
+    def left_behind(self) -> dict[str, Any]:
+        with self._lock:
+            return left_behind(self._db)
 
     def current(self) -> WorkerState:
         with self._lock:

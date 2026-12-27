@@ -112,7 +112,7 @@ def command_daily_compare(args: argparse.Namespace) -> int:
           _number(row["annual_turnover"], "x")] for row in report["rules"]], args.width))
     print("\nDid the timing add anything over holding the same average exposure?")
     print(format_table(
-        ["Rule", "Excess/yr", "At 3x cost", "Positive blocks", "Adjusted p", "Conclusion"],
+        ["Rule", "Log excess/yr", "At 3x cost", "Positive blocks", "Adjusted p", "Conclusion"],
         [[row["rule"], _number(row["annual_log_excess_pct"], "%", sign=True),
           _number(row["annual_log_excess_3x_cost_pct"], "%", sign=True), f"{row['positive_blocks']}/{row['blocks']}",
           f"{row['adjusted_p_value']:.3f}", row["conclusion"]] for row in report["timing_tests"]], args.width))

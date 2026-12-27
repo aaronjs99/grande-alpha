@@ -8,7 +8,7 @@ from pathlib import Path
 
 from grande_alpha.configuration.config import data_dir
 from grande_alpha.execution.candidate_profile import candidate_template
-from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError
+from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError, WorkerNotRunning
 from grande_alpha.execution.worker_process import launch_worker
 from grande_alpha.execution.worker_status import (
     current_worker_status,
@@ -132,11 +132,12 @@ def command_worker_run(args) -> int:
     _show(review)
     phrase = f"AUTHORIZE {review['scope_digest']}"
     _approval(
-        "This approval permits real-money autonomous orders within the displayed account, symbols and limits. "
+        ("Approving also withdraws your earlier approval, which was for another setup, account or trading rule. "
+         if review["replaces_approval"] else "") + "This approval permits real-money autonomous orders within the displayed account, symbols and limits. "
         "Stop or revoke remains available; broker orders already sent may still fill.",
         phrase,
     )
-    client.request("authorize", {"phrase": phrase})
+    client.request("authorize", {"phrase": phrase, "withdraw_earlier": review["replaces_approval"]})
     _show(client.request("start", {"scope_digest": review["scope_digest"],
                                    "expected_generation": review["generation"]}))
     return 0
@@ -170,8 +171,8 @@ def command_worker_control(args) -> int:
         client = _client(launch=False)
         try:
             status = client.request("status", {}, timeout_seconds=3)
-        except (LocalControlError, OSError, TimeoutError):
-            _show(disconnected_worker_status(data_dir()))
+        except (LocalControlError, OSError, TimeoutError) as error:
+            _show(disconnected_worker_status(data_dir(), absent=isinstance(error, WorkerNotRunning)))
             return 1
         _show_status(status)
         return 0

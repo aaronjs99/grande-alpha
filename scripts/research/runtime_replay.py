@@ -186,11 +186,7 @@ class RuntimeObservationReplayEngine:
             )
             for fill in replay.fills
         ]
-        closed_pnl = [
-            fill.realized_pnl
-            for fill in converted_fills
-            if fill.realized_pnl is not None
-        ]
+        closed_pnl = [value for session in replay.session_states for value in session.closed_pnl]
         wins = [value for value in closed_pnl if value > 0]
         losses = [value for value in closed_pnl if value < 0]
         gross_profit, gross_loss = sum(wins), abs(sum(losses))
@@ -207,9 +203,7 @@ class RuntimeObservationReplayEngine:
             if curve[index - 1].equity > 0
         ]
         bar_minutes = interval_minutes(bundle.interval)
-        annualization = math.sqrt(
-            max(1.0, 252 * session_minutes(self.config.market_hours) / bar_minutes)
-        )
+        annualization = math.sqrt(252 * math.ceil(session_minutes(self.config.market_hours) / bar_minutes))
         max_drawdown, max_drawdown_bars = SandboxReplayEngine._drawdown(curve)
         first, last = bundle.frames[0], bundle.frames[-1]
         state = replay.final_state

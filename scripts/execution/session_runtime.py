@@ -178,6 +178,8 @@ class BrokerSessionRuntime:
 
     async def review(self, payload: dict) -> dict:
         scope, policy, thresholds = _read_candidate(payload["candidate_path"])
+        if scope.expires_at is not None and scope.expires_at <= utc_now():
+            raise RuntimeError("The time window of this setup has ended; choose Edit setup and set a later end")
         if not self.connected:
             await self.connect(True)
         await self._verify_live_account(scope.account_number)
@@ -212,7 +214,7 @@ class BrokerSessionRuntime:
     def _check_reviewed_candidate(self, state: WorkerState) -> None:
         scope, policy, thresholds = _read_candidate(state.candidate_path)
         if scope.account_number != state.account or mixed_candidate_digest(scope, policy, thresholds) != state.scope_digest:
-            raise RuntimeError("Reviewed candidate or account changed")
+            raise RuntimeError("The setup, the account or GRANDE's trading rule changed after the review; review and approve again")
 
     def permit(self, state: WorkerState) -> bool:
         self._check_reviewed_candidate(state)
@@ -404,6 +406,8 @@ class BrokerSessionRuntime:
         """List every sign that the uncertain order may exist at the broker."""
         reasons = []
         since = datetime.fromisoformat(ticket["created_at"]) - RESOLVE_CLOCK_SKEW
+        # After a day a finished order is judged by the holdings below: the owner may have traded the difference.
+        recent = utc_now() - datetime.fromisoformat(ticket["submitted_at"]) < RESOLVE_ACCEPTED_AGE
         bound = ledger.bound_order_ids(account)
         if len({order.order_id for order in orders}) != len(orders):
             reasons.append("The broker returned duplicate order identities")
@@ -412,8 +416,8 @@ class BrokerSessionRuntime:
                     or ticket["ref"] in {str(order.raw.get(key)) for key in ("ref_id", "client_order_id", "client_id")}):
                 reasons.append("The broker has an order with this reference; start trading to reconcile it")
             elif (order.symbol == ticket["symbol"] and order.side == ticket["side"] and order.order_id not in bound
-                  and (not order_is_terminal(order) or order.created_at is None or order.created_at.tzinfo is None
-                       or order.created_at >= since)):
+                  and (not order_is_terminal(order) or recent and (
+                      order.created_at is None or order.created_at.tzinfo is None or order.created_at >= since))):
                 reasons.append(f"A {order.state} {order.side} order for {order.symbol} at the broker may be this one")
         inventory = ledger.inventory(account)
         if len({position.symbol for position in positions}) != len(positions):
@@ -549,12 +553,17 @@ class BrokerSessionRuntime:
                     return snapshot
 
                 def record_cycle(result: dict) -> None:
+                    now, before = utc_now().isoformat(), self.last_cycle
                     self.last_cycle = {
                         "status": str(result.get("status", "COMPLETED")),
                         "submitted": result.get("submitted") is True,
                         "reasons": [str(reason) for reason in result.get("reasons", [])],
-                        "at": utc_now().isoformat(),
+                        "at": now,
                         "spare_cash": engine.spare_cash,
+                        # Kept until the next order, so that a desktop that asks rarely still sees it.
+                        "order": engine.last_order,
+                        "holdings": ledger.inventory(scope.account_number),
+                        "unread_since": (before.get("unread_since") or now) if result.get("status") == "READ_UNAVAILABLE" else None,
                     }
 
                 await run_cycles(
@@ -565,6 +574,8 @@ class BrokerSessionRuntime:
                 )
             finally:
                 self._running = False
+                if engine.last_order is not None:  # Also one that was still on its way when the session ended.
+                    self.last_cycle = {**self.last_cycle, "order": engine.last_order}
 
     async def close(self) -> None:
         self._closing = True

@@ -33,10 +33,11 @@ from grande_alpha.execution.candidate_profile import (
 )
 from grande_alpha.execution.equity_execution import symbol_valid
 from grande_alpha.strategy.mixed_portfolio import ETFS, AllocationPolicy
-from grande_alpha.ui.themes import fit_screen
+from grande_alpha.ui.themes import fit_screen, level_labels
 
 # A field in an accepted 64 KiB candidate must fit without silent truncation.
 MAX_FIELD_CHARS = 65_536
+DRAFT_NOTE = "An unfinished setup is saved as a draft. Complete it before the review."
 
 SESSION_FIELDS = (
     ("account_number", "Robinhood account number", "text"),
@@ -45,9 +46,9 @@ SESSION_FIELDS = (
     ("expires_at", "Expires at (optional)", "time"),
     ("max_order_usd", "Dollars per order", "number"),
     ("max_exposure_usd", "Total exposure ($)", "number"),
-    ("max_daily_notional_usd", "Daily traded amount ($)", "number"),
+    ("max_daily_notional_usd", "Daily traded amount ($), then only sales", "number"),
     ("max_daily_loss_usd", "Daily loss stop ($)", "number"),
-    ("max_orders", "Orders per day", "integer"),
+    ("max_orders", "Orders per day, then only sales", "integer"),
     ("max_orders_per_minute", "Orders per minute", "integer"),
     ("max_spread_bps", "Maximum spread (basis points)", "number"),
     ("max_quote_age_seconds", "Maximum quote age (seconds)", "number"),
@@ -61,7 +62,7 @@ POLICY_LABELS = {
     "max_sector_fraction": "Maximum sector fraction",
     "max_gross_leverage_proxy": "Maximum leverage proxy",
     "volatility_floor": "Volatility floor",
-    "max_daily_volatility": "Maximum daily volatility",
+    "max_daily_volatility": "Maximum daily volatility (funds: of QQQ)",
     "min_regime_confidence": "Minimum regime confidence",
     "max_spread_bps": "Maximum strategy spread (basis points)",
     "max_signal_age_seconds": "Maximum signal age (seconds)",
@@ -112,7 +113,7 @@ class CandidateEditor(QDialog):
         self.setMinimumSize(340, 440)
         fit_screen(self, 610, 730)
         layout = QVBoxLayout(self)
-        note = QLabel("Prepare a candidate. Review and Start happen separately.")
+        note = QLabel("Set the limits here. You review and start the session afterwards.")
         note.setWordWrap(True)
         layout.addWidget(note)
         self._forms = []
@@ -140,6 +141,7 @@ class CandidateEditor(QDialog):
                 if kind == "time"
                 else "Required"
             )
+            control.textEdited.connect(lambda _text: self.status.setText(DRAFT_NOTE))  # An example's sums no longer hold.
             self.inputs[key] = control
             self._add_field(form, label, control)
             if key == "allowed_symbols":
@@ -188,7 +190,7 @@ class CandidateEditor(QDialog):
                 control.setMaxLength(MAX_FIELD_CHARS)
                 controls[key] = control
                 self._add_field(rules, label, control)
-        self.status = QLabel("Unfilled candidates are saved as drafts. Complete them before Review.")
+        self.status = QLabel(DRAFT_NOTE)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         row = QHBoxLayout()
@@ -201,7 +203,7 @@ class CandidateEditor(QDialog):
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
-        self.save_button = QPushButton("Save candidate…")
+        self.save_button = QPushButton("Save setup…")
         self.save_button.setObjectName("primary")
         self.save_button.setDefault(True)
         self.save_button.clicked.connect(self._choose_save)
@@ -237,6 +239,7 @@ class CandidateEditor(QDialog):
                     control = item.widget()
                     control.ensurePolished()
                     control.setMinimumHeight(control.sizeHint().height())
+            level_labels(form, beside=self.width() >= 480)
         super().resizeEvent(event)
 
     @staticmethod
@@ -365,7 +368,7 @@ class CandidateEditor(QDialog):
         if self.source_path is not None:
             default = self.source_path.with_name(f"{self.source_path.stem}-edited.json")
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save session candidate", str(default), "JSON files (*.json)",
+            self, "Save session setup", str(default), "JSON files (*.json)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if not path:
@@ -376,7 +379,7 @@ class CandidateEditor(QDialog):
             overwrite = (
                 QMessageBox.question(
                     self,
-                    "Replace candidate copy?",
+                    "Replace this setup?",
                     f"Replace {target.name}?",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No,

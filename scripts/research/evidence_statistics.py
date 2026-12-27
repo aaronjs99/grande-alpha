@@ -116,7 +116,7 @@ def forced_flatten_count(result: SandboxResult) -> int:
 def random_entry_control(
     bundle: HistoricalBundle,
     config: SandboxConfig,
-    strategy_return_pct: float,
+    strategy: SandboxResult,
     trials: int = 100,
     replay_runner: SandboxReplayRunner | None = None,
 ) -> float:
@@ -131,8 +131,11 @@ def random_entry_control(
             ).return_pct
             for _ in range(trials)
         ]
-        return _percentile_rank(returns, strategy_return_pct)
+        return _percentile_rank(returns, strategy.return_pct)
 
+    buys = [fill.quantity * fill.price for fill in strategy.fills if fill.side == "buy"]
+    if buys:
+        config = replace(config, order_notional=sum(buys) / len(buys))
     grouped = _sessions(bundle)
     hold_bars = max(1, round(config.max_hold_minutes / interval_minutes(bundle.interval)))
     returns = []
@@ -147,7 +150,7 @@ def random_entry_control(
                 entries = min(entries, settled_tranches)
             choices = sorted(rng.sample(range(1, len(frames) - 1), min(entries, len(frames) - 2)))
             for entry_index in choices:
-                exit_index = min(len(frames) - 1, entry_index + hold_bars)
+                exit_index = min(len(frames) - 1, entry_index + hold_bars - 1)
                 alias = "TQQQS" if rng.random() < 0.5 else "SQQQS"
                 entry = frames[entry_index].bar_for_alias(alias).open
                 exit_price = frames[exit_index].bar_for_alias(alias).close
@@ -156,7 +159,7 @@ def random_entry_control(
                 costs += 2 * config.commission_per_order
                 pnl += gross - costs
         returns.append(pnl / config.initial_cash * 100.0)
-    return _percentile_rank(returns, strategy_return_pct)
+    return _percentile_rank(returns, strategy.return_pct)
 
 
 def _random_runtime_signals(

@@ -7,9 +7,10 @@ import asyncio
 import getpass
 import json
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
+from grande_alpha.configuration.config import data_dir
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings import screen, template
 from grande_alpha.data.earnings_feed import (
@@ -19,6 +20,13 @@ from grande_alpha.data.earnings_feed import (
     load_api_key,
     store_api_key,
 )
+
+
+def _announcement(value: str) -> datetime:
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("write the time like 2026-10-29T16:30-04:00") from None
 
 
 def add_earnings_commands(data_commands) -> None:
@@ -46,31 +54,16 @@ def add_earnings_commands(data_commands) -> None:
     key_delete = commands.add_parser("key-delete", help="Remove the stored API key")
     key_delete.set_defaults(func=command_earnings_key_delete)
 
-    fact = commands.add_parser("record-fact", help="Bind one normalized fact to a raw response")
-    fact.add_argument("--database", required=True)
-    fact.add_argument("--input", required=True)
-    fact.set_defaults(func=command_earnings_record_fact)
-
-    normalize = commands.add_parser(
-        "normalize", help="Extract one exact quarterly EPS fact from a stored raw response"
+    report = commands.add_parser(
+        "add-report", help="Enter a report, so that a live session allowed to trade the stock may buy it"
     )
-    normalize.add_argument("--database", required=True)
-    normalize.add_argument("--source-sha", required=True)
-    normalize.add_argument("--kind", choices=("actual", "consensus"), required=True)
-    normalize.add_argument("--period", required=True, help="Exact fiscal ending date from the provider")
-    normalize.add_argument("--basis", required=True, help="Explicit accounting/estimate basis label")
-    normalize.add_argument("--currency", required=True)
-    normalize.set_defaults(func=command_earnings_normalize_fact)
-
-    verify = commands.add_parser("verify-event", help="Verify an event against stored provider facts")
-    verify.add_argument("--database", required=True)
-    verify.add_argument("--input", required=True)
-    verify.set_defaults(func=command_earnings_verify_event)
-
-    import_event = commands.add_parser("import-event", help="Store a provider-verified earnings event")
-    import_event.add_argument("--database", required=True)
-    import_event.add_argument("--input", required=True)
-    import_event.set_defaults(func=command_earnings_import_event)
+    report.add_argument("--database", default=str(data_dir() / "earnings.db"),
+                        help="Earnings database of the session (default: the one that the desktop uses)")
+    report.add_argument("--symbol", required=True)
+    report.add_argument("--announced-at", required=True, type=_announcement,
+                        help="When the company published the report, with its UTC offset, "
+                             "such as 2026-10-29T16:05-04:00")
+    report.set_defaults(func=command_earnings_add_report)
 
 
 def command_earnings_screen(args: argparse.Namespace) -> int:
@@ -132,38 +125,15 @@ def command_earnings_key_delete(args: argparse.Namespace) -> int:
     return 0
 
 
-def command_earnings_record_fact(args: argparse.Namespace) -> int:
-    fact = load_json(Path(args.input), max_bytes=64_000)
+def command_earnings_add_report(args: argparse.Namespace) -> int:
+    if not Path(args.database).is_file():
+        raise ValueError(f"No earnings database at {args.database}")
     with closing(EarningsObservationStore(Path(args.database))) as store:
-        digest = store.record_fact(fact)
-    print(json.dumps({"recorded": True, "fact_sha256": digest}, indent=2))
-    return 0
-
-
-def command_earnings_normalize_fact(args: argparse.Namespace) -> int:
-    with closing(EarningsObservationStore(Path(args.database))) as store:
-        digest = store.normalize_fact(
-            args.source_sha,
-            kind=args.kind,
-            fiscal_period=args.period,
-            basis=args.basis,
-            currency=args.currency,
-        )
-    print(json.dumps({"recorded": True, "fact_sha256": digest}, indent=2))
-    return 0
-
-
-def command_earnings_verify_event(args: argparse.Namespace) -> int:
-    event = load_json(Path(args.input), max_bytes=128_000)
-    with closing(EarningsObservationStore(Path(args.database))) as store:
-        verified = store.verify_event(event)
-    print(json.dumps({"verified": verified, "authority_granted": False}, indent=2))
-    return 0 if verified else 2
-
-
-def command_earnings_import_event(args: argparse.Namespace) -> int:
-    event = load_json(Path(args.input), max_bytes=128_000)
-    with closing(EarningsObservationStore(Path(args.database))) as store:
-        store.record_event(event)
-    print(json.dumps({"stored": True, "event_id": event["event_id"]}, indent=2))
+        event = store.add_report(args.symbol.upper(), args.announced_at, data_dir() / "market_v1.db")
+    print(json.dumps({
+        "stored": True, "symbol": event["symbol"], "announced_at": args.announced_at.isoformat(),
+        "quarter_ended": event["actual_period"], "estimate": event["consensus_eps"], "result": event["actual_eps"],
+        "price_before_report": round(event["reference_price"], 4),
+        "price_after_report": round(event["post_price"], 4),
+    }, indent=2))
     return 0

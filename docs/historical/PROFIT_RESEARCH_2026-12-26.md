@@ -72,8 +72,8 @@ Even with dividends, QQQ needed almost 15 years to regain its peak of March 2000
   for TQQQ and SQQQ. The 2 bps above are cautious; at the reported cost the live rule gained or lost
   nothing that can be told from zero.
 - A cash account reuses sale money on the next day, which limits the live rule to about ten orders a
-  day. For orders of 20 % of the account, that costs about $10 to $17 a year per $1,000 at the reported
-  cost.
+  day. For orders of 20 % of the account, that costs about $15 to $30 a year per $1,000 at the reported
+  cost. (Corrected on 2026-12-27: the first version said $10 to $17.)
 - Limit orders did not lower the cost of small orders. Avoiding the first and last five minutes would
   change little, because the live rule sends under 4 % of its orders then.
 - Idle cash in a T-bill fund earned about 4 % at the time, or about $32 a year per $1,000 if 80 % of the

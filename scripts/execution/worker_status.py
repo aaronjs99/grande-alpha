@@ -12,6 +12,17 @@ from pathlib import Path
 from typing import Any
 
 from grande_alpha import __version__
+from grande_alpha.execution.worker_control import left_behind
+
+
+def leftover_text(status: dict[str, Any]) -> str:
+    """Name what past sessions left at the broker; empty when GRANDE's records hold nothing open."""
+    if status.get("order_unresolved") is True:
+        return ("An order was open or its outcome unknown when trading stopped. Check your orders and holdings in the "
+                "Robinhood app.")
+    if status.get("held"):
+        return f"GRANDE recorded {', '.join(status['held'])} as held. No session manages that now."
+    return ""
 
 
 def outdated_worker(status: dict[str, Any]) -> str:
@@ -56,16 +67,19 @@ def _recorded_intent(connection: sqlite3.Connection) -> tuple[int, bool]:
     return generation, bool(running)
 
 
-def _disconnected_status(
-    record: str, intent: tuple[int, bool] | None = None, *, error: str = ""
-) -> dict[str, Any]:
+def _disconnected_status(record: str, intent: tuple[int, bool] | None = None, *, absent: bool = False,
+                         behind: dict[str, Any] | None = None, error: str = "") -> dict[str, Any]:
     generation, recorded_running = intent if intent is not None else (None, None)
+    behind = behind or {"order_unresolved": False, "held": []}
     stop_recorded = recorded_running is False
     if stop_recorded:
         phase = "Local stop recorded"
         guidance = (
-            "A local stop fence is recorded. Worker activity and broker orders remain unverified. "
-            "Refresh status to retry the worker; verify orders and holdings at the broker."
+            "Trading was stopped on this computer, but the background worker does not answer, so its activity is "
+            "unverified. Refresh status to retry the worker; verify orders and holdings at the broker."
+            if not absent else
+            " ".join(filter(None, ("Trading was stopped on this computer. Connect to continue.", leftover_text(behind),
+                                   "Orders and holdings were not checked since; verify them at the broker.")))
         )
     elif record == "missing":
         phase = "No worker record"
@@ -77,7 +91,8 @@ def _disconnected_status(
         phase = "Unknown — worker unreachable"
         guidance = (
             "The worker may still be active. Refresh status to retry, or press STOP in the desktop or "
-            "run `session stop` to record a local stop fence. Verify orders and holdings at the broker."
+            "run `session stop` to record a local stop fence. After a crash, `session resume` continues a saved "
+            "session. Verify orders and holdings at the broker."
         )
     return {
         "worker_reachable": False,
@@ -89,6 +104,9 @@ def _disconnected_status(
         "recorded_running": recorded_running,
         "generation": generation,
         "local_stop_recorded": stop_recorded,
+        **behind,
+        # Nothing can be running or open: no worker exists, or none was ever started.
+        "idle": record == "missing" or stop_recorded and absent and not behind["order_unresolved"],
         "broker_verified": False,
         "orders_cancelled": False,
         "guidance": guidance,
@@ -96,20 +114,22 @@ def _disconnected_status(
     }
 
 
-def disconnected_worker_status(data_dir: Path) -> dict[str, Any]:
+def disconnected_worker_status(data_dir: Path, *, absent: bool = False) -> dict[str, Any]:
     """Read intent without initializing records, connecting a broker or granting authority.
 
+    Say with `absent` that no worker process exists, not only that none answered.
     SQLite may create WAL sidecars to coordinate with a concurrent writer.
     """
     try:
         path = _existing_database(data_dir)
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.25)) as connection:
             intent = _recorded_intent(connection)
+            behind = left_behind(connection)
     except FileNotFoundError:
         return _disconnected_status("missing")
     except (OSError, sqlite3.Error, RuntimeError) as error:
         return _disconnected_status("unavailable", error=str(error))
-    return _disconnected_status("available", intent)
+    return _disconnected_status("available", intent, absent=absent, behind=behind)
 
 
 def saved_live_session(data_dir: Path) -> dict[str, Any]:

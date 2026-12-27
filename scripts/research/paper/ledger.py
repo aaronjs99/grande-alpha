@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import sqlite3
 import uuid
 from copy import deepcopy
@@ -19,7 +20,8 @@ from pathlib import Path
 from grande_alpha.domain.market_models import Quote
 from grande_alpha.research.agent_models import AgentDecision, AssetClass, Instrument
 
-DEMO_CYCLES = 24
+DEMO_CYCLES = 60
+DEMO_STEP = 0.002  # Typical price change between two demo quotes
 DEMO_EPOCH = datetime(2026, 9, 23, 15, tzinfo=UTC)
 
 
@@ -54,13 +56,16 @@ def demo_time(cycle: int) -> datetime:
     return day + timedelta(seconds=30 * frame)
 
 
+_demo_paths = {"DEMO-STOCK": [100.0], "DEMO-USD": [200.0]}
+
+
 def demo_market(market: AssetClass, cycle: int) -> tuple[list[Instrument], dict[str, Quote]]:
-    """A fixed up/down path exercises the real research rules without any I/O."""
+    """The same random prices in every demo: no rule can predict them, so gains are luck and costs add up."""
     symbol = "DEMO-STOCK" if market == AssetClass.EQUITY else "DEMO-USD"
-    frame = (cycle - 1) % DEMO_CYCLES + 1
-    step = frame if frame <= 10 else 20 - frame
-    price = (100 if market == AssetClass.EQUITY else 200) * (1 + step * 0.003)
-    quote = Quote(symbol, price, price * 1.0002, price, demo_time(cycle))
+    path = _demo_paths[symbol]
+    while len(path) <= cycle:
+        path.append(path[-1] * math.exp(random.Random(f"a {symbol} {len(path)}").gauss(0, DEMO_STEP)))
+    quote = Quote(symbol, path[cycle] * 0.9999, path[cycle] * 1.0001, path[cycle], demo_time(cycle))
     return [Instrument(market, symbol, source="synthetic_demo")], {symbol: quote}
 
 
@@ -210,7 +215,9 @@ class PaperLedger:
         elif now == datetime.fromisoformat(history[-1]["at"]):
             # Independent market workers may update the same observation instant.
             history[-1] = {"at": now.isoformat(), "equity": str(equity)}
-        state["equity_history"] = history[-500:]
+        while len(history) > 160:  # The curve covers the whole session, with the newest points densest.
+            at = [datetime.fromisoformat(point["at"]) for point in history]
+            del history[min(range(1, len(at) - 1), key=lambda i: (at[i + 1] - at[i - 1]) / (at[-1] - at[i - 1]))]
         peak = max(money(state["equity_peak"]), equity)
         state["equity_peak"] = str(peak)
         state["max_drawdown_pct"] = str(max(money(state["max_drawdown_pct"]), 100 * (peak - equity) / peak))

@@ -39,6 +39,13 @@ class LocalControlError(RuntimeError):
     """A remote operation or local transport operation failed."""
 
 
+class WorkerNotRunning(LocalControlError):
+    """No worker exists, as opposed to one that does not answer."""
+
+    def __init__(self) -> None:
+        super().__init__("The background worker is not running")
+
+
 def _channel_id(data_dir: Path) -> str:
     return hashlib.sha256(str(data_dir.resolve()).encode("utf-8")).hexdigest()[:24]
 
@@ -416,8 +423,8 @@ class LocalControlClient:
             connection.settimeout(timeout_seconds)
             try:
                 connection.connect(_address(self.data_dir))
-            except OSError as error:
-                raise LocalControlError("Local control socket is unavailable") from error
+            except (FileNotFoundError, ConnectionRefusedError) as error:
+                raise WorkerNotRunning from error
             connection.sendall(encoded)
 
             def read_exact(count: int) -> bytes:
@@ -439,6 +446,7 @@ class LocalControlClient:
 
         address = _address(self.data_dir)
         deadline = time.monotonic() + timeout_seconds
+        absent = 0
         while True:
             try:
                 win32pipe.WaitNamedPipe(address, max(1, int((deadline - time.monotonic()) * 1000)))
@@ -446,6 +454,9 @@ class LocalControlClient:
                                             0, None, win32con.OPEN_EXISTING, 0, None)
                 break
             except pywintypes.error as error:
+                absent = absent + 1 if error.winerror == 2 else 0
+                if absent > 50:  # A running worker lacks a pipe only for a moment, between two clients.
+                    raise WorkerNotRunning from error
                 if error.winerror not in (2, 231) or time.monotonic() >= deadline:
                     raise LocalControlError("Local control pipe is unavailable") from error
                 time.sleep(0.01)

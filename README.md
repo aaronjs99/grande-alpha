@@ -39,7 +39,7 @@ the other tasks.
 3. To trade through Robinhood, open **Session → Broker session setup** and follow
    **Connect → Set limits → Review → Start**. It needs an active cash account that allows Agentic
    trading. You choose the account, symbols, order size, exposure and daily loss stop, and type a
-   phrase to approve exactly those limits.
+   phrase to approve exactly those limits. Connecting lets the app read data of all your Robinhood accounts.
 
 Opening the app starts nothing, and **STOP** stays visible on the desk. The [user guide](docs/USER_GUIDE.md)
 explains each step.

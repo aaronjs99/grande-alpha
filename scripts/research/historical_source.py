@@ -7,7 +7,7 @@ import csv
 import io
 import math
 import random
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import httpx
@@ -24,6 +24,7 @@ from grande_alpha.research.historical import (
     align_bars,
     assess_quality,
     parse_yahoo_chart,
+    regular_sessions,
 )
 from grande_alpha.research.historical_models import (
     INTERVAL_SECONDS,
@@ -257,21 +258,11 @@ def load_csv_history(path: Path, interval: str = "1m") -> HistoricalBundle:
     return load_csv_history_bytes(path.read_bytes(), path.name, interval)
 
 
-def _demo_market_days(days: int, end: datetime) -> list[datetime]:
-    local_end = end.astimezone(EASTERN).date()
-    start = local_end - timedelta(days=max(1, days) - 1)
-    result: list[datetime] = []
-    cursor = start
-    while cursor <= local_end:
-        if cursor.weekday() < 5:
-            result.append(datetime.combine(cursor, time(9, 30), EASTERN).astimezone(UTC))
-        cursor += timedelta(days=1)
-    if not result:
-        cursor = local_end
-        while cursor.weekday() >= 5:
-            cursor -= timedelta(days=1)
-        result.append(datetime.combine(cursor, time(9, 30), EASTERN).astimezone(UTC))
-    return result
+def _demo_market_days(days: int, end: datetime) -> list[tuple[datetime, datetime]]:
+    """Open and close of the exchange's sessions in the last days, or of the last session before them."""
+    last = end.astimezone(EASTERN).date()
+    dates = regular_sessions(last - timedelta(days=max(1, days) - 1), last) or regular_sessions(last - timedelta(days=10), last)[-1:]
+    return [session_bounds(datetime.combine(date.fromisoformat(day), time(12), EASTERN), "regular_hours") for day in dates]
 
 
 def deterministic_demo(days: int = 7, seed: int = 7007) -> HistoricalBundle:
@@ -280,9 +271,9 @@ def deterministic_demo(days: int = 7, seed: int = 7007) -> HistoricalBundle:
     qqq_price, tqqq_price, sqqq_price = 600.0, 55.0, 45.0
     frames: list[ReplayFrame] = []
     index = 0
-    for market_open in _demo_market_days(days, utc_now()):
-        for minute in range(390):
-            timestamp = market_open + timedelta(minutes=minute)
+    for opened, closed in _demo_market_days(days, utc_now()):
+        for minute in range(int((closed - opened).total_seconds() // 60)):
+            timestamp = opened.astimezone(UTC) + timedelta(minutes=minute)
             cycle = math.sin(index / 67.0) * 0.00032
             regime = 0.00018 if (index // 260) % 2 == 0 else -0.00016
             qqq_return = regime + cycle + rng.gauss(0.0, 0.00055)

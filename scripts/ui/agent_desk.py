@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -91,16 +92,36 @@ class PacificAxis(pg.AxisItem):
         # Tick strings already show wall-clock time, not scaled epoch numbers.
         self.enableAutoSIPrefix(False)
 
+    def tickSpacing(self, minVal, maxVal, size):
+        """Steps that clock labels show exactly; the usual ones fall between whole minutes."""
+        steps = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 21600, 43200, 86400, 172800, 345600, 604800,
+                 1209600, 2419200)
+        wanted = (maxVal - minVal) * 70 / max(size, 1)
+        return [(next((step for step in steps if step >= wanted), steps[-1]), 0)]
+
     def tickStrings(self, values, scale, spacing):
         result = []
+        several_days = self.range[1] - self.range[0] > 100_000  # The 1D view with its margins stays below this.
         for value in values:
             try:
                 at = datetime.fromtimestamp(value, PACIFIC)
-                result.append(at.strftime("%m/%d\n%I:%M %p" if spacing >= 86400 else
+                result.append(at.strftime("%m/%d\n%I:%M %p" if several_days else
                                           "%I:%M:%S" if spacing < 60 else "%I:%M %p"))
             except (ValueError, OverflowError, OSError):
                 result.append("")
         return result
+
+
+class DollarAxis(pg.AxisItem):
+    def tickSpacing(self, minVal, maxVal, size):
+        """One kind of step only; labels of two kinds would mix $1,000 with $1,000.50."""
+        wanted = max((maxVal - minVal) * 26 / max(size, 1), 1e-9)
+        power = 10.0 ** math.floor(math.log10(wanted))
+        return [(next((step * power for step in (1, 2, 5) if step * power >= wanted), 10 * power), 0)]
+
+    def tickStrings(self, values, scale, spacing):
+        digits = 0 if spacing >= 1 else max(2, math.ceil(-math.log10(spacing)))
+        return [f"${value:,.{digits}f}" for value in values]
 
 
 class ChatTranscript(QScrollArea):

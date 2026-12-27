@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,7 +31,7 @@ class _EngineBroker:
         self.failures, self.place_error, self.reported = {}, None, None
         self.unquoted, self.halted, self.locked, self.refused, self.warned = set(), set(), set(), set(), set()
         self.behind = timedelta(0)
-        self.eligibility_seconds = 0
+        self.eligibility_seconds, self.review_quotes = 0, {}
 
     def _fail(self, name: str) -> None:
         if self.failures.get(name):
@@ -70,7 +71,7 @@ class _EngineBroker:
         if intent.symbol in self.warned:
             raise TicketRefused("The broker's order review returned warnings")
         self.clock[0] += timedelta(seconds=self.eligibility_seconds)
-        return (intent.symbol not in self.halted,) * 2
+        return *(intent.symbol not in self.halted,) * 2, self.review_quotes.get(intent.symbol)
 
     async def place_order(self, _account, intent):
         from grande_alpha.domain.order_models import BrokerOrder
@@ -209,6 +210,70 @@ async def _engine_position(directory: Path, clock: list) -> None:
     finally:
         desk.close()
 
+    # Only a clear move buys. A smaller one keeps the fund without adding to it, and a move the other way sells it.
+    for sign, fund in ((1, "TQQQ"), (-1, "SQQQ")):
+        desk = _EngineFixture(directory / f"gap-{fund}", clock)
+        try:
+            for change, price, spread, status in (
+                    (.0029, 80, .02, "NO_TICKET"), (.0031, 80, .02, "RESPONSE_RECORDED"), (.0002, 60, .02, "NO_TICKET"),
+                    (.0031, 60, .02, "RESPONSE_RECORDED"), (.0002, 60, 3, "NO_TICKET"), (.0002, 100, .02, "RESPONSE_RECORDED"),
+                    (0, 100, .02, "RESPONSE_RECORDED"), (.0031, 100, .02, "RESPONSE_RECORDED"),
+                    (-.0002, 100, .02, "RESPONSE_RECORDED"), (-.0029, 100, .02, "NO_TICKET")):
+                desk.advance(seconds=31)
+                desk.trend(sign * change)
+                desk.broker.prices[fund] = (price - .01, price + .01)
+                desk.broker.prices["QQQ"] = (600.01 - spread / 2, 600.01 + spread / 2)
+                await desk.cycle(status, f"A move of {sign * change:.2%} with {fund} at ${price} was followed wrongly")
+            require([order.side for order in desk.broker.orders] == ["buy", "buy", "sell", "sell", "buy", "sell"]
+                    and not desk.broker.positions[fund], "The gap between buying and selling did not hold")
+        finally:
+            desk.close()
+
+    # The newer quote of the order review decides about the order, and measures what the fill cost.
+    from grande_alpha.domain.market_models import Quote
+
+    desk = _EngineFixture(directory / "review-quote", clock, max_daily_notional_usd=100.05, max_order_usd=33.35)
+    try:
+        for age, bid, ask, status in ((0, 78.5, 81.5, "RISK_BLOCKED"), (9, 78.5, 81.5, "RESPONSE_RECORDED"),
+                                      (0, 79.99, 80.03, "RESPONSE_RECORDED"),
+                                      (0, 79.99, 80.03, "RESPONSE_RECORDED"), (0, 79.99, 80.03, "RISK_BLOCKED")):
+            desk.advance(seconds=31)
+            desk.trend(.006)
+            stamp = clock[0] + timedelta(seconds=1 - age)
+            desk.broker.review_quotes["TQQQ"] = Quote("TQQQ", bid, ask, bid, stamp, stamp, stamp)
+            result = await desk.cycle(status, f"A review quote of {bid} to {ask}, {age} s old, was judged wrongly")
+        require(result["reasons"] == ["ORDER_OR_DAILY_CAP"], f"The daily amount was not used up exactly: {result}")
+        saved = [json.loads(row["payload_json"]) for row in desk.receipts("mixed_order")]
+        require(sorted((row["bid"], row["ask"]) for row in saved) == [(79.99, 80.01), (79.99, 80.03), (79.99, 80.03)],
+                f"The cost is measured from another quote than the last one: {saved}")
+    finally:
+        desk.close()
+
+    # A holding that rose past its own limit bars more of itself, but not a purchase of something else.
+    desk = _EngineFixture(directory / "own-limit", clock, symbols=("TQQQ", "SQQQ", "AAPL"))
+    try:
+        desk.trend(.006)
+        await desk.cycle("RESPONSE_RECORDED", "Entry failed")
+        desk.broker.prices.update(TQQQ=(89.99, 90.01), AAPL=(99.99, 100.01))
+        now = await desk.engine._snapshot()
+        risk = {"stock_risk": [{"symbol": "AAPL", "sector": "x", "daily_volatility": .02, "available_at": clock[0].isoformat()}]}
+        for symbol, amount, blocked in (("TQQQ", 1.0, True), ("AAPL", 100.0, False), ("AAPL", 250.0, True)):
+            intent = EquityOrderIntent("00000000-0000-4000-8000-000000000000", symbol, "buy", "fixture", dollar_amount=amount)
+            require((desk.engine._projected_caps(intent, now, risk) is not None) is blocked,
+                    f"${amount:.0f} of {symbol} was {'allowed' if blocked else 'blocked'} beside TQQQ over its own limit")
+        total = await desk.broker.get_portfolio("")
+        for held, sectors, symbol, blocked in (({"A": 215}, "xx", "B", True), ({"A": 215}, "xy", "B", False),
+                                               ({"A": 230, "B": 200}, "xyz", "C", True), ({"A": 225, "B": 195}, "xy", "TQQQ", True)):
+            now = (None, replace(total, total_value=1000.0), [SimpleNamespace(symbol=s, quantity=v) for s, v in held.items()],
+                   {s: SimpleNamespace(mid=1.0) for s in held}, None)
+            risk = {"stock_risk": [{"symbol": s, "sector": sector, "daily_volatility": .02, "available_at": clock[0].isoformat()}
+                                   for s, sector in zip("ABC", sectors, strict=False)]}
+            intent = EquityOrderIntent("00000000-0000-4000-8000-000000000000", symbol, "buy", "fixture", dollar_amount=195.0)
+            require((desk.engine._projected_caps(intent, now, risk) is not None) is blocked,
+                    f"$195 of {symbol} beside {held} in sectors {sectors} was judged wrongly")
+    finally:
+        desk.close()
+
     # A move toward a fund that is not approved sells the approved one and does not end the session.
     # Idle money in a Treasury-bill fund counts in the account value, needs no quote and is never traded.
     desk = _EngineFixture(directory / "one-fund", clock, symbols=("TQQQ",))
@@ -237,9 +302,9 @@ async def _engine_position(directory: Path, clock: list) -> None:
             await desk.cycle("BELOW_MINIMUM", "An account without a value was traded")
         require(desk.engine.spare_cash == 7, "Idle cash was worked out from an account without a value")
         desk.engine.stop()
-        # $100 held at one time and five orders of $10 a day: more cash than $150 is never needed at once.
+        # $100 held at one time (a fifth of a small account) and five orders of $10 a day: more cash than $150 is never needed at once.
         for daily, total, cash, power, spare in ((9000.0, 1000.0, 600.0, 500.0, 350), (9000.0, 1000.0, 500.0, 600.0, 350),
-                                                 (20.0, 1000.0, 600.0, 500.0, 380), (9000.0, 100.0, 600.0, 500.0, 370)):
+                                                 (20.0, 1000.0, 600.0, 500.0, 380), (9000.0, 100.0, 600.0, 500.0, 430)):
             small = replace(desk.engine.scope, max_order_usd=10.0, max_exposure_usd=100.0, max_orders=5, max_daily_notional_usd=daily)
             account = SimpleNamespace(total_value=total, cash=cash, buying_power=power)
             with patch.object(desk.engine, "scope", small):
@@ -458,6 +523,10 @@ async def _engine_reads(directory: Path, clock: list) -> None:
 
 
 async def _engine_missing_data(directory: Path, clock: list) -> None:
+    from dataclasses import asdict, replace
+
+    from grande_alpha.strategy.mixed_portfolio import plan
+
     desk = _EngineFixture(directory / "missing", clock)
     broker = desk.broker
     try:
@@ -548,6 +617,55 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
         desk.trend(0)
         desk.trend(.001, "AAPL")
         await desk.cycle("RESPONSE_RECORDED", "The qualified stock was not bought")
+        # A fund beside a stock keeps its share whatever the size of the move, also below the threshold and with a lowered setting.
+        request = (await desk.source.snapshot())["request"]
+        share = 0.0
+        for confidence in (1.0, .6, 0.0):
+            market = request["market"] | {"regime": "bull", "confidence": confidence}
+            held = [{"symbol": "TQQQ", "market_value": share, "opened_at": clock[0].isoformat(), "thesis_valid": True}]
+            targets = plan(request | {"capital_usd": 1000.0, "market": market, "holdings": held,
+                                      "policy": asdict(replace(desk.engine.policy, min_regime_confidence=.2))})["targets_usd"]
+            require(targets == {"AAPL": 200.0, "TQQQ": 200.0}, f"A fund and a stock that both fit took from each other: {targets}")
+            share = targets["TQQQ"]
+        # Holdings keep what they have within the limits, and stay until their rise is gone. Others are bought with what is left.
+        base, risk = request["earnings"]["events"][0], request["stock_risk"][0]
+        strong = {"market": request["market"] | {"regime": "bull", "confidence": 1.0}}
+        calm = (.03, .03, .03)
+        old = {name: (datetime.fromisoformat(base[name]) - timedelta(days=11)).isoformat() for name in (
+            "announced_at", "reference_at", "reference_available_at", "consensus_available_at")}
+        for rises, volatilities, held, orders, fund, change in (
+                ((500, 500, 500), (.0300, .0302, .0301), {"A": 200, "B": 200}, {}, 200, {}),
+                ((500, 500, 500), (.095, .03, .095), {"A": 140}, {"B": 200}, 200, {}),
+                ((500, 0, 0), (.095, .03, .03), {"A": 100}, {}, 200, {}),
+                ((500, 500, 500), calm, {"A": 150, "B": 150, "C": 100}, {}, 200, {}),
+                ((500, 500, 500), calm, {"A": 200, "B": 190, "C": 100}, {"C": -90}, 200, {}),
+                ((500, 500, 0), calm, {"A": 206}, {"B": 194}, 200, {}),  # A little over its limit, so less is left.
+                ((500, 500, 0), calm, {"A": 206, "B": 206}, {}, 196, {}),
+                ((4, 500, 4), calm, {"A": 150, "B": 200}, {}, 200, {}),
+                ((4, 0, 0), calm, {"A": 250}, {"A": -50}, 200, {}),
+                ((11, 500, 0), calm, {"A": 200, "B": 200}, {}, 200, {}),
+                ((0, 500, 4), calm, {"A": 150, "B": 200}, {"A": -150}, 200, {}),
+                ((500, 0, 0), calm, {"A": 200}, {"A": -200}, 200, {"actual_eps": 1.0}),  # The provider corrected the result.
+                ((500, 0, 0), calm, {"A": 200}, {"A": -200}, 200, old),
+                ((4, 500, 0), calm, {"A": 100}, {}, 0, {"bid": 94.0, "ask": 96.076})):  # Wide and fading: nothing is added.
+            events = [base | {"event_id": name, "symbol": name, "bid": 95 * (1 + rise / 1e4) - .001, "ask": 95 * (1 + rise / 1e4) + .001}
+                      for name, rise in zip("ABC", rises, strict=True)]
+            events[0] |= change
+            asked = request | {
+                "capital_usd": 1000.0, "earnings": request["earnings"] | {"events": events},
+                "stock_risk": [risk | {"symbol": name, "daily_volatility": value} for name, value in zip("ABC", volatilities, strict=True)],
+                "holdings": [{"symbol": name, "market_value": float(value), "opened_at": clock[0].isoformat(), "thesis_valid": True}
+                             for name, value in held.items()]}
+            alone, beside = plan(asked), plan(asked | strong)
+            for planned, expected in ((alone, orders), (beside, orders | ({"TQQQ": fund} if fund else {}))):
+                found = {row["symbol"]: round(row["delta_usd"], 2) for row in planned["rebalance_reviews"] if row["review_rebalance"]}
+                require(found == expected and bool(planned["wide_quotes"]) is not bool(fund),
+                        f"Holdings of {held} and rises of {rises} bps cause the orders {found}, not {expected}")
+        full = [{"symbol": name, "market_value": value, "opened_at": clock[0].isoformat(), "thesis_valid": True}
+                for name, value in (("TQQQ", 215.0), ("A", 196.0), ("B", 196.0))]
+        events = [base | {"event_id": name, "symbol": name, "bid": 99.999, "ask": 100.001} for name in "AB"]
+        planned = plan(asked | strong | {"earnings": request["earnings"] | {"events": events}, "holdings": full})
+        require(not any(row["review_rebalance"] for row in planned["rebalance_reviews"]), "A rise of the fund sold part of a stock")
         desk.broker.lags["AAPL"] = 9
         await desk.cycle("HOLDING_WITHOUT_DATA", "One stale stock quote was treated as a failed thesis")
         desk.broker.lags.clear()
@@ -683,10 +801,12 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
         require(not desk.ledger.unresolved("FIXTURE-1234"), "A never-sent ticket kept the account blocked")
         desk.trend(.006)
         broker.place_error = BrokerError("Order placement timed out; outcome is unknown")
-        await desk.stops("A placement timeout was treated as a wait")
+        require("buy TQQQ, about $200" in (told := await desk.stops("A placement timeout was treated as a wait")),
+                f"The order whose outcome is unknown was not named: {told}")
         broker.place_error = None
         pending = desk.ledger.unresolved("FIXTURE-1234")
         require([row["state"] for row in pending] == ["unknown"] and not broker.orders, "An uncertain placement was not kept")
+        require(worker.status()["order_unresolved"], "A worker that answers hid an order without a known outcome")
         desk.engine.arm()
         await desk.stops("An unknown order did not block the next session")
 
@@ -721,6 +841,14 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
                        [replace(candidate, symbol="SQQQ", raw={"ref_id": ref})]):
             broker.orders = orders
             await blocked(approved, "Resolved an order the broker may hold")
+        # After a day the holdings decide about a finished order without our reference.
+        ticket = runtime.unresolved_orders(control.current())[0]
+        clock[0] += timedelta(days=1)
+        for state, held, clear in (("filled", {}, True), ("filled", {"TQQQ": 2.5}, False), ("queued", {}, False)):
+            evidence = runtime._presence_evidence(ticket, [replace(candidate, state=state)], [
+                SimpleNamespace(symbol=symbol, quantity=quantity) for symbol, quantity in held.items()], desk.ledger, "FIXTURE-1234")
+            require((not evidence) is clear, f"A {state} order a day old with {held} held was judged wrongly: {evidence}")
+        clock[0] -= timedelta(days=1)
         broker.orders = [replace(candidate, side="sell"), replace(candidate, created_at=clock[0] - timedelta(days=1), order_id="old")]
         broker.reported = {"TQQQ": 2.5}
         await blocked(approved, "Resolved an order despite unexplained holdings")
@@ -900,17 +1028,32 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
 
         async def one_check(running, _source, *, poll_seconds, cycle_reporter):
             running.spare_cash = 850.0  # Known only from the first check on.
-            cycle_reporter({"status": "NO_TICKET"})
+            for status, order, unread in (("READ_UNAVAILABLE", None, True), ("RESPONSE_RECORDED", "sell TQQQ, about $9.91", False),
+                                          ("READ_UNAVAILABLE", None, True), ("NO_TICKET", None, False)):
+                running.last_order = order or running.last_order
+                cycle_reporter({"status": status})
+                last = runtime.last_cycle
+                require(bool(last["unread_since"]) is unread and last["holdings"] == {"TQQQ": 1.5}
+                        and last["order"] == running.last_order, f"The last check was recorded wrongly: {last}")
+            require("sell TQQQ" in last["order"], "The last order was gone before a desktop could show it")
+            began = clock[0].isoformat()
+            for _ in range(2):
+                cycle_reporter({"status": "READ_UNAVAILABLE"})
+                clock[0] += timedelta(minutes=6)
+            require(runtime.last_cycle["unread_since"] == began, "An outage was dated from its latest failure")
+            running.last_order = "buy TQQQ, still unanswered"  # STOP came before Robinhood's reply, so no check reports it.
 
         runtime = BrokerSessionRuntime(directory, control=control)
-        engine = SimpleNamespace(spare_cash=None, arm=lambda: None, authorization_gate=None)
+        engine = SimpleNamespace(spare_cash=None, last_order=None, arm=lambda: None, authorization_gate=None)
         with patch.multiple("grande_alpha.execution.session_runtime", run_cycles=one_check, LiveDataService=MagicMock(),
+                            EquityLedger=MagicMock(return_value=SimpleNamespace(inventory=lambda _account: {"TQQQ": 1.5}, close=lambda: None)),
                             EarningsObservationStore=MagicMock(), load_api_key=MagicMock(side_effect=RuntimeError),
                             load_candidate=lambda _path: (SimpleNamespace(account_number="x"), None, None),
                             build_production_engine=lambda *_args, **_options: engine), \
              patch.multiple(runtime, connect=AsyncMock(), permit=MagicMock(), _verify_live_account=AsyncMock()):
             await runtime.run(control.current(), recover=False)
         require(runtime.last_cycle["spare_cash"] == 850, "The worker did not report the cash that the limits leave idle")
+        require("unanswered" in runtime.last_cycle["order"], "An order that was on its way when the session ended was not named")
     finally:
         await worker.close()
         control.close()

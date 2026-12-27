@@ -10,7 +10,6 @@ from grande_alpha.application.gate_guidance import gate_detail, promotion_overvi
 from grande_alpha.configuration.config import load_config
 from grande_alpha.data.data_readiness import load_audited_csv_dataset, require_declared_interval
 from grande_alpha.data.runtime_trace_readiness import runtime_trace_readiness
-from grande_alpha.domain.product import PRODUCT_PLANS, configured_upgrade_url, current_entitlement
 from grande_alpha.domain.terminology import TERM_HELP
 from grande_alpha.interfaces.cli.cli_table import format_table
 from grande_alpha.interfaces.cli.parser_common import output_options, source_options
@@ -376,56 +375,4 @@ def command_glossary(args: argparse.Namespace) -> int:
     else:
         print("No glossary terms matched that search.")
         return 1
-    return 0
-
-
-def command_plans(args: argparse.Namespace) -> int:
-    entitlement = current_entitlement()
-    upgrade_url = configured_upgrade_url()
-    plans = [
-        {
-            **asdict(plan),
-            "features": [asdict(feature) for feature in plan.features],
-        }
-        for plan in PRODUCT_PLANS
-    ]
-    payload = {
-        "current_entitlement": asdict(entitlement),
-        "plans": plans,
-        "upgrade_information": {
-            "configured": bool(upgrade_url),
-            "url": upgrade_url,
-            "checkout": False,
-        },
-        "never_paywalled": ("Evidence, provenance, risk, stop, privacy, and per-order consent controls"),
-    }
-    if args.json:
-        _json(payload)
-        return 0
-
-    rows = []
-    for plan in PRODUCT_PLANS:
-        feature_summary = "; ".join(f"{feature.status.value}: {feature.label}" for feature in plan.features)
-        rows.append(
-            [
-                plan.name,
-                plan.price_label,
-                "CURRENT" if plan.plan_id == entitlement.plan_id else plan.availability_label,
-                feature_summary,
-            ]
-        )
-    print("GRANDE Alpha plans")
-    print(
-        f"Current plan: {entitlement.plan_name} ($0) via {entitlement.source}; "
-        "no checkout or paid entitlement backend."
-    )
-    print()
-    print(format_table(["Plan", "Price", "Status", "Features"], rows, args.width))
-    print()
-    print("Never paywalled: evidence, provenance, risk, stop, privacy, and per-order consent controls.")
-    print(
-        f"Pro information: {upgrade_url} (information only; not checkout)"
-        if upgrade_url
-        else "Pro information: no URL configured; Pro remains coming soon."
-    )
     return 0

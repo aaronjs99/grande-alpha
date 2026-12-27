@@ -21,6 +21,12 @@ def _nav(cash, unsettled, holdings, quotes):
         row["quantity"] * (quotes[s][0]/2 + quotes[s][1]/2) for s, row in holdings.items())
 
 
+def in_regular_hours(moment) -> bool:
+    local = moment.astimezone(EASTERN)
+    session = regular_session_times(local.date())
+    return session is not None and session[0] <= local.time().replace(tzinfo=None) < session[1]
+
+
 def replay(payload: dict) -> dict:
     if not isinstance(payload, dict) or set(payload) != {
         "initial_cash", "daily_loss_usd", "slippage_bps", "fee_bps", "max_quote_age_seconds",
@@ -66,8 +72,7 @@ def replay(payload: dict) -> dict:
         if request["holdings"]:
             raise ValueError("Replay starts in cash and constructs holdings internally; input holdings must be empty")
         local = now.astimezone(EASTERN)
-        session = regular_session_times(local.date())
-        if session is None or not session[0] <= local.time().replace(tzinfo=None) < session[1]:
+        if not in_regular_hours(now):
             raise ValueError("Replay frames must be inside scheduled regular trading hours")
         raw_quotes = frame["quotes"]
         if not isinstance(raw_quotes, dict) or not raw_quotes or len(raw_quotes) > 10000:

@@ -10,7 +10,8 @@ class VerifiedBrokerEligibility:
     def __init__(self, broker):
         self.broker = broker
 
-    async def __call__(self, account_number: str, intent) -> tuple[bool, bool]:
+    async def __call__(self, account_number: str, intent):
+        """Return whether it may trade, whether in fractions, and the quote that came with the order review."""
         validate_contract(self.broker)
         symbol = intent.symbol
         rows = await self.broker.get_tradability(account_number, [symbol])
@@ -20,7 +21,7 @@ class VerifiedBrokerEligibility:
             raise RuntimeError("Broker did not return exactly the requested instrument permission")
         item = rows[symbol]
         if item.tradeable is not True:
-            return False, False
+            return False, False, None
         review = await self.broker.review_order(account_number, intent)
         if review.intent != intent:
             raise RuntimeError("Broker review did not bind the exact proposed ticket")
@@ -29,4 +30,4 @@ class VerifiedBrokerEligibility:
             raise TicketRefused("The broker's order review returned warnings")
         # A successful dollar-notional review establishes fractional eligibility for
         # this exact ticket; a quantity ticket does not need fractional eligibility.
-        return True, True
+        return True, True, review.quote

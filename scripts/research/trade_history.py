@@ -8,7 +8,7 @@ from __future__ import annotations
 import csv
 import io
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -126,7 +126,7 @@ class _Position:
     """One symbol's lots, plus its sales since the recorded position was last zero.
 
     Doubt covers that whole stretch: shares missing from the files would have been sold first, so
-    earlier matches in it are wrong too. Shares that arrive without a cost or leave by transfer cast
+    earlier matches in it, and the results before it, are wrong too. Shares that arrive without a cost or leave by transfer cast
     doubt only from that day. It clears at zero, when no doubtful share is left.
     """
 
@@ -201,6 +201,9 @@ class _Position:
         if quantity > DUST:
             self._question(MISSING_SHARES)
             self.shortage_day = day
+            # First in, first out would have sold the missing shares earlier, so the earlier results are unknown too.
+            self.excluded += [replace(sale, lots=(), unknown=MISSING_SHARES) for sale in self.known]
+            self.known.clear()
         return pieces
 
     def _sell(self, day: date, row: Activity) -> None:

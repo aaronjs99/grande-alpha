@@ -19,7 +19,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
-from grande_alpha.broker.base import TicketRefused, order_is_terminal
+from grande_alpha.broker.base import LocalBrokerError, TicketRefused, order_is_terminal
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
@@ -48,12 +48,16 @@ POSITION_LAG_GRACE = timedelta(seconds=30)
 OWN_BUY_BLOCKS = {"ALLOCATION_ENVELOPE", "QUOTE_NOT_EXECUTABLE", "INSTRUMENT_NOT_TRADABLE", "FRACTIONAL_ELIGIBILITY_MISSING"}
 
 
+# Raise this when the live rule changes: an approval holds only for the rule it was given for.
+RULE_VERSION = 2
+
+
 def mixed_candidate_digest(scope: EquityScope, policy: AllocationPolicy, earnings_thresholds: dict) -> str:
     """Canonical identity shared by offline checks and the live engine."""
     scope.validate()
     policy.validate()
     raw = json.dumps(
-        {"scope": asdict(scope), "policy": asdict(policy),
+        {"rule": RULE_VERSION, "scope": asdict(scope), "policy": asdict(policy),
          "earnings_thresholds": earnings_thresholds},
         sort_keys=True, default=str, allow_nan=False,
     )
@@ -170,6 +174,7 @@ class MixedExecutionEngine:
         self._exit_turns: dict[str, int] = {}  # The turn each exit last used; the lowest goes first.
         self._next_turn = itertools.count(1)
         self.spare_cash: float | None = None
+        self.last_order: dict[str, str] | None = None
 
     def digest(self):
         return mixed_candidate_digest(self.scope, self.policy, self.thresholds)
@@ -299,7 +304,7 @@ class MixedExecutionEngine:
         if (self.authority_id is None or self._lease_owner is None or self.digest() != self._digest
                 or not self.audit.standing_active(self.authority_id, self._digest)
                 or not self.ledger.lease_active(self.scope.account_number, self._lease_owner, now=utc_now())):
-            raise RuntimeError("Mixed authority stopped, expired, changed, or missing")
+            raise RuntimeError("The approval was withdrawn, changed or has run out")
         if self.authorization_gate(self._digest) is not True:
             raise RuntimeError("Authorization did not approve the exact scope")
 
@@ -326,16 +331,22 @@ class MixedExecutionEngine:
             sectors[sector] = sectors.get(sector, 0)+value
         total = portfolio.total_value
         bounds = [(sum(values.values()), self.policy.max_invested_fraction),
-                  (sum(stocks.values()), self.policy.max_stock_fraction),
-                  (sum(v for s, v in values.items() if s in etfs), self.policy.max_etf_fraction),
                   (sum(v*(3 if s in etfs else 1) for s, v in values.items()), self.policy.max_gross_leverage_proxy)]
-        bounds += [(v, self.policy.max_single_stock_fraction) for v in stocks.values()]
-        bounds += [(v, self.policy.max_sector_fraction) for v in sectors.values()]
+        # A holding that rose past its own limit bars only purchases that add to that limit.
+        if intent.symbol in etfs:
+            bounds += [(sum(v for s, v in values.items() if s in etfs), self.policy.max_etf_fraction)]
+        else:
+            bounds += [(sum(stocks.values()), self.policy.max_stock_fraction),
+                       (stocks[intent.symbol], self.policy.max_single_stock_fraction),
+                       (sectors[risk[intent.symbol]["sector"]], self.policy.max_sector_fraction)]
         return "ALLOCATION_ENVELOPE" if any(value > total*cap+1e-8 for value, cap in bounds) else None
 
     def cash_beyond_limits(self, portfolio) -> float:
         """Settled cash beyond the largest total holding plus one day's largest purchases, whose sale settles a day later."""
-        held = min(self.scope.max_exposure_usd, self.policy.max_invested_fraction*portfolio.total_value)
+        policy, funds = self.policy, {"TQQQ", "SQQQ"} & set(self.scope.allowed_symbols)
+        stocks = set(self.scope.allowed_symbols) - {"TQQQ", "SQQQ", "QQQ"}
+        share = min(policy.max_invested_fraction, policy.max_etf_fraction*bool(funds) + policy.max_stock_fraction*bool(stocks))
+        held = min(self.scope.max_exposure_usd, share*portfolio.total_value)
         bought = min(self.scope.max_daily_notional_usd, self.scope.max_orders*self.scope.max_order_usd)
         return max(0.0, min(portfolio.cash, portfolio.buying_power)-held-bought)
 
@@ -538,7 +549,7 @@ class MixedExecutionEngine:
         blocked = self._projected_caps(intent, snapshot, request)
         if blocked is not None:
             raise _NotSent("RISK_BLOCKED", blocked)
-        tradable, fractional = await self.eligibility(account.account_number, intent)
+        tradable, fractional, latest = await self.eligibility(account.account_number, intent)
         now = utc_now()
         day = now.astimezone(EASTERN).date().isoformat()
         usage = self.ledger.daily_usage(account.account_number, day)
@@ -567,7 +578,11 @@ class MixedExecutionEngine:
                                  orders_last_minute=recent_orders)
         if not decision["allowed"]:
             raise _NotSent("RISK_BLOCKED", *decision["reasons"])
-        return intent, now, decision["estimated_notional"]
+        # The order review comes with a quote of its own. The newer one decides, just before a market order.
+        quote = max(filter(None, (latest, quotes[intent.symbol])), key=lambda item: item.latest_book_timestamp)
+        if not quote_executable(quote, self.scope, now):
+            raise _NotSent("RISK_BLOCKED", "QUOTE_NOT_EXECUTABLE")
+        return intent, now, decision["estimated_notional"], quote
 
     async def cycle(self, research_request: dict, theses: dict):
         """At most one ticket per cycle; always reconcile before considering another."""
@@ -627,7 +642,8 @@ class MixedExecutionEngine:
                             # up its turn, sent or not. Every due exit is therefore first within a few cycles.
                             self._exit_turns[symbol] = next(self._next_turn)
                         try:
-                            intent, now, notional = await self._approved_ticket(selected, snapshot, research_request, theses)
+                            intent, now, notional, quote = await self._approved_ticket(
+                                selected, snapshot, research_request, theses)
                             break
                         except TicketRefused as refusal:
                             blocked.append(f"{symbol}: {refusal}")  # The next exit, or the next buy, may still go.
@@ -653,6 +669,8 @@ class MixedExecutionEngine:
                     self.ledger.reserve(account.account_number, self.authority_id, intent)
                     self._check(sending=True)
                     self.ledger.mark_submitting(ref, submitted_at=now, notional=notional)
+                    # Named before it goes out: a lost answer or a STOP meanwhile must not hide it.
+                    self.last_order = {"text": f"{intent.side} {intent.symbol}, about ${notional:,.2f}", "at": now.isoformat()}
                     attempted = True
                     if intent.side == "sell":
                         self._exit_turns[intent.symbol] = next(self._next_turn)
@@ -660,7 +678,7 @@ class MixedExecutionEngine:
                     order = await self.broker.place_order(account.account_number, intent)
                     self._observe(ref, order)
                     reasons = [selected["exit_reason"]] if selected["exit_reason"] else []
-                    quote = quotes[intent.symbol]  # Kept so that the cost of the fill can be measured later.
+                    # The quote is kept so that the cost of the fill can be measured later.
                     self.audit.receipt("mixed_order", "Stock-capable order response recorded",
                                        {"ref": ref, "reasons": reasons, "bid": quote.bid, "ask": quote.ask}, "warning")
                     return {"status": "RESPONSE_RECORDED", "submitted": True, "ref": ref, "reasons": reasons}
@@ -685,6 +703,10 @@ class MixedExecutionEngine:
                             self.ledger.abandon_reserved(ref)
                 self.audit.receipt("mixed_failure", "Mixed execution stopped; inspect unresolved orders",
                                    {"ref": ref, "error": type(exc).__name__}, "critical")
+                if attempted and isinstance(exc, Exception):  # Name the order: it may be at the broker.
+                    reason = str(exc) if isinstance(exc, LocalBrokerError) else (
+                        f"the reply was lost ({type(exc).__name__}), so it may be at the broker")
+                    raise LocalBrokerError(f"Order to {self.last_order['text']}: {reason}") from exc
                 raise
             finally:
                 watcher.cancel()

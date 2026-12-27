@@ -200,7 +200,7 @@ def load_session_prices(path: Path, *, now: datetime | None = None) -> tuple[Ses
     usable = {day: rows for day, rows in grouped.items()
               if is_regular_trading_day(day) and session_final(day, min(bundle.downloaded_at, moment))
               and rows[0].start == session_time(day)
-              and rows[-1].start + timedelta(seconds=seconds) == session_time(day, closing=True)}
+              and rows[-1].start < session_time(day, closing=True) <= rows[-1].start + timedelta(seconds=seconds)}
     prices = {name: {day: (getattr(rows[0], name.lower()).open, getattr(rows[-1], name.lower()).close)
                      for day, rows in usable.items()} for name in SYMBOLS}
     _check_splits(list(usable), {name: [close for _, close in prices[name].values()] for name in SYMBOLS})

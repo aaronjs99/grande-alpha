@@ -273,6 +273,8 @@ class StoredOAuthProvider(OAuthClientProvider):
 
     async def _handle_refresh_response(self, response: Any) -> bool:
         try:
+            if response.status_code == 429 or response.is_server_error:
+                response.raise_for_status()  # An outage: the sign-in stays valid, so the connection reopens.
             previous = self.context.current_tokens
             refreshed = await super()._handle_refresh_response(response)
             tokens = self.context.current_tokens

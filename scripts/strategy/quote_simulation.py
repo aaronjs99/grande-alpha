@@ -72,7 +72,7 @@ class QuoteSimulationExecutor:
         self._session_start_equity: dict[str, float] = {}
         self._session_peak_equity: dict[str, float] = {}
         self._paused_sessions: set[str] = set()
-        self._consecutive_losses = 0
+        self._consecutive_losses, self._trade_pnl = 0, 0.0
         self._recent_returns = {"TQQQS": deque(maxlen=30), "SQQQS": deque(maxlen=30)}
         self._previous_prices: dict[str, float] = {}
 
@@ -142,7 +142,7 @@ class QuoteSimulationExecutor:
                 self._pending = _PendingTransition(
                     None,
                     "Daily loss pause",
-                    self._analysis_count + 1 + self.contract.latency_bars,
+                    self._analysis_count + int(not execute_current_decision) + self.contract.latency_bars,
                     current_session,
                 )
 
@@ -269,6 +269,7 @@ class QuoteSimulationExecutor:
             )
             if fill is not None:
                 self.state.fills.append(fill)
+                self._record_realized(fill, str(self._current_session))
         self.state.active = False
         self._pending = None
         if quotes:
@@ -414,12 +415,12 @@ class QuoteSimulationExecutor:
         )
 
     def _record_realized(self, fill: ShadowFill, current_session: str) -> None:
-        if fill.realized_pnl is None:
-            return
-        self._consecutive_losses = next_consecutive_losses(
-            self._consecutive_losses,
-            fill.realized_pnl,
-        )
+        self._trade_pnl += fill.realized_pnl or 0.0
+        if fill.realized_pnl is None or self.state.position is not None:
+            return  # Partial sales are one trade, which ends with its last share.
+        self.state.closed_pnl.append(self._trade_pnl)
+        self._consecutive_losses = next_consecutive_losses(self._consecutive_losses, self._trade_pnl)
+        self._trade_pnl = 0.0
         if self._consecutive_losses >= self.contract.max_consecutive_losses:
             self._paused_sessions.add(current_session)
 
