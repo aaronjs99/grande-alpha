@@ -24,16 +24,14 @@ from PySide6.QtWidgets import (
 )
 
 from grande_alpha.execution.worker_control import MAX_POLL_SECONDS
+from grande_alpha.ui.strategy_picker import StrategyPicker
 
 SIGN_IN_PROMPT = (
     "Connecting… Your browser may open a Robinhood page, possibly behind this window. Finish signing in there "
     "within five minutes, then return here."
 )
-REVIEW_PROMPT = (
-    "GRANDE checks the account with Robinhood and then lists here exactly what you would approve: account, symbols, "
-    "time window, limits and rules."
-)
-START_PROMPT = "Start stays locked until you have reviewed this exact setup. You approve it by typing the phrase shown."
+REVIEW_PROMPT = ""
+START_PROMPT = "Real money · Review required"
 
 
 class _OptionLabel(QLabel):
@@ -75,7 +73,7 @@ class SessionPanelBuilder:
 
         heading = QLabel("Broker session monitor")
         heading.setObjectName("dialogTitle")
-        self.monitor_summary = QLabel("Start a session to monitor it here.")
+        self.monitor_summary = QLabel("No broker session")
         self.monitor_summary.setObjectName("settingsDescription")
         self.monitor_summary.setWordWrap(True)
 
@@ -97,10 +95,7 @@ class SessionPanelBuilder:
         self.monitor_idle.setObjectName("settingsDescription")
         self.monitor_idle.setWordWrap(True)
 
-        self.monitor_note = QLabel(
-            "A recorded broker response is not proof of a fill. Verify orders, fills, balances, "
-            "and positions with Robinhood."
-        )
+        self.monitor_note = QLabel("Verify fills and holdings with Robinhood.")
         self.monitor_note.setObjectName("settingsDescription")
         self.monitor_note.setWordWrap(True)
 
@@ -166,11 +161,15 @@ class SessionPanelBuilder:
         self.candidate_limits.setAccessibleName("Limits of the chosen setup")
         self.candidate_limits.setReadOnly(True)
         self.candidate_limits.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        self.candidate_limits.setMinimumHeight(154)
-        self.candidate_limits.setMaximumHeight(190)
+        self.candidate_limits.setFixedHeight(126)
+        self.candidate_limits.setVisible(False)
+        self.candidate_limits.textChanged.connect(
+            lambda: self.candidate_limits.setVisible(bool(self.candidate_limits.toPlainText())))
         limits_layout.addWidget(self.candidate_limits)
 
-        support_form = QFormLayout()
+        files = QWidget()
+        support_form = QFormLayout(files)
+        support_form.setContentsMargins(0, 0, 0, 0)
         support_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self._setup_forms.append(support_form)
         self.authorization_edit = QLineEdit(str(self.data_dir / "mixed-authorization.json"))
@@ -193,10 +192,21 @@ class SessionPanelBuilder:
         self.poll_seconds.setValue(5.0)
         self.poll_seconds.setSuffix(" s")
         self.poll_seconds.valueChanged.connect(self._review_input_changed)
-        support_form.addRow("Check every", self.poll_seconds)
-        limits_layout.addLayout(support_form)
+        cadence = QHBoxLayout()
+        cadence.addWidget(QLabel("Check every"))
+        cadence.addWidget(self.poll_seconds)
+        cadence.addStretch()
+        paths_button = QPushButton("Files")
+        paths_button.setAccessibleName("Approval and earnings files")
+        paths_button.setCheckable(True)
+        paths_button.toggled.connect(files.setVisible)
+        files.hide()
+        cadence.addWidget(paths_button)
+        limits_layout.addLayout(cadence)
+        limits_layout.addWidget(files)
 
-        self.candidate_state = QLabel("New session prepares a setup. Choose an existing file to continue one.")
+        self.candidate_state = QLabel()
+        self.candidate_state.setTextFormat(Qt.TextFormat.PlainText)
         self.candidate_state.setObjectName("settingsDescription")
         self.candidate_state.setWordWrap(True)
         limits_layout.addWidget(self.candidate_state)
@@ -209,6 +219,9 @@ class SessionPanelBuilder:
         self.review_summary.setAccessibleName("Complete reviewed session")
         self.review_summary.setMinimumHeight(92)
         self.review_summary.setMaximumHeight(260)
+        self.review_summary.hide()
+        self.review_summary.textChanged.connect(
+            lambda: self.review_summary.setVisible(bool(self.review_summary.toPlainText())))
         self.review_button = QPushButton("Review exact session")
         self.review_button.clicked.connect(lambda: self._spawn(self._review()))
         review_layout.addWidget(self.review_summary)
@@ -244,13 +257,6 @@ class SessionPanelBuilder:
         self.research_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.research_button = QPushButton("Enable research MCP")
         self.research_button.clicked.connect(lambda: self._spawn(self._toggle_research()))
-        paper_note = QLabel(
-            "Virtual money. Demo prices are random numbers; current quotes require Connect and an eligible account. "
-            "Paper uses test rules of its own, not the rules of a live session, so its results say nothing about one."
-        )
-        paper_note.setObjectName("settingsDescription")
-        paper_note.setWordWrap(True)
-        research_layout.addWidget(paper_note)
         paper_form = QFormLayout()
         paper_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self._setup_forms.append(paper_form)
@@ -258,36 +264,42 @@ class SessionPanelBuilder:
         self.paper_source.wheelEvent = lambda event: event.ignore()
         self.paper_source.addItem("Synthetic demo", "demo")
         self.paper_source.addItem("Current broker quotes", "broker_quotes")
+        self.paper_strategy = StrategyPicker(empty="Stocks + crypto")
         self.paper_initial_cash = QLineEdit("1000")
         self.paper_initial_cash.setAccessibleName("Virtual starting cash")
         self.paper_initial_cash.setPlaceholderText("Virtual starting cash")
         self.paper_trade_cash = QLineEdit("100")
         self.paper_trade_cash.setAccessibleName("Virtual cash per entry")
         self.paper_trade_cash.setPlaceholderText("Virtual cash per entry")
-        self.paper_loop_demo, repeat_row = self._paper_option("Repeat the synthetic demo until stopped")
-        self.paper_news, news_row = self._paper_option("Include public news headlines")
-        self.paper_social, social_row = self._paper_option("Include unverified public Bluesky posts")
+        self.paper_loop_demo, repeat_row = self._paper_option("Repeat")
+        self.paper_news, news_row = self._paper_option("Headlines")
+        self.paper_social, social_row = self._paper_option("Bluesky · unverified")
         self.paper_social.setEnabled(False)
-        self.paper_local_ai, ai_row = self._paper_option("Use a local Ollama model for advisory context")
+        self.paper_local_ai, ai_row = self._paper_option("Ollama · advisory")
         self.paper_ai_model = QLineEdit()
         self.paper_ai_model.setPlaceholderText("Installed local model name")
         self.paper_ai_model.setEnabled(False)
         paper_form.addRow("Price source", self.paper_source)
-        paper_form.addRow("Starting amount", self.paper_initial_cash)
-        paper_form.addRow("Amount per entry", self.paper_trade_cash)
+        paper_form.addRow("Strategy", self.paper_strategy)
+        paper_form.addRow("Virtual cash ($)", self.paper_initial_cash)
+        paper_form.addRow("Per entry ($)", self.paper_trade_cash)
         paper_form.addRow("Demo", repeat_row)
         paper_form.addRow("Research", news_row)
         paper_form.addRow("Social", social_row)
         paper_form.addRow("Local AI", ai_row)
         paper_form.addRow("Ollama model", self.paper_ai_model)
+        self._paper_extras = (paper_form, (news_row, social_row, ai_row, self.paper_ai_model))
         research_layout.addLayout(paper_form)
         paper_buttons = QHBoxLayout()
-        self.paper_start_button = QPushButton("Start virtual paper")
+        paper_buttons.setSpacing(6)
+        self.paper_start_button = QPushButton("Start paper")
         self.paper_start_button.setObjectName("primary")
         self.paper_start_button.clicked.connect(lambda: self._spawn(self._start_paper()))
         self.paper_stop_button = QPushButton("Stop paper")
         self.paper_stop_button.clicked.connect(lambda: self._spawn(self._stop_paper()))
         self.paper_stop_button.setEnabled(False)
+        for button in (self.paper_start_button, self.paper_stop_button):
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         paper_buttons.addWidget(self.paper_start_button)
         paper_buttons.addWidget(self.paper_stop_button)
         research_layout.addLayout(paper_buttons)
@@ -295,6 +307,7 @@ class SessionPanelBuilder:
         self.paper_trade_cash.textChanged.connect(self._refresh_controls)
         self.paper_source.currentIndexChanged.connect(self._refresh_controls)
         self.paper_source.currentIndexChanged.connect(self._update_paper_options)
+        self.paper_strategy.changed.connect(self._update_paper_options)
         self.paper_loop_demo.toggled.connect(self._refresh_controls)
         self.paper_news.toggled.connect(self.paper_social.setEnabled)
         self.paper_news.toggled.connect(
@@ -311,14 +324,19 @@ class SessionPanelBuilder:
         self.paper_loop_demo.setEnabled(not current_quotes)
         if current_quotes:
             self.paper_loop_demo.setChecked(False)
-        self.paper_news.setEnabled(current_quotes)
-        if not current_quotes:
+        extras = current_quotes and self.paper_strategy.profile is None
+        form, rows = self._paper_extras
+        form.setRowVisible(self.paper_loop_demo.parentWidget(), not current_quotes)
+        for row in rows:
+            form.setRowVisible(row, extras)
+        self.paper_news.setEnabled(extras)
+        if not extras:
             self.paper_news.setChecked(False)
             self.paper_social.setChecked(False)
             self.paper_local_ai.setChecked(False)
-        self.paper_social.setEnabled(current_quotes and self.paper_news.isChecked())
-        self.paper_local_ai.setEnabled(current_quotes)
-        self.paper_ai_model.setEnabled(current_quotes and self.paper_local_ai.isChecked())
+        self.paper_social.setEnabled(extras and self.paper_news.isChecked())
+        self.paper_local_ai.setEnabled(extras)
+        self.paper_ai_model.setEnabled(extras and self.paper_local_ai.isChecked())
         self._refresh_controls()
 
     @staticmethod
@@ -358,5 +376,5 @@ class SessionPanelBuilder:
         self.activity.setAccessibleName("Session activity")
         layout.addWidget(title)
         layout.addWidget(self.activity, 1)
-        self._log("info", "Ready. Connect to begin; no worker was started by opening this window.")
+        self._log("info", "Ready")
         return panel

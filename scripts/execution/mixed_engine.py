@@ -39,6 +39,7 @@ from grande_alpha.strategy.mixed_portfolio import (
     regular_session_seconds,
     symbols_without_data,
 )
+from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, StrategyProfile, parse_strategy
 
 # No exit can run while an order is open, so a slow one is reported once.
 OPEN_ORDER_WARNING = timedelta(minutes=5)
@@ -49,16 +50,17 @@ OWN_BUY_BLOCKS = {"ALLOCATION_ENVELOPE", "QUOTE_NOT_EXECUTABLE", "INSTRUMENT_NOT
 
 
 # Raise this when the live rule changes: an approval holds only for the rule it was given for.
-RULE_VERSION = 2
+RULE_VERSION = 3
 
 
-def mixed_candidate_digest(scope: EquityScope, policy: AllocationPolicy, earnings_thresholds: dict) -> str:
+def mixed_candidate_digest(scope: EquityScope, policy: AllocationPolicy, earnings_thresholds: dict,
+                           strategy: StrategyProfile = DEFAULT_LIVE_STRATEGY) -> str:
     """Canonical identity shared by offline checks and the live engine."""
     scope.validate()
     policy.validate()
     raw = json.dumps(
         {"rule": RULE_VERSION, "scope": asdict(scope), "policy": asdict(policy),
-         "earnings_thresholds": earnings_thresholds},
+         "earnings_thresholds": earnings_thresholds, "strategy": strategy.as_dict()},
         sort_keys=True, default=str, allow_nan=False,
     )
     return hashlib.sha256(raw.encode()).hexdigest()
@@ -155,12 +157,13 @@ async def run_cycles(
 class MixedExecutionEngine:
     def __init__(self, broker, ledger, audit, scope: EquityScope, policy: AllocationPolicy,
                  earnings_thresholds: dict, *, eligibility, authorization_gate=_closed_gate,
-                 research_verifier=None):
+                 research_verifier=None, strategy: StrategyProfile = DEFAULT_LIVE_STRATEGY):
         scope.validate()
         policy.validate()
         self.broker, self.ledger, self.audit = broker, ledger, audit
         self.scope, self.policy = scope, policy
         self.thresholds = copy.deepcopy(earnings_thresholds)
+        self.strategy = strategy
         self.eligibility = eligibility
         self.authorization_gate = authorization_gate
         self.research_verifier = research_verifier
@@ -177,7 +180,7 @@ class MixedExecutionEngine:
         self.last_order: dict[str, str] | None = None
 
     def digest(self):
-        return mixed_candidate_digest(self.scope, self.policy, self.thresholds)
+        return mixed_candidate_digest(self.scope, self.policy, self.thresholds, self.strategy)
 
     def arm(self):
         """Require an exact user permit before acquiring the durable process lease."""
@@ -472,6 +475,8 @@ class MixedExecutionEngine:
     def _plan(self, request, theses, snapshot):
         _, portfolio, positions, quotes, _ = snapshot
         data = copy.deepcopy(request)
+        if parse_strategy(data.get("strategy")) != self.strategy:
+            raise RuntimeError("The quote stream uses a different ETF strategy from the reviewed setup")
         if data["policy"] != asdict(self.policy) or data["earnings"]["thresholds"] != self.thresholds:
             raise RuntimeError("Research parameters differ from the bound candidate")
         if self.research_verifier is not None:

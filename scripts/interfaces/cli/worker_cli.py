@@ -17,6 +17,7 @@ from grande_alpha.execution.worker_status import (
     saved_live_session,
     stop_existing_worker,
 )
+from grande_alpha.strategy.registry import load_strategy
 
 
 def add_session_commands(root_commands) -> None:
@@ -25,6 +26,7 @@ def add_session_commands(root_commands) -> None:
     candidate = commands.add_parser(
         "candidate-template", help="Print an unfilled mixed stock/ETF scope; grants nothing"
     )
+    candidate.add_argument("--strategy-file", type=Path, help="Include the selected ETF profile in a new, unapproved setup")
     candidate.set_defaults(func=command_candidate_template)
 
     stop = commands.add_parser(
@@ -87,6 +89,36 @@ def add_research_mcp_command(research_commands) -> None:
         commands.add_parser(name).set_defaults(func=command_research_mcp)
 
 
+def add_paper_command(research_commands) -> None:
+    paper = research_commands.add_parser("paper", help="Virtual ETF session on the local worker")
+    commands = paper.add_subparsers(dest="paper_command", required=True)
+    start = commands.add_parser("start", help="Start an ETF demo or use an already connected quote feed")
+    start.add_argument("--strategy-file", type=Path, required=True)
+    start.add_argument("--source", choices=("demo", "broker_quotes"), default="demo")
+    start.add_argument("--starting-cash", required=True)
+    start.add_argument("--order-notional", required=True)
+    start.set_defaults(func=command_paper)
+    for name in ("status", "stop"):
+        commands.add_parser(name).set_defaults(func=command_paper)
+
+
+def command_paper(args) -> int:
+    if args.paper_command == "start":
+        from grande_alpha.research.paper.ledger import validate_paper_settings
+
+        profile = load_strategy(args.strategy_file)
+        validate_paper_settings(args.source, args.starting_cash, args.order_notional)
+        payload = {"source": args.source, "initial_cash": args.starting_cash, "trade_cash": args.order_notional,
+                   "loop_demo": False, "news_enabled": False, "social_enabled": False, "local_ai_enabled": False,
+                   "local_ai_model": "", "strategy": profile.as_dict()}
+        _show(_client(launch=args.source == "demo").request("research_paper_start", payload, timeout_seconds=60))
+    elif args.paper_command == "status":
+        _show(_client(launch=False).request("status", {}).get("research", {}))
+    else:
+        _show(_client(launch=False).request("research_paper_stop", {}))
+    return 0
+
+
 def _client(*, launch: bool) -> LocalControlClient:
     """Launching never recovers a saved live session; only `session resume` may."""
     target = data_dir()
@@ -101,8 +133,11 @@ def _show_status(status: dict) -> None:
     _show({**status, "worker_reachable": True, "status_source": "worker", "outdated": outdated_worker(status)})
 
 
-def command_candidate_template(_args) -> int:
-    _show(candidate_template())
+def command_candidate_template(args) -> int:
+    document = candidate_template()
+    if args.strategy_file:
+        document["strategy"] = load_strategy(args.strategy_file).as_dict()
+    _show(document)
     return 0
 
 

@@ -9,7 +9,7 @@ from grande_alpha.execution.mixed_engine import MixedExecutionEngine
 
 def build_production_engine(broker, ledger, audit, scope, policy, earnings_thresholds,
                             *, authorization_permit: Path,
-                            earnings_store) -> MixedExecutionEngine:
+                            earnings_store, strategy) -> MixedExecutionEngine:
     authorization = UserAuthorizationGate(authorization_permit, scope.account_number)
 
     return MixedExecutionEngine(
@@ -22,4 +22,5 @@ def build_production_engine(broker, ledger, audit, scope, policy, earnings_thres
         eligibility=VerifiedBrokerEligibility(broker),
         authorization_gate=authorization,
         research_verifier=earnings_store.verify_event,
+        strategy=strategy,
     )

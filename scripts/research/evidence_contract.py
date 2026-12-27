@@ -7,10 +7,11 @@ from dataclasses import dataclass, replace
 from grande_alpha.domain.execution_profile import execution_profile
 from grande_alpha.execution.candidate_execution import contract_from_config
 from grande_alpha.research.sandbox_models import INTERVAL_MINUTES, SandboxConfig
-from grande_alpha.strategy.core import StrategyConfig
+from grande_alpha.strategy.base import StrategyConfig
+from grande_alpha.strategy.registry import rule_parameters, rule_versions
 
-EVIDENCE_POLICY_VERSION = 17
-# Live trading decides, sizes, fills and exits differently from every replay, so no replay certifies it.
+EVIDENCE_POLICY_VERSION = 18
+# The signal rule is shared. Sizing, risk gates and fills still differ across execution modes.
 RUNTIME_SIZING_PARITY_CERTIFIED = False
 MIN_EVIDENCE_SESSIONS = 120
 FINAL_HOLDOUT_SESSIONS = 20
@@ -41,27 +42,6 @@ REQUIRED_LIVE_GATE_NAMES = frozenset(
         "Walk-forward",
         "Sealed final holdout",
     }
-)
-STRATEGY_FINGERPRINT_FIELDS = (
-    "strategy_name",
-    "warmup_bars",
-    "fast_ema",
-    "slow_ema",
-    "trend_threshold_bps",
-    "signal_cost_bps",
-    "momentum_bars",
-    "hard_stop_pct",
-    "take_profit_pct",
-    "max_hold_minutes",
-    "no_trade_open_minutes",
-    "no_trade_close_minutes",
-    "trend_short_bars",
-    "trend_medium_bars",
-    "trend_long_bars",
-    "close_momentum_bps",
-    "opening_range_minutes",
-    "breakout_buffer_bps",
-    "ensemble_min_votes",
 )
 
 
@@ -133,7 +113,9 @@ def strategy_fingerprint(
     interval: str | None = None,
     execution: object | None = None,
 ) -> str:
-    strategy_defaults = StrategyConfig()
+    settings = config.strategy_config() if isinstance(config, SandboxConfig) else config
+    defaults = StrategyConfig()
+    name = getattr(settings, "strategy_name", defaults.strategy_name)
     route = execution_profile(execution or config)
     contract = contract_from_config(config)
     if execution is not None:
@@ -148,15 +130,13 @@ def strategy_fingerprint(
 
     payload = {
         "policy_version": EVIDENCE_POLICY_VERSION,
+        "rule_versions": rule_versions(name),
+        "parameters": rule_parameters(name, settings),
         "bar_interval_seconds": _interval_seconds(config, interval),
         "execution_contract": contract.canonical_payload(),
         "execution_contract_fingerprint": contract.fingerprint,
-        **{
-            field: getattr(config, field, getattr(strategy_defaults, field, None))
-            for field in STRATEGY_FINGERPRINT_FIELDS
-        },
     }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 

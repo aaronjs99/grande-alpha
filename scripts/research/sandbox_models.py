@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from typing import Any
 
 from grande_alpha.configuration.value_checks import require_finite_fields, require_integer_fields
 from grande_alpha.domain.market_models import Bar, Signal
 from grande_alpha.execution.candidate_execution import contract_from_config
-from grande_alpha.strategy.core import StrategyConfig
+from grande_alpha.strategy.base import DEFAULT_COST_BPS, StrategyConfig, StrategyParameters
+from grande_alpha.strategy.registry import STRATEGIES, StrategyProfile, strategy_profile
 
 INTERVAL_MINUTES = {"5s": 5 / 60, "1m": 1, "5m": 5, "15m": 15, "60m": 60, "1d": 390}
 
@@ -18,8 +19,8 @@ def interval_minutes(interval: str) -> float:
     return float(INTERVAL_MINUTES.get(interval, 1))
 
 
-@dataclass
-class SandboxConfig:
+@dataclass(frozen=True)
+class SandboxConfig(StrategyParameters):
     lookback_days: int = 7
     csv_bar_seconds: int = 5
     initial_cash: float = 50.0
@@ -38,24 +39,11 @@ class SandboxConfig:
     limit_offset_bps: float = 10.0
     settlement_model: str = "cash_t1"
     random_seed: int = 7007
-    strategy_name: str = "ema_momentum"
-    warmup_bars: int = 24
-    fast_ema: int = 8
-    slow_ema: int = 21
-    trend_threshold_bps: float = 4.0
-    # Freeze this in comparisons so cost stress cannot silently change the signal rule.
-    signal_cost_bps: float | None = None
-    momentum_bars: int = 3
+    # An explicit null in an old experiment still derives the hurdle from that experiment's costs.
+    signal_cost_bps: float | None = DEFAULT_COST_BPS
     # Number of completed analysis bars between policy action selections.
     # Keep 1 for legacy experiments; use the live value when seeking an exact certificate match.
     decision_stride: int = 1
-    trend_short_bars: int = 3
-    trend_medium_bars: int = 12
-    trend_long_bars: int = 36
-    close_momentum_bps: float = 15.0
-    opening_range_minutes: int = 30
-    breakout_buffer_bps: float = 3.0
-    ensemble_min_votes: int = 2
     hard_stop_pct: float = 0.008
     take_profit_pct: float = 0.015
     max_hold_minutes: int = 45
@@ -82,26 +70,41 @@ class SandboxConfig:
         self.strategy_config().validate()
 
     def strategy_config(self) -> StrategyConfig:
-        cost_floor = (self.base_spread_bps + 2 * self.slippage_bps +
-                      2 * self.commission_per_order / self.order_notional * 10_000)
-        if self.signal_cost_bps is not None:
-            cost_floor = self.signal_cost_bps
-        return StrategyConfig(
-            strategy_name=self.strategy_name,
-            warmup_bars=self.warmup_bars,
-            fast_ema=self.fast_ema,
-            slow_ema=self.slow_ema,
-            trend_threshold_bps=self.trend_threshold_bps,
-            momentum_bars=self.momentum_bars,
-            trend_short_bars=self.trend_short_bars,
-            trend_medium_bars=self.trend_medium_bars,
-            trend_long_bars=self.trend_long_bars,
-            close_momentum_bps=self.close_momentum_bps,
-            opening_range_minutes=self.opening_range_minutes,
-            breakout_buffer_bps=self.breakout_buffer_bps,
-            ensemble_min_votes=self.ensemble_min_votes,
-            round_trip_cost_bps=cost_floor,
-        )
+        cost_floor = self.signal_cost_bps
+        if cost_floor is None:
+            cost_floor = (self.base_spread_bps + 2 * self.slippage_bps +
+                          2 * self.commission_per_order / self.order_notional * 10_000)
+        return StrategyConfig(round_trip_cost_bps=cost_floor, **{
+            item.name: getattr(self, item.name) for item in fields(StrategyParameters)
+        })
+
+    @property
+    def required_warmup(self) -> int:
+        params = STRATEGIES[self.strategy_name].parameters
+        return self.warmup_bars if "warmup_bars" in params else 0
+
+    @property
+    def quote_rule(self) -> bool:
+        return STRATEGIES[self.strategy_name].intervals == (0,)
+
+    def with_profile(self, profile: StrategyProfile, interval: str) -> SandboxConfig:
+        seconds = interval_minutes(interval) * 60
+        if (self.market_hours != "regular_hours" or interval not in {"1m", "5m", "60s", "300s"}
+                or profile.interval_seconds not in (0, seconds)):
+            raise ValueError("Match the profile to regular-session 1m or 5m data. Quote rules use sampled closes")
+        # Replace the entire rule. Only the execution/risk controls survive a swap.
+        params = asdict(profile.config)
+        params["signal_cost_bps"] = params.pop("round_trip_cost_bps")
+        result = replace(self, **params)
+        result.validate()
+        return result
+
+    def profile(self, interval: str) -> StrategyProfile:
+        rule = STRATEGIES[self.strategy_name]
+        config = self.strategy_config()
+        seconds = 0 if self.quote_rule else int(interval_minutes(interval) * 60)
+        return strategy_profile(self.strategy_name, interval_seconds=seconds,
+                                **{key: getattr(config, key) for key in rule.parameters})
 
 
 @dataclass(frozen=True)

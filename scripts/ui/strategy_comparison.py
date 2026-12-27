@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
 
 from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.research.strategy_selection import compare_strategies, load_strategy_dataset
+from grande_alpha.strategy.registry import STRATEGY_NAMES, parse_strategy
+from grande_alpha.ui.strategy_picker import StrategyPicker, save_profile
 from grande_alpha.ui.themes import fill_width, fit_screen
 
 
@@ -42,20 +44,23 @@ class StrategyComparisonDialog(QDialog):
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.summary.setWordWrap(True)
         box.addWidget(self.summary)
+        self.strategy = StrategyPicker(empty="All ETF rules")
+        box.addWidget(self.strategy)
         row = QHBoxLayout()
-        self.choose = QPushButton("Open file…")
+        self.choose = QPushButton("Open…")
+        self.choose.setToolTip("Local history · QQQ, TQQQ and SQQQ · JSON")
         self.choose.clicked.connect(self._choose)
         self.run_button = QPushButton("Compare")
         self.run_button.setObjectName("primary")
         self.run_button.setEnabled(False)
         self.run_button.clicked.connect(self.start)
-        self.download = QPushButton("Download history…")
+        self.download = QPushButton("Download…")
         self.download.clicked.connect(self._open_download)
         row.addWidget(self.choose)
         row.addWidget(self.download)
         row.addWidget(self.run_button)
         box.addLayout(row)
-        self.source = QLabel("Local cached JSON · QQQ, TQQQ and SQQQ · 1m or 5m · at least 30 sessions")
+        self.source = QLabel("1m / 5m · 30+ sessions")
         self.source.setTextFormat(Qt.TextFormat.PlainText)
         self.source.setWordWrap(True)
         box.addWidget(self.source)
@@ -63,6 +68,7 @@ class StrategyComparisonDialog(QDialog):
         self.table.setHorizontalHeaderLabels(("Strategy", "Net return", "Drawdown", "Trades", "Worst block", "3× costs"))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setTabKeyNavigation(False)  # Tab leaves the table; the arrow keys move inside it.
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
@@ -70,21 +76,33 @@ class StrategyComparisonDialog(QDialog):
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.table.setAccessibleName("Development-period strategy comparison")
         box.addWidget(self.table, 1)
-        self.status = QLabel("Virtual research only. The current paper and broker settings stay under their existing controls.")
+        self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         box.addWidget(self.status)
         footer = QHBoxLayout()
-        self.save = QPushButton("Save report…")
+        self.save = QPushButton("Report…")
+        self.save.setAccessibleName("Save comparison report")
         self.save.setEnabled(False)
         self.save.clicked.connect(self._save)
+        self.save_rule = QPushButton("Save rule…")
+        self.save_rule.setEnabled(False)
+        self.save_rule.clicked.connect(self._save_rule)
+        self.paper = QPushButton("Paper…")
+        self.paper.setObjectName("primary")
+        self.paper.setToolTip("Open a synthetic paper setup with this rule")
+        self.paper.clicked.connect(self._prepare_paper)
+        self.table.itemSelectionChanged.connect(self._selected)
         close = QPushButton("Close")
         close.clicked.connect(self.reject)
         footer.addWidget(self.save)
+        footer.addWidget(self.save_rule)
+        footer.addWidget(self.paper)
         footer.addStretch()
         footer.addWidget(close)
         box.addLayout(footer)
         self._reset_results()
+        self.strategy.changed.connect(self._reset_results)
         # Offer the newest saved intraday cache without loading prices or running
         # a comparison until the user presses Compare.
         cache_dir = self.owner.data_dir / "sandbox_cache"
@@ -102,15 +120,50 @@ class StrategyComparisonDialog(QDialog):
         except OSError:
             pass  # Automatic discovery is optional; manual history selection remains available.
         if self.path is not None:
-            self.source.setText(self.path.name)
-            self.status.setText("Saved history selected. Compare to check coverage, costs and later test dates.")
-            self.run_button.setEnabled(True)
+            self._download_ready(self.path)
 
     def _reset_results(self):
         self.report = None
         self.table.setRowCount(0)
         self.save.setEnabled(False)
-        self.summary.setText("Compare five fixed rules after costs. Final test dates stay separate from selection.")
+        self.save.setText("Report…")
+        self.save.setToolTip("Save comparison report")
+        self.save_rule.setEnabled(False)
+        self.paper.hide()
+        self.summary.hide()
+        self.status.clear()
+        self.status.hide()
+        self.status.setToolTip("")
+
+    def _selected(self):
+        selected = self.report is not None and bool(self.table.selectedIndexes())
+        self.save_rule.setEnabled(selected)
+        self.paper.setVisible(selected)
+
+    def _selected_profile(self):
+        if self.report is not None and (rows := self.table.selectionModel().selectedRows()):
+            return parse_strategy(self.report["candidates"][rows[0].row()]["profile"])
+        return None
+
+    def _save_rule(self):
+        if not self.strategy.resume_edit() and (profile := self._selected_profile()):
+            save_profile(self, profile)
+
+    def _prepare_paper(self):
+        if self.strategy.resume_edit() or not (profile := self._selected_profile()):
+            return
+        owner = self.owner
+        if not owner.desk_start_button.isEnabled() or not owner.paper_strategy.isEnabled():
+            self.status.setText("Paper unavailable · check session status")
+            self.status.show()
+            return
+        if owner.paper_strategy.resume_edit():
+            return
+        owner.paper_source.setCurrentIndex(owner.paper_source.findData("demo"))
+        owner.paper_loop_demo.setChecked(False)
+        owner.paper_strategy.set_profile(profile)
+        self.hide()
+        owner._show_setup("paper")
 
     def _open_download(self):
         from grande_alpha.ui.history_download import HistoryDownloadDialog
@@ -135,8 +188,9 @@ class StrategyComparisonDialog(QDialog):
         if not self._closed:
             self.path = path
             self._reset_results()
+            self.strategy.suggest_interval(300 if "_5m_" in path.name else 60 if "_1m_" in path.name else None)
             self.source.setText(path.name)
-            self.status.setText("Saved history ready. Compare to check coverage, costs and later test dates.")
+            self.source.setToolTip(str(path))
             self.run_button.setEnabled(True)
 
     def _fit_table(self):
@@ -150,6 +204,7 @@ class StrategyComparisonDialog(QDialog):
     def showEvent(self, event):
         self._closed = False
         busy = self._task is not None and not self._task.done()
+        self.strategy.setEnabled(not busy)
         self.choose.setEnabled(not busy)
         self.download.setEnabled(not busy)
         self.run_button.setEnabled(not busy and self.path is not None)
@@ -159,27 +214,25 @@ class StrategyComparisonDialog(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, "Choose local historical dataset",
                                              str(self.owner.data_dir / "sandbox_cache"), "JSON history (*.json)")
         if path:
-            self.path = Path(path)
-            self._reset_results()
-            self.source.setText(self.path.name)
-            self.status.setText("Ready · uses illustrative $1,000 virtual cash and at most $100 per entry; no model needed.")
-            self.run_button.setEnabled(True)
+            self._download_ready(Path(path))
 
     def start(self):
-        if self.path is None or (self._task is not None and not self._task.done()):
+        if self.path is None or (self._task is not None and not self._task.done()) or self.strategy.resume_edit():
             return
         self._cancel = Event()
-        self._task = self.owner._spawn(self._run(self.path, self._cancel))
+        self._task = self.owner._spawn(self._run(self.path, self._cancel, self.strategy.profile))
 
-    async def _run(self, path, cancel):
+    async def _run(self, path, cancel, profile=None):
+        self.strategy.setEnabled(False)
         self.choose.setEnabled(False)
         self.download.setEnabled(False)
         self.run_button.setEnabled(False)
         self._reset_results()
+        self.status.show()
         self.status.setText("Comparing locally…")
         try:
             def compute():
-                return compare_strategies(load_strategy_dataset(path), cancelled=cancel.is_set)
+                return compare_strategies(load_strategy_dataset(path), profile=profile, cancelled=cancel.is_set)
             report = await asyncio.to_thread(compute)
             if not self._closed and not cancel.is_set():
                 self.render(report)
@@ -191,6 +244,7 @@ class StrategyComparisonDialog(QDialog):
                 self.status.setText(f"Comparison unavailable: {error}")
         finally:
             if not self._closed:
+                self.strategy.setEnabled(True)
                 self.choose.setEnabled(True)
                 self.download.setEnabled(True)
                 self.run_button.setEnabled(self.path is not None)
@@ -210,17 +264,20 @@ class StrategyComparisonDialog(QDialog):
                 self.table.setItem(index, column, item)
         self._fit_table()
         dataset, split = report["dataset"], report["split"]
-        self.summary.setText(f"{dataset['sessions']} sessions · {dataset['interval']} · development {split['development_start'][:10]} to {split['development_end'][:10]}")
+        self.summary.setText(f"Development · {dataset['sessions']} sessions total · {dataset['interval']}")
+        self.summary.setToolTip(f"{split['development_start'][:10]} – {split['development_end'][:10]} · Net of costs")
+        self.summary.show()
         selected = report["selected_for_holdout"]
         result = report["holdout"]["base"]["return_pct"]
-        outcome = "Keep cash: no rule passed the test after costs" if selected == "cash" else (
-            f"{selected.replace('_', ' ')}: later test {result:+.2f}% · research screen passed"
-            if report["holdout"]["passed"] else
-            f"Keep cash: {selected.replace('_', ' ')} failed the later test ({result:+.2f}%)")
-        caveat = ("check where these prices come from and that you may use them" if not dataset.get("provenance_verified") else
-                  "further validation required")
-        self.status.setText(f"{outcome}.\nResearch only · {caveat}.")
-        self.status.setToolTip("\n".join(report["blockers"]))
+        verdict = "Passed" if report["holdout"]["passed"] else "Failed"
+        outcome = ("Cash only" if len(report["candidates"]) == 1 else "No rule passed") if selected == "cash" else (
+            f"{STRATEGY_NAMES[selected]} · Test {result:+.2f}% · {verdict}")
+        caveat = "" if dataset.get("provenance_verified") else " · Unverified data"
+        reference = report.get("benchmarks_pct", {}).get("holdout", {}).get("QQQ")
+        comparison = f"Test QQQ before costs {reference:+.2f}%\n" if reference is not None else ""
+        self.status.setText(f"Research · {outcome}{caveat}")
+        self.status.setToolTip(comparison + "\n".join(report["blockers"]))
+        self.status.show()
         self.save.setEnabled(True)
 
     def _save(self):
@@ -235,7 +292,8 @@ class StrategyComparisonDialog(QDialog):
                     raise ValueError("Choose a separate report file; the source history is preserved")
                 encoded = json.dumps(self.report, indent=2, allow_nan=False) + "\n"
                 write_text_atomic(target, encoded, overwrite=True)
-                self.status.setText(f"Saved {target.name}. This report does not approve trading.")
+                self.save.setToolTip(str(target))
+                self.save.setText("Saved ✓")
             except (OSError, ValueError) as error:
                 self.status.setText(f"Report was not saved: {error}")
 
@@ -243,7 +301,7 @@ class StrategyComparisonDialog(QDialog):
         self._closed = True
         self._cancel.set()
         if self._task is not None and not self._task.done():
-            self.status.setText("Comparison cancelled. Choose Compare to run it again.")
+            self.status.setText("Comparison cancelled")
         if self._download_dialog is not None:
             self._download_dialog.reject()
         super().reject()

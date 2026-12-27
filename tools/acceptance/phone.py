@@ -265,7 +265,8 @@ def check_phone(directory: Path) -> None:
             time.sleep(.02)
 
     with patch("grande_alpha.interfaces.phone.WATCH_SECONDS", .05), patch.dict("webbrowser._browsers"), patch.object(webbrowser, "_tryorder", None), \
-         patch("grande_alpha.broker.oauth.data_dir", return_value=directory):
+         patch("grande_alpha.broker.oauth.data_dir", return_value=directory), \
+         patch("grande_alpha.interfaces.phone.keep_log"):  # Never attach this temporary file to the host logger.
         try:
             app.prepare()
             require(webbrowser.open("https://example.com/", 2) and shell.pages == ["https://example.com/"],
@@ -290,6 +291,9 @@ def check_phone(directory: Path) -> None:
             # The form: a draft has gaps, a contradiction is refused, and what was saved comes back.
             form = ask("app_setup_read")
             document = form["example"]
+            rules = {row["profile"]["name"]: row["profile"] for row in form["strategies"]}
+            document["strategy"] = rules["ema_momentum"]
+            document["strategy"]["parameters"]["fast_ema"] = 7
             require(not form["ready"] and document["scope"]["account_number"] is None and not document["scope"]["allowed_symbols"],
                     "The example chose an account or a symbol")
             for changes, reason in (({}, "account number: fill in"), ({"account_number": "TEST-1"}, "symbols: fill in"),
@@ -300,6 +304,7 @@ def check_phone(directory: Path) -> None:
                 refused("app_setup_save", reason, document=document, poll_seconds=5)
             document["scope"]["allowed_symbols"] = ["TQQQ", "SQQQ"]
             refused("app_setup_save", "0.25 to 360", document=document, poll_seconds=1000)
+            refused("app_setup_save", "60-second strategy bar", document=document, poll_seconds=90)
             ready = ask("app_setup_save", document=document, poll_seconds=7)
             form = ask("app_setup_read")
             require(form["ready"] and form["document"] == document and form["poll_seconds"] == 7
@@ -308,7 +313,8 @@ def check_phone(directory: Path) -> None:
             require(ask("app_setup_read")["poll_seconds"] == 5, "A damaged file kept the setup shut")
 
             # Paper: the worker runs in this process, under the visible service, until it is asked to exit.
-            require(ask("research_paper_start", **PAPER)["paper"]["active"] and shell.services == 1 and app.working(),
+            require(ask("research_paper_start", **PAPER, strategy=rules["opening_breakout"])["paper"]["active"]
+                    and shell.services == 1 and app.working(),
                     "The paper demo did not start the worker")
             until(lambda: "Paper run with virtual money" in shell.shown, "The notification does not name a paper run")
             with patch("grande_alpha.execution.worker_process.current_worker_status", side_effect=[OSError(), {}]):
@@ -320,7 +326,10 @@ def check_phone(directory: Path) -> None:
                     "A second worker was started beside a busy one, so its end would be told as the end of the session")
             require(ask("status")["research"]["paper"]["active"] and not ask("research_paper_stop")["running"],
                     "The paper demo did not stop")
-            require(ask("app_paper_journal")["session"]["source"] == "demo", "The paper journal is missing")
+            saved = ask("app_paper_journal")["session"]
+            require(saved["source"] == "demo" and saved["strategy_profile"] == rules["opening_breakout"]
+                    and ask("app_setup_read")["document"]["strategy"] == document["strategy"],
+                    "The phone lost a paper profile or changed the broker setup")
             with patch("grande_alpha.interfaces.phone.EXIT_SECONDS", .1):
                 refused("app_sign_out", "has not ended yet")
             shell.write("grande-alpha-test", "kept")

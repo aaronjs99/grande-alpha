@@ -568,6 +568,9 @@ async def _check_replay(directory: Path) -> None:
 
     # Decisions are made at the end of a bar, at the same moments in both engines, also at a loss stop.
     class Steady:
+        def reset(self):
+            pass
+
         def on_bar(self, current):
             return Signal(Regime.BULLISH, 1, "fixture", timestamp=current.start)
 
@@ -579,8 +582,7 @@ async def _check_replay(directory: Path) -> None:
             for symbol, last, change in zip(("QQQ", "TQQQ", "SQQQ"), price, changes, strict=True))))
         price = [last * (1 + change) for last, change in zip(price, changes, strict=True)]
     guarded = replace(brief, slow_ema=15, warmup_bars=17, max_hold_minutes=1000, order_notional=500, max_daily_loss_pct=.001, hard_stop_pct=.4, risk_budget_pct=1)
-    with patch("grande_alpha.research.bar_replay.build_strategy", return_value=Steady()), \
-         patch("grande_alpha.research.bar_replay.reset_intraday_strategy"):
+    with patch("grande_alpha.research.bar_replay.build_strategy", return_value=Steady()):
         plain = SandboxReplayEngine(guarded).run(replace(demo, frames=minutes))
         coarse = SandboxReplayEngine(guarded).run(replace(demo, frames=[
             replace(frame, **{name: replace(getattr(frame, name), start=frame.start) for name in ("qqq", "tqqq", "sqqq")})

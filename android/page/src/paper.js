@@ -3,12 +3,12 @@ const PAPER_FIELDS = { source: "demo", initial_cash: "1000", trade_cash: "100" }
 
 function paperPage() {
   const run = paper() || saved(), on = paperOn(), demo = run?.source === "demo", phase = paper() && status.research.phase;
-  if (!run) return h`<h1 tabindex="-1">Paper demo</h1>
-    <p>Virtual money, no broker, nothing sent. It shows how GRANDE works, not what it would earn: paper uses test rules of its own.</p>${paperForm("Start paper demo")}`;
+  if (!run) return h`<h1 tabindex="-1">Paper</h1>
+    <p class="note virtual">Virtual money only</p>${paperForm("Start paper")}`;
   const gain = run.equity - run.initial_cash;
   return h`<h1 tabindex="-1">${usd(run.equity)} virtual</h1>
-    <p>${Math.abs(gain) < .005 ? "The same as" : `${usd(Math.abs(gain))} ${gain < 0 ? "less" : "more"} than`} the ${cap(run.initial_cash)} it started with. ${on ? "Running." : phase === "Error" ? sentence(status.research.error) : `${phase || "Ended"}, saved on this phone.`}</p>
-    <p class="note virtual">${demo ? "Synthetic: random, made-up prices, the same in every run." : "Virtual fills at real quotes, without fees or liquidity."} Paper uses test rules of its own, so its results say nothing about a live session.</p>
+    <p>${usd(gain, true)} · ${on ? "Running" : phase === "Error" ? sentence(status.research.error) : phase || "Saved"}</p>
+    <p class="note virtual">${run.strategy_label || "Stocks + crypto"} · ${demo ? "Synthetic prices" : "Broker quotes"}</p>
     <div class="split"><div>${chart(run)}</div><div>${trades(run, on)}</div></div>
     ${!on && h`<h2>New paper run</h2>${paperForm("Start a new run")}`}`;
 }
@@ -18,10 +18,11 @@ const saved = () => journal?.session && { ...journal.session, equity: journal.se
 
 function paperForm(start) {
   const value = name => form[`paper-${name}`] ?? PAPER_FIELDS[name];
-  const sources = [["demo", "Synthetic demo"], ["broker_quotes", "Current broker quotes", !status?.connected]];
-  return h`${select("paper-source", "Price source", sources, value("source"), !status?.connected && "Broker quotes need a connection to Robinhood.")}
-    <div class="two">${input("paper-initial_cash", "Starting amount ($)", value("initial_cash"))}${input("paper-trade_cash", "Amount per entry ($)", value("trade_cash"))}</div>
-    ${!canConnect() && h`<p>${live() ? "Paper cannot run beside live trading. Press STOP first." : "Decide about the interrupted live session on the Today page first."}</p>`}
+  const sources = [["demo", "Synthetic demo"], ["broker_quotes", "Broker quotes", !status?.connected]];
+  return h`${select("paper-source", "Price source", sources, value("source"), !status?.connected && "Connect for broker quotes.")}
+    ${ruleEditor("paper")}
+    <div class="two">${input("paper-initial_cash", "Virtual cash ($)", value("initial_cash"))}${input("paper-trade_cash", "Per entry ($)", value("trade_cash"))}</div>
+    ${!canConnect() && h`<p>${live() ? "Stop live trading first." : "Review the interrupted session in Today."}</p>`}
     ${row(button("paperStart", busy === "paperStart" ? "Starting…" : start, { kind: "go", off: !canConnect() }))}`;
 }
 
@@ -42,8 +43,7 @@ function chart(run) {
         ${grid.map(gain => h`<path class="${Math.abs(gain) < step / 2 ? "start" : "grid"}" d="M0 ${y(gain)}H100"/>`)}<path class="equity" d="M${points.map(([time, value]) => `${x(time)} ${y(value - start)}`).join("L")}"/></svg>
         <i style="left:${x(moment)}%;top:${y(value - start)}%"></i></div></div>
     <input class="moment" id="moment" style="width:calc((100% - 3.4rem)*${x(points[points.length - 1][0]) / 100} + 24px)" type="range" min="0" max="${points.length - 1}" value="${at}" aria-label="Moment of the run" aria-valuetext="${clock(moment, NEW_YORK)}, ${usd(value)}">
-    <p class="small">The dashed line is the virtual start.</p>
-    ${more("values", "Chart as a table", table(["Time", "Virtual equity"], points.map(([time, value]) => [clock(time, NEW_YORK), usd(value)])))}`;
+    ${more("values", "Table", table(["Time", "Virtual equity"], points.map(([time, value]) => [clock(time, NEW_YORK), usd(value)])))}`;
 }
 
 function trades(run, on) {
@@ -53,7 +53,7 @@ function trades(run, on) {
     else if (open[fill.key]) Object.assign(open[fill.key], { sold: ms(fill.filled_at), for: fill.price, gain: fill.realized_pnl });
   }
   const more = journal?.fill_count > journal?.fills.length;
-  return h`<h2>Virtual trades</h2><p>${count(run.fill_count, "fill")}${run.closed_trades ? `. ${run.wins} of ${count(run.closed_trades, "closed trade")} gained` : ""}. ${more && "The latest 100 fills are listed."}</p>
+  return h`<h2>Virtual trades</h2><p>${count(run.fill_count, "fill")}${run.closed_trades ? ` · ${run.wins}/${run.closed_trades} wins` : ""}${more && " · Latest 100"}</p>
     <ol class="line paper">${pairs.map(pair => h`<li data-k="fill ${pair.number}" class="${pair.sold || !on ? "see" : "hold"}"><time class="at">${short(pair.at)}</time><div class="sp"><span class="dot ${pair.sold ? "" : "buy"}"></span></div>
       <div class="tx"><b>Bought ${shares(pair.quantity)} ${pair.key.split(":")[1]}</b><p>At ${usd(pair.price)}. ${pair.sold ? h`Sold ${span(pair.sold - pair.at)} later at ${usd(pair.for)}, <span class="nb">${usd(pair.gain, true)}</span>` : "Still held"}</p></div></li>`)}</ol>`;
 }

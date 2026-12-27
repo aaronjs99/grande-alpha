@@ -3,6 +3,7 @@ from __future__ import annotations
 import statistics
 from collections.abc import Iterable
 from dataclasses import replace
+from itertools import product
 
 from grande_alpha.research.evidence_contract import (
     SensitivityPoint,
@@ -14,75 +15,40 @@ from grande_alpha.research.historical import subset_sessions
 from grande_alpha.research.historical_models import HistoricalBundle
 from grande_alpha.research.sandbox import SandboxReplayRunner
 from grande_alpha.research.sandbox_models import SandboxConfig
+from grande_alpha.strategy.registry import STRATEGIES
+
+# Sensitivity ranges belong to research. Production always uses a single frozen profile.
+_RANGES = {
+    "entry_bps": lambda x: (x / 2, min(10_000, x * 2)),
+    "close_momentum_bps": lambda x: (max(2., x * .5), x * 1.5),
+    "opening_range_minutes": lambda x: (15, 60),
+    "breakout_buffer_bps": lambda x: (x * .5, x * 2),
+    "trend_threshold_bps": lambda x: (max(.5, x / 2), x * 2),
+    "ensemble_min_votes": lambda x: (2, 3),
+    "fast_ema": lambda x: (max(2, x - 3), x + 3),
+    "slow_ema": lambda x: (max(5, x - 8), x + 8),
+}
 
 
 def candidate_grid(base: SandboxConfig) -> list[SandboxConfig]:
-    if base.strategy_name in {"close_momentum", "first_half_hour_momentum"}:
-        return [
-            replace(base, close_momentum_bps=value)
-            for value in sorted(
-                {
-                    max(2.0, base.close_momentum_bps * 0.5),
-                    base.close_momentum_bps,
-                    base.close_momentum_bps * 1.5,
-                }
-            )
-        ]
-    if base.strategy_name == "opening_breakout":
-        return [
-            replace(base, opening_range_minutes=minutes, breakout_buffer_bps=buffer)
-            for minutes in sorted({15, base.opening_range_minutes, 60})
-            for buffer in sorted(
-                {
-                    max(0.0, base.breakout_buffer_bps * 0.5),
-                    base.breakout_buffer_bps,
-                    base.breakout_buffer_bps * 2,
-                }
-            )
-        ]
-    if base.strategy_name in {"multi_horizon_trend", "cost_aware_trend"}:
-        return [
-            replace(base, trend_threshold_bps=value)
-            for value in sorted(
-                {
-                    max(0.5, base.trend_threshold_bps * 0.5),
-                    base.trend_threshold_bps,
-                    base.trend_threshold_bps * 2,
-                }
-            )
-        ]
-    if base.strategy_name == "conservative_ensemble":
-        return [
-            replace(base, ensemble_min_votes=votes, trend_threshold_bps=threshold)
-            for votes in sorted({2, base.ensemble_min_votes, 3})
-            for threshold in sorted(
-                {
-                    max(0.5, base.trend_threshold_bps * 0.5),
-                    base.trend_threshold_bps,
-                    base.trend_threshold_bps * 2,
-                }
-            )
-        ]
-    fast_values = sorted({max(2, base.fast_ema - 3), base.fast_ema, base.fast_ema + 3})
-    slow_values = sorted({max(5, base.slow_ema - 8), base.slow_ema, base.slow_ema + 8})
-    thresholds = sorted(
-        {max(0.5, base.trend_threshold_bps / 2), base.trend_threshold_bps, base.trend_threshold_bps * 2}
-    )
+    keys = STRATEGIES[base.strategy_name].sweep
+    if not keys:
+        return [base]
+    ranges = []
+    for key in keys:
+        center = getattr(base, key)
+        ranges.append(sorted({center, *_RANGES[key](center)}))
     configs = []
-    for fast in fast_values:
-        for slow in slow_values:
-            if fast >= slow:
-                continue
-            for threshold in thresholds:
-                configs.append(
-                    replace(
-                        base,
-                        fast_ema=fast,
-                        slow_ema=slow,
-                        warmup_bars=max(base.warmup_bars, slow + 2),
-                        trend_threshold_bps=threshold,
-                    )
-                )
+    for values in product(*ranges):
+        updates = dict(zip(keys, values, strict=True))
+        if "slow_ema" in updates:
+            updates["warmup_bars"] = max(base.warmup_bars, updates["slow_ema"] + 2)
+        candidate = replace(base, **updates)
+        try:
+            candidate.strategy_config().validate()
+        except ValueError:
+            continue  # A neighbor outside the supported bounds is not a new candidate.
+        configs.append(candidate)
     return configs
 
 
@@ -113,15 +79,9 @@ def parameter_sweep(
 
 
 def _candidate_label(config: SandboxConfig) -> str:
-    if config.strategy_name in {"close_momentum", "first_half_hour_momentum"}:
-        return f"close threshold {config.close_momentum_bps:.1f} bps"
-    if config.strategy_name == "opening_breakout":
-        return f"range {config.opening_range_minutes}m; buffer {config.breakout_buffer_bps:.1f} bps"
-    if config.strategy_name in {"multi_horizon_trend", "cost_aware_trend"}:
-        return f"trend threshold {config.trend_threshold_bps:.1f} bps"
-    if config.strategy_name == "conservative_ensemble":
-        return f"votes {config.ensemble_min_votes}; threshold {config.trend_threshold_bps:.1f} bps"
-    return f"EMA {config.fast_ema}/{config.slow_ema}; threshold {config.trend_threshold_bps:.1f} bps"
+    rule = STRATEGIES[config.strategy_name]
+    values = [f"{key.replace('_', ' ')} {getattr(config, key):g}" for key in rule.sweep]
+    return ", ".join(values) or rule.label
 
 
 def walk_forward(
@@ -149,7 +109,7 @@ def walk_forward(
         train_bundle = subset_sessions(bundle, train_names)
         test_bundle = subset_sessions(bundle, test_names)
         # An early close can leave an hourly test block too short for a slow candidate.
-        usable = [config for config in candidates if len(test_bundle.frames) >= config.warmup_bars + 3]
+        usable = [config for config in candidates if len(test_bundle.frames) >= config.required_warmup + 3]
         scored = []
         for config in usable or candidates:
             result = _run_replay(train_bundle, config, replay_runner)

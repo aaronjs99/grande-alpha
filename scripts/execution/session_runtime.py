@@ -184,15 +184,16 @@ class BrokerSessionRuntime:
         self.account_masked = accounts[0].masked
 
     async def review(self, payload: dict) -> dict:
-        scope, policy, thresholds = _read_candidate(payload["candidate_path"])
+        scope, policy, thresholds, strategy = _read_candidate(payload["candidate_path"])
         _require_time_left(scope)
+        strategy.check_poll(payload.get("poll_seconds", 5))
         if not self.connected:
             await self.connect(True)
         await self._verify_live_account(scope.account_number)
         return {
             "account": scope.account_number,
             "account_masked": self.account_masked,
-            "scope_digest": mixed_candidate_digest(scope, policy, thresholds),
+            "scope_digest": mixed_candidate_digest(scope, policy, thresholds, strategy),
             "allowed_symbols": list(scope.allowed_symbols),
             "limits": {key: value for key, value in asdict(scope).items()
                        if key.startswith("max_")},
@@ -202,8 +203,10 @@ class BrokerSessionRuntime:
             "starts_at": scope.starts_at.isoformat(),
             "expires_at": scope.expires_at.isoformat() if scope.expires_at else None,
             "replaces_approval": self._holds_other_approval(
-                Path(payload["authorization_path"]), mixed_candidate_digest(scope, policy, thresholds)),
-            "evidence": approval_evidence(scope.allowed_symbols),
+                Path(payload["authorization_path"]), mixed_candidate_digest(scope, policy, thresholds, strategy)),
+            "evidence": approval_evidence(scope.allowed_symbols, strategy),
+            "strategy": strategy.as_dict(),
+            "strategy_label": strategy.label,
             "orders_submitted": False,
         }
 
@@ -217,11 +220,13 @@ class BrokerSessionRuntime:
         return (isinstance(saved, dict) and saved.get("schema_version") == 2
                 and saved.get("revoked_at") is None and saved.get("scope_digest") != scope_digest)
 
-    def _check_reviewed_candidate(self, state: WorkerState) -> None:
-        scope, policy, thresholds = _read_candidate(state.candidate_path)
-        if scope.account_number != state.account or mixed_candidate_digest(scope, policy, thresholds) != state.scope_digest:
+    def _check_reviewed_candidate(self, state: WorkerState):
+        scope, policy, thresholds, strategy = _read_candidate(state.candidate_path)
+        if scope.account_number != state.account or mixed_candidate_digest(scope, policy, thresholds, strategy) != state.scope_digest:
             raise RuntimeError("The setup, the account or GRANDE's trading rule changed after the review; review and approve again")
         _require_time_left(scope)
+        strategy.check_poll(state.poll_seconds)
+        return scope, policy, thresholds, strategy
 
     def permit(self, state: WorkerState) -> bool:
         self._check_reviewed_candidate(state)
@@ -540,7 +545,7 @@ class BrokerSessionRuntime:
                 await self.connect()
             await self._verify_live_account(state.account)
         self.permit(state)
-        scope, policy, thresholds = load_candidate(Path(state.candidate_path))
+        scope, policy, thresholds, strategy = self._check_reviewed_candidate(state)
         with contextlib.ExitStack() as resources:
             audit = AuditStore(self.data_dir / "grande_alpha.db")
             resources.callback(audit.close)
@@ -556,12 +561,12 @@ class BrokerSessionRuntime:
                 earnings_client = AlphaVantageEarningsClient(key, timeout_seconds=10)
             source = LiveDataService(
                 self.data_dir / "market_v1.db", self.broker, earnings, scope, policy,
-                thresholds, earnings_client=earnings_client,
+                thresholds, earnings_client=earnings_client, strategy=strategy,
             )
             resources.callback(source.close)
             engine = build_production_engine(
                 self.broker, ledger, audit, scope, policy, thresholds,
-                authorization_permit=Path(state.authorization_path), earnings_store=earnings,
+                authorization_permit=Path(state.authorization_path), earnings_store=earnings, strategy=strategy,
             )
             engine.authorization_gate = WorkerPermission(
                 self.control, state.generation, engine.authorization_gate,

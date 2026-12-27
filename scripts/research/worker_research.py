@@ -13,6 +13,7 @@ from grande_alpha.research.agent_models import AgentSettings
 from grande_alpha.research.agent_runtime import AgentRuntime
 from grande_alpha.research.desk_snapshot import desk_snapshot, paper_summary
 from grande_alpha.research.paper.ledger import PaperLedger
+from grande_alpha.strategy.registry import parse_strategy
 
 
 class WorkerResearch:
@@ -140,6 +141,7 @@ class WorkerResearch:
             initial_cash=payload["initial_cash"],
             trade_cash=payload["trade_cash"],
             loop_demo=payload["loop_demo"],
+            strategy=parse_strategy(payload["strategy"]) if "strategy" in payload else None,
         )
         return self.status()
 
@@ -188,7 +190,8 @@ class WorkerResearch:
                 "social_enabled", "local_ai_enabled", "local_ai_model",
             },
         }
-        if command not in fields or set(payload) != fields[command]:
+        optional = {"strategy"} if command == "paper_start" else set()
+        if command not in fields or set(payload) - optional != fields[command]:
             raise ValueError("Invalid research command fields")
         if command == "brief":
             self.agent.set_brief(payload["market"], payload["brief"])

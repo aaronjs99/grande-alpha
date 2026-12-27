@@ -157,7 +157,7 @@ class SessionWorker:
                 "source", "initial_cash", "trade_cash", "loop_demo", "news_enabled",
                 "social_enabled", "local_ai_enabled", "local_ai_model",
             }
-            if set(payload) != required:
+            if set(payload) - {"strategy"} != required:
                 raise ValueError("Paper start requires source and explicit virtual cash values")
             return await self.runtime.start_paper_research(self.control.current(), payload)
         if operation == "research_paper_stop":

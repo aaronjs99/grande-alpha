@@ -48,6 +48,9 @@ The checklist covers:
 - Research accuracy: paper fills and exits on slow quotes, earnings key privacy, retry limits and
   rotation, daily replay trades and totals, Sortino, CSV time offsets and end-of-day cache refresh,
   using fake responses and fixed clocks.
+- ETF profiles across replay, streaming paper and a restarted simulated broker. The tests
+  cover every registered cadence, incomplete and stale selections, quote gaps, calendar
+  boundaries, price outages, sensitivity trials and approval changes.
 - Daily trend research and the decision log: no use of future prices, next-session fills, costs,
   incomplete data, append-only records and later scoring.
 - Trade history from synthetic Robinhood exports: splits, fees, overlapping files, unknown costs
@@ -91,8 +94,9 @@ Qt version. Qt's virtual keyboard is left out because it is offered under the GP
 The Windows builder creates a short-lived packaging
 environment using only the declared desktop/runtime dependencies and packaging tools. It checks
 the frozen desktop, then starts the actual packaged worker with a disposable profile and runs
-paper Start → four fills → saved journal/CSV → shutdown → restart without resuming → repeat →
-Stop → abrupt owned-child termination → restart without resuming → exit. This uses virtual money
+paper Start → twelve fills → saved journal/CSV → shutdown → restart without resuming →
+custom EMA paper run → Stop → repeat demo → abrupt owned-child termination →
+restart without resuming → exit. This uses virtual money
 and makes no broker or model request. Finally it audits
 metadata in the frozen tree. A failed install, acceptance check or dependency audit fails the
 build. The source checklist is not repeated inside packaging. Keep the installed app closed

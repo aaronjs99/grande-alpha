@@ -736,6 +736,7 @@ async def check_control(directory: Path) -> None:
     from grande_alpha.execution.equity_ledger import ExecutionLeaseBusy
     from grande_alpha.execution.session_runtime import mixed_candidate_digest
     from grande_alpha.interfaces.cli import worker_cli
+    from grande_alpha.strategy.registry import strategy_profile
 
     draft = candidate_template()
     draft["scope"].update(
@@ -745,7 +746,7 @@ async def check_control(directory: Path) -> None:
     )
     draft["earnings_thresholds"] = dict.fromkeys(draft["earnings_thresholds"], 1)
     candidate = save_candidate_document(directory / "candidate.json", draft)
-    scope, policy, thresholds = validate_candidate(draft)
+    scope, policy, thresholds, strategy = validate_candidate(draft)
     database = directory / "grande_alpha.db"
     control = WorkerControlStore(database)
     runtime = BrokerSessionRuntime(directory, control=control)
@@ -783,6 +784,12 @@ async def check_control(directory: Path) -> None:
         with patch("grande_alpha.execution.mixed_engine.RULE_VERSION", 99):
             require("review and approve again" in await request("authorize", {"phrase": f"AUTHORIZE {reviewed['scope_digest']}"}),
                     "A review of an earlier trading rule could still be approved")
+        require(reviewed["strategy"] == strategy.as_dict(), "The review omitted the exact ETF rule")
+        for other in (strategy_profile("qqq_momentum", entry_bps=31), strategy_profile("ema_momentum")):
+            save_candidate_document(candidate, draft | {"strategy": other.as_dict()}, overwrite=True)
+            require("review and approve again" in await request("authorize", {"phrase": f"AUTHORIZE {reviewed['scope_digest']}"}),
+                    "A rule or setting changed without invalidating the review")
+        save_candidate_document(candidate, draft, overwrite=True)
         require(not worker.status()["last_cycle"], "A new review kept the last check, and the idle cash, of an earlier setup")
         for symbols, shown in ((["QQQ"], (False, False)), (["SQQQ", "QQQ"], (True, False)),
                                (["AAPL"], (False, True)), (["TQQQ", "AAPL"], (True, True))):
@@ -815,7 +822,7 @@ async def check_control(directory: Path) -> None:
         def review(digest):
             control.review(account=scope.account_number, scope_digest=digest, **paths)
 
-        digest = mixed_candidate_digest(scope, policy, thresholds)
+        digest = mixed_candidate_digest(scope, policy, thresholds, strategy)
         review(digest)
         phrase = {"phrase": f"AUTHORIZE {digest}"}
         require((await request("authorize", phrase))["authorized"] is True, "Fixture approval failed")
@@ -1107,6 +1114,12 @@ async def check_exit(directory: Path) -> None:
         require(any("PAST RESULTS" in label.text() for label in dialog.findChildren(QLabel)),
                 "The approval window left out what past prices showed")
         dialog.show()
+        for width, height in ((370, 650), (840, 465)):
+            dialog.resize(width, height)
+            QApplication.processEvents()
+            require(dialog.width() == width and dialog.height() == height
+                    and dialog.entry.isVisible() and dialog.approve_button.isVisible(),
+                    "Review or real-money approval controls do not fit the window")
         QTest.keyClicks(dialog.entry, dialog.phrase[:-1])
         early = dialog.approve_button.isEnabled()
         QTest.keyClicks(dialog.entry, dialog.phrase[-1])

@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import statistics
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from grande_alpha.domain.market_models import Bar, Signal
@@ -19,8 +19,10 @@ from grande_alpha.research.sandbox_models import (
     SandboxResult,
     interval_minutes,
 )
-from grande_alpha.strategy.core import build_strategy
+from grande_alpha.strategy.base import MAX_GAP
 from grande_alpha.strategy.quote_simulation import QuoteSimulationExecutor
+from grande_alpha.strategy.registry import build_strategy
+from grande_alpha.strategy.stream import start_session
 
 
 class RuntimeObservationReplayEngine:
@@ -89,18 +91,21 @@ class RuntimeObservationReplayEngine:
             session_states.append(simulator.state)
             completed_session_pnl += simulator.state.pnl
 
+        bar_step = timedelta(minutes=interval_minutes(bundle.interval))
+        max_gap = MAX_GAP if self.config.quote_rule else bar_step
         for index, frame in enumerate(bundle.frames):
             assert frame.causal_timestamp is not None
             current_session = session_key(frame.causal_timestamp, bundle.market_hours)
             if active_session is not None and current_session != active_session:
                 assert last_frame is not None
                 finish_session(last_frame)
-                strategy = build_strategy(self.config.strategy_config())
+                start_session(strategy, last_frame.start, frame.start, bar_step)
                 simulator = QuoteSimulationExecutor(
                     self.config,
                     bar_minutes=interval_minutes(bundle.interval),
                 )
-            elif active_stream is not None and frame.stream_id != active_stream:
+            elif ((active_stream is not None and frame.stream_id != active_stream)
+                  or (last_frame is not None and frame.start - last_frame.start > max_gap)):
                 # A restart resets partial bars and indicators. Preserve the execution
                 # ledger and risk state while rewarming only the forecasting strategy.
                 strategy = build_strategy(self.config.strategy_config())

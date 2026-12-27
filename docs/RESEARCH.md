@@ -1,9 +1,9 @@
 # Research and evidence
 
 GRANDE Alpha's included policies are experiments, not demonstrated trading edges. On real prices up
-to December 2026, neither the live ETF rule nor the research rules showed an advantage; see the
+to December 2026, neither the default ETF rule nor the research rules in those studies showed an advantage. See the
 [dated check](historical/LIVE_RULE_REPLAY_2026-12-26.md) and the
-[test of the present ETF rule](historical/RULE_GAP_2026-12-27.md). A
+[test of the default ETF rule](historical/RULE_GAP_2026-12-27.md). A
 [wider search](historical/PROFIT_RESEARCH_2026-12-26.md) over ten years of minute prices and forty
 years of daily prices found no rule to replace them with. A
 [test on seven years of earnings reports and prices](historical/STOCK_RESEARCH_2026-12-26.md) found no
@@ -47,8 +47,8 @@ stock/ETF execution route.
 
 ## Strategy comparison
 
-Open **Research → Compare strategies**. Use **Download history** for Alpaca's free delayed
-SIP history, or **Open file** for an existing JSON cache, then **Compare**. Alpaca downloads
+Open **Research → Compare strategies**. Use **Download** for Alpaca's delayed
+SIP history, or **Open** for an existing JSON cache, then **Compare**. Alpaca downloads
 native 1m or 5m QQQ/TQQQ/SQQQ bars for up to 60 calendar days of completed regular sessions.
 It requests split-adjusted prices (not dividend-adjusted), follows every pagination token,
 bounds response sizes and retained data, and streams cache writes to an atomic replacement. A
@@ -71,14 +71,37 @@ preserved. Other missing volume remains a limitation. The headless equivalent pr
 .\grande.ps1 cli research strategies compare --dataset path\to\historical-cache.json
 ```
 
-The fixed shortlist contains cash, existing EMA momentum, multi-horizon trend, opening-range
-breakout, and experimental `cost_aware_trend`. There is no parameter optimization. All use the
+The comparison runs the full catalog, or one [profile](CONFIGURATION_CLI.md#etf-profiles)
+against cash. There is no parameter optimization. All use the
 same virtual money, costs, caps, settlement, exits and timing. Illustrative defaults are $1,000
 starting cash, at most $100 per entry, 40% exposure, 0.5% stop-risk budget, 2% daily loss pause,
 and a 15% annualized volatility target. These are research assumptions, not live limits.
-QQQ signals route to virtual TQQQ/SQQQ: this is concentrated leveraged ETF research. The
-quote-led paper worker and live earnings/mixed-allocation route remain separate. A comparison
-never switches or starts either route.
+All active rules take QQQ observations. Bullish and bearish signals select TQQQ and SQQQ,
+subject to each mode's entry and risk checks. Simulation fills, paper quotes and broker
+execution differ. A comparison never switches or starts another mode.
+
+| Profile | Signal |
+| --- | --- |
+| `cash` | Zero ETF target. In a mixed account the earnings allocation is independent. |
+| `qqq_momentum` | Rolling return over up to 120 minutes by default. Weak moves may keep a holding but cannot open one. |
+| `ema_momentum` | Fast and slow exponential averages, confirmed by recent momentum. |
+| `multi_horizon_trend` | Directional agreement at three lookbacks. |
+| `cost_aware_trend` | Three log returns above a cost and volatility hurdle. |
+| `opening_breakout` | Close beyond the completed opening range and a buffer. |
+| `close_momentum` | Return from the session open, acted on in the last half hour. |
+| `first_half_hour_momentum` | Prior close to first half-hour return, acted on in the last half hour. |
+| `conservative_ensemble` | Minimum agreeing votes from EMA, multi-horizon, first half-hour and breakout. Ties stay flat. |
+
+The rolling rule sees distinct quotes online and sampled closes in historical bars.
+Other profiles use completed 1m or 5m bars. Quote bars use sampled midpoints, so their
+highs, lows and closes can differ from the provider's trade bars. The same rule on different
+observations need not give identical results. No missing bucket is interpolated. A prior
+close is eligible only from the preceding scheduled session's last bucket.
+
+The report also shows QQQ, TQQQ and SQQQ from first open to last close, before costs,
+interest or distributions. Those passive references do not enter selection. The default
+cost-aware signal uses a 10 basis point round-trip floor. Stress changes the modeled
+execution costs while keeping that signal parameter fixed.
 
 The first 70% of sessions are development, followed by one purged session and the final block.
 Development contains three disjoint chronological blocks. A rule needs positive after-cost
@@ -97,12 +120,13 @@ certificates do not approve the mixed live route either. The comparison always r
 `live_approved=false` and cash as the operational fallback. The research candidate and its
 final pass/fail are reported separately.
 
-For the experimental rule, `h` is a horizon in completed bars (3, 12 or 36), `P` is observed
+For the cost-aware rule, `h` is a horizon in completed bars (3, 12 or 36), `P` is observed
 QQQ close, and `r_h` is its cumulative log movement in basis points:
 `r_h = 10000 * log(P_now / P_h_bars_ago)`. The noise estimate `s` is the population standard
-deviation of the last 36 one-bar log movements in basis points. The fixed cost floor `c` is
-modeled spread plus twice per-side slippage and round-trip commission divided by entry notional,
-in basis points. The hurdle `t_h` is `max(trend_threshold_bps, c + 1.5 * s * sqrt(h))`.
+deviation of the last 36 one-bar log movements in basis points. The fixed cost floor `c` is the
+profile's `round_trip_cost_bps`. Only legacy sandbox settings with `signal_cost_bps: null`
+derive it from spread, slippage and round-trip commissions as a fraction of entry notional.
+The hurdle `t_h` is `max(trend_threshold_bps, c + 1.5 * s * sqrt(h))`.
 Every horizon must clear its hurdle in the same direction; otherwise the signal is flat.
 This filters past movement, not a forecast of profitable future movement. The noise multiplier
 is fixed and not statistically calibrated. Indicators and sizing volatility rewarm each
@@ -216,7 +240,7 @@ or approve financial limits. Do not include secrets in briefs or research receip
 MCP (Model Context Protocol) is an optional local stdio connection for a compatible AI client.
 It is not a hosted URL and does not install a model, create a cloud account, or connect to every
 AI product. Install the package with `.\grande.ps1 setup`, connect and review the account in the
-desktop, then open **Session details** and enable **research MCP**. The equivalent CLI actions are
+desktop, then open **Details** and enable **research MCP**. The equivalent CLI actions are
 `.\grande.ps1 cli research mcp enable` and `.\grande.ps1 cli research mcp status`; status shows
 the local bridge path. Configure a compatible client to launch the Python program that `setup`
 printed with the arguments `-m grande_alpha.research.agent_mcp --bridge PATH`, where `PATH` is

@@ -31,6 +31,7 @@ from grande_alpha.research.agent_models import (
 from grande_alpha.research.agent_quote_screening import AgentQuoteScreening
 from grande_alpha.research.agent_source_analysis import AgentSourceAnalysis
 from grande_alpha.research.agent_sources import NEWS_POLICY, ResearchSources
+from grande_alpha.research.paper.etf import SYMBOLS, demo_cycles, demo_quotes, demo_timestamps, etf_decisions
 from grande_alpha.research.paper.ledger import (
     DEMO_CYCLES,
     PaperLedger,
@@ -43,6 +44,8 @@ from grande_alpha.strategy.paper import (
     adaptive_decision,
     limit_entries,
 )
+from grande_alpha.strategy.registry import StrategyProfile
+from grande_alpha.strategy.stream import QuoteStream
 
 MARKET_WORKER_TIMEOUT_SECONDS = 35.0
 DEMO_INTERVAL_SECONDS = 1.0
@@ -83,6 +86,9 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         self.settings = AgentSettings(paper_strategy="adaptive")
         self.paper = paper or PaperLedger()
         self.paper_source: str | None = None
+        self.etf_stream: QuoteStream | None = None
+        self._demo_clock = None
+        self._demo_now = None
         self.loop_demo = False
         self._event_sequence = 0
         self._background_tasks: set[asyncio.Task] = set()
@@ -99,9 +105,11 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
 
     @property
     def adaptive_paper(self) -> bool:
-        return self.continuous_paper and self.settings.paper_strategy == "adaptive"
+        return self.continuous_paper and self.etf_stream is None and self.settings.paper_strategy == "adaptive"
 
     def _now(self) -> datetime:
+        if self._demo_clock is not None:
+            return self._demo_now
         return demo_time(self.snapshot.cycle) if self.paper_source == "demo" else self._clock()
 
     def _available(self) -> bool:
@@ -124,17 +132,25 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         self._start(settings)
 
     def start_paper(self, settings: AgentSettings, source: str = "demo", initial_cash: float = 1000,
-                    trade_cash: float = 100, loop_demo: bool = False) -> None:
+                    trade_cash: float = 100, loop_demo: bool = False, *,
+                    strategy: StrategyProfile | None = None) -> None:
         capital, allocation = validate_paper_settings(source, initial_cash, trade_cash)
-        if (source == "broker_quotes" and settings.paper_strategy == "adaptive"
+        if strategy is not None:
+            if not isinstance(strategy, StrategyProfile):
+                raise ValueError("Select a validated ETF profile")
+            if settings.news_enabled or settings.social_enabled or settings.local_ai_enabled:
+                raise ValueError("ETF rules use prices only. Turn off news, social and local AI")
+            if source == "broker_quotes":
+                strategy.check_poll(settings.interval_seconds)
+        if ((strategy or source == "broker_quotes" and settings.paper_strategy == "adaptive")
                 and allocation * 100 > capital * settings.paper_max_exposure_pct):
-            raise ValueError(f"With broker quotes, each buy can use at most {settings.paper_max_exposure_pct}% of the starting cash")
+            raise ValueError(f"Each buy can use at most {settings.paper_max_exposure_pct}% of the starting cash")
         if type(loop_demo) is not bool or (loop_demo and source != "demo"):
             raise ValueError("Repeat is available only for the offline demo")
-        self._start(settings, source, initial_cash, trade_cash, loop_demo)
+        self._start(settings, source, initial_cash, trade_cash, loop_demo, strategy=strategy)
 
     def _start(self, settings: AgentSettings, source: str | None = None, initial_cash=1000, trade_cash=100,
-               loop_demo: bool = False) -> None:
+               loop_demo: bool = False, *, strategy: StrategyProfile | None = None) -> None:
         settings.validate()
         if source != "demo" and not self._connected():
             raise ValueError("Connect the consented Robinhood account before starting the agent")
@@ -143,21 +159,35 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         if self._task is not None and not self._task.done():
             raise ValueError("Wait for the previous research cycle to stop before starting another")
         loop = asyncio.get_running_loop()
+        stream = QuoteStream(strategy) if strategy else None
         if source:
-            self.paper.start(source, initial_cash, trade_cash)
-            adaptive = source == "broker_quotes" and settings.paper_strategy == "adaptive"
-            self.paper.set_strategy({"policy": ADAPTIVE_POLICY if adaptive else NEWS_POLICY if settings.news_enabled and source != "demo" else "price-only",
-                                     "paper_strategy": settings.paper_strategy if source == "broker_quotes" else "legacy",
-                                     "ai_role": ("advisory" if adaptive else "decision") if settings.local_ai_enabled and source != "demo" else "off",
-                                     "news_role": "context and headline-risk checks" if adaptive and settings.news_enabled else
-                                                  "two-publisher entry filter" if settings.news_enabled and source != "demo" else "off",
-                                     "model": settings.local_ai_model if settings.local_ai_enabled and source != "demo" else "rules",
-                                     "social_context": settings.social_enabled and source != "demo",
-                                     "quote_interval_seconds": settings.interval_seconds,
-                                     "sampling_policy": PAPER_SAMPLING_POLICY if adaptive else "rotating-quotes-v1",
-                                     "paper_max_positions": settings.paper_max_positions,
-                                     "paper_max_exposure_pct": settings.paper_max_exposure_pct,
-                                     "continuous": source == "broker_quotes"})
+            continuous = source == "broker_quotes"
+            adaptive = continuous and settings.paper_strategy == "adaptive" and not strategy
+            news = continuous and settings.news_enabled
+            ai = continuous and settings.local_ai_enabled
+            metadata = {
+                "policy": ADAPTIVE_POLICY if adaptive else NEWS_POLICY if news else "price-only",
+                "paper_strategy": settings.paper_strategy if continuous else "legacy",
+                "ai_role": ("advisory" if adaptive else "decision") if ai else "off",
+                "news_role": ("context and headline-risk checks" if adaptive else "two-publisher entry filter")
+                             if news else "off",
+                "model": settings.local_ai_model if ai else "rules",
+                "social_context": continuous and settings.social_enabled,
+                "quote_interval_seconds": settings.interval_seconds,
+                "sampling_policy": PAPER_SAMPLING_POLICY if adaptive else "rotating-quotes-v1",
+                "paper_max_positions": settings.paper_max_positions,
+                "paper_max_exposure_pct": settings.paper_max_exposure_pct,
+                "continuous": continuous,
+            }
+            if strategy:
+                metadata.update(policy=strategy.label, paper_strategy="etf", profile=strategy.as_dict(),
+                                fingerprint=strategy.fingerprint, sampling_policy="qqq-only-v1",
+                                paper_max_positions=1, quote_interval_seconds=(
+                                    (strategy.interval_seconds or 60) if source == "demo" else settings.interval_seconds))
+            self.paper.start(source, initial_cash, trade_cash, strategy=metadata)
+        self.etf_stream = stream
+        self._demo_clock = demo_timestamps(stream) if stream and source == "demo" else None
+        self._demo_now = next(self._demo_clock) if self._demo_clock else None
         self.paper_source = source
         self._background_tasks = set()
         self._ai_jobs = {}
@@ -177,13 +207,14 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         self._publish(
             running=True,
             phase="Starting",
-            analyst="Demo rules baseline" if source == "demo" else
+            analyst=strategy.label if strategy else "Demo rules baseline" if source == "demo" else
             ("Adaptive paper trend" + (f" · AI context: {settings.local_ai_model}" if settings.local_ai_enabled else ""))
             if self.adaptive_paper else f"Local AI · {settings.local_ai_model}"
             if settings.local_ai_enabled
             else "Rules baseline",
         )
-        self._log(f"Agent started: stocks/ETFs + crypto; {'paper simulation · ' + source if source else 'proposals only'}", category="agent_session")
+        universe = strategy.label if strategy else "stocks/ETFs + crypto"
+        self._log(f"Agent started: {universe} · {'paper simulation · ' + source if source else 'proposals only'}", category="agent_session")
         self._task = loop.create_task(self._run(), name="grande-multi-market-agent")
         generation = self._generation
         self._task.add_done_callback(lambda task: self._run_finished(task, generation))
@@ -216,7 +247,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         if self.snapshot.running:
             self._publish(running=False, phase="Stopped", decisions=(), observed_at=None,
                           analysis_status={},
-                          worker_status={"equity": "Stopped", "crypto": "Stopped"},
+                          worker_status={"equity": "Stopped", "crypto": "Off" if self.etf_stream else "Stopped"},
                           team_status={name: "Stopped" for name in self.snapshot.team_status})
             self._log(reason, category="agent_session")
 
@@ -260,13 +291,16 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 await self.cycle()
                 if not self.snapshot.running:
                     break
-                if self.paper_source == "demo" and not self.loop_demo and self.snapshot.cycle >= DEMO_CYCLES:
+                cycles = demo_cycles(self.etf_stream) if self.etf_stream else DEMO_CYCLES
+                if self.paper_source == "demo" and not self.loop_demo and self.snapshot.cycle >= cycles:
                     self._discard_paper_intents()
                     self._publish(running=False, phase="Demo complete",
-                                  worker_status={"equity": "Demo complete", "crypto": "Demo complete"},
+                                  worker_status={"equity": "Demo complete", "crypto": "Off" if self.etf_stream else "Demo complete"},
                                   team_status={name: "Demo complete" for name in self.snapshot.team_status})
                     break
                 interval = DEMO_INTERVAL_SECONDS if self.paper_source == "demo" else self.settings.interval_seconds
+                if self.etf_stream and self.paper_source == "demo":
+                    interval = DEMO_INTERVAL_SECONDS * DEMO_CYCLES / cycles
                 if self.continuous_paper:
                     failures = failures + 1 if self.snapshot.market_status and all(
                         s.startswith('Unavailable') for s in self.snapshot.market_status.values()) else 0
@@ -304,6 +338,14 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
 
     async def _market_cycle(self, asset_class: AssetClass, cycle: int, settings: AgentSettings, progress, current):
         progress("Scanning")
+        if self.etf_stream:
+            quotes = demo_quotes(self._now()) if self.paper_source == "demo" else await self._equity_quotes(list(SYMBOLS))
+            if not current():
+                raise asyncio.CancelledError
+            progress("Analyzing")
+            decisions = etf_decisions(self.etf_stream, quotes, self._now(), settings, self.paper.state)
+            self._handoff("NOVA", "VELA", decisions[0].reason)
+            return decisions, self.etf_stream.profile.label
         if self.paper_source == "demo":
             instruments, quotes = demo_market(asset_class, cycle)
         elif asset_class == AssetClass.EQUITY:
@@ -412,12 +454,10 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 item = replace(item, buy_allowed=item.buy_allowed and supported, source_context=context,
                                action="hold" if item.action == "buy" and not supported else item.action, reason=reason)
             result.append(item)
-        return limit_entries(result, self.paper.state, self.settings) if self.adaptive_paper else result
+        return limit_entries(result, self.paper.state, self.settings) if self.adaptive_paper or self.etf_stream else result
 
     def _consume_paper(self, decisions, settings):
-        # Use current controls even if this quote cycle started before the user applied them.
-        if self.adaptive_paper:
-            decisions = limit_entries(decisions, self.paper.state, self.settings)
+        # _recheck has applied the current limits to this batch.
         before = self.paper.state['fill_count']
         self.paper.consume(decisions, self._now(), settings.max_quote_age_seconds)
         for fill in self.paper.state['fills']:
@@ -435,13 +475,16 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
             generation = self._generation
             settings = self.settings  # Prompt changes apply to the next complete cycle.
             cycle = self.snapshot.cycle + 1
+            if self._demo_clock is not None and cycle > 1:
+                self._demo_now = next(self._demo_clock)
             fills_before = self.paper.state['fill_count'] if self.paper.state else 0
             results = {}
             status = {}
-            workers = {"equity": "Queued", "crypto": "Queued"}
+            markets = (AssetClass.EQUITY,) if self.etf_stream else tuple(AssetClass)
+            workers = {market.value: "Queued" for market in markets}
             self._publish(phase="Working", cycle=cycle, decisions=(), observed_at=None,
                           market_status={}, worker_status=dict(workers),
-                          team_status={"NOVA": "Queued", "ORIN": "Queued", "VELA": "Waiting for quotes",
+                          team_status={"NOVA": "Queued", "ORIN": "Off" if self.etf_stream else "Queued", "VELA": "Waiting for quotes",
                                        "KADE": "Waiting for analysis", "RUNE": "Waiting for eligible signals",
                                        "ZARA": "Coordinating cycle"})
 
@@ -486,6 +529,9 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 except Exception as exc:
                     if not current():
                         return
+                    if self.etf_stream:
+                        # A failed data request cancels paper buys without losing exit intent.
+                        results[market] = etf_decisions(self.etf_stream, {}, self._now(), settings, self.paper.state)
                     if self.continuous_paper and market in self._ai_jobs:
                         self._ai_jobs.pop(market)['task'].cancel()
                         self._publish(analysis_status={**self.snapshot.analysis_status, market.value: "Paused: quotes unavailable"})
@@ -503,7 +549,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                     self._publish(decisions=tuple(combined()), market_status=dict(status))
 
             async with asyncio.TaskGroup() as group:
-                for market in AssetClass:
+                for market in markets:
                     group.create_task(worker(market), name=f"grande-agent-{market.value}")
             if generation != self._generation:
                 return
@@ -520,7 +566,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                     self._consume_paper(decisions, settings)
                 report = self.paper_context()
                 profit = float(report["total_pnl"])
-                self._handoff("ZARA", "NOVA + ORIN", f"Virtual equity ${float(report['equity']):,.2f} · "
+                self._handoff("ZARA", "NOVA" if self.etf_stream else "NOVA + ORIN", f"Virtual equity ${float(report['equity']):,.2f} · "
                               f"P&L {'-' if profit < 0 else '+'}${abs(profit):,.2f} · {report['pending_count']} pending", "BOOK")
             else:
                 self._handoff("RUNE", "ZARA", "Research cycle complete; paper trading is off", "BOOK")

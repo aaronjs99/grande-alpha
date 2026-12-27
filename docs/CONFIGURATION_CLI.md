@@ -155,6 +155,42 @@ The execution-store upgrade is an explicit offline operation for existing journa
 migration. Stop the local worker first. The command refuses to run while the worker's application
 lock is held, retains snapshots of both databases, and never creates missing source journals.
 
+## ETF profiles
+
+Use a new filename for the profile. This example stays local, uses synthetic prices and
+prints an incomplete, unapproved broker setup. The JSON contains only the signal rule.
+
+```powershell
+.\grande.ps1 cli research strategies list
+.\grande.ps1 cli research strategies profile ema_momentum --interval 1m | Out-File -Encoding utf8 -NoClobber .\ema-1m.json
+.\grande.ps1 cli research sandbox run --source demo --days 2 --strategy-file .\ema-1m.json --no-save --json
+.\grande.ps1 cli session candidate-template --strategy-file .\ema-1m.json
+```
+
+Use a matching 1m file for the next example, or generate a 5m profile for 5m data.
+Omit `--strategy-file` on **compare** to test the catalog. Use `--interval quotes` for
+`qqq_momentum`. Its historical inputs are sampled bar closes.
+
+```powershell
+.\grande.ps1 cli research strategies compare --dataset .\history.json --strategy-file .\ema-1m.json
+.\grande.ps1 cli research sandbox run --source cache --dataset .\history.json --strategy-file .\ema-1m.json --no-save --json
+```
+
+The following commands use the local worker. Start a new virtual session only when no
+other session is active. `--source broker_quotes` requires an already connected worker.
+The demo can finish before Stop. Stop does not clear saved records.
+
+```powershell
+.\grande.ps1 cli research paper start --source demo --strategy-file .\ema-1m.json --starting-cash 1000 --order-notional 100
+.\grande.ps1 cli research paper status
+.\grande.ps1 cli research paper stop
+```
+
+For sandbox and evidence runs, choose either `--strategy NAME` or `--strategy-file PATH`.
+The file freezes the parameters and cadence, while risk settings remain local to the mode.
+A profile import refuses unknown fields, incomplete values, duplicate keys, incompatible
+versions and files over 8 KiB. Approval, credentials and account limits belong outside it.
+
 ## Session commands
 
 There is one live route: the mixed stock/ETF worker. Print an unfilled candidate, supply your
@@ -168,7 +204,10 @@ own account, symbols, limits, and earnings database, then review and approve the
 
 The runner requires `--candidate`, `--authorization`, and `--earnings-database`. It uses internal broker-quote and stored-earnings inputs;
 there is no manually refreshed research-file argument. `--poll-seconds` sets the time between
-strategy checks: 5 by default and at most 360, because price history needs six samples in 30 minutes. Start and resume refuse a longer interval that an earlier version saved, and ask for a new review. First authorization displays the exact
+strategy checks. The default is 5 seconds and the maximum is 360 seconds. For bar profiles
+the interval must also fit inside one bar. Start and resume refuse a longer interval.
+Version 2 setup files include `strategy`. Version 1 always means default rolling momentum.
+Approvals from earlier rule revisions need a fresh review. First authorization displays the exact
 account, universe and limits and requires a typed phrase in an interactive terminal. It may be
 approved before the market opens. The command starts a user-owned hidden worker. Closing the
 starting terminal does not prove that worker stopped. Source implementation does not establish

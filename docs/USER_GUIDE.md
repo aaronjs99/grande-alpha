@@ -44,20 +44,25 @@ the desk scrolls.
 
 **Start paper** opens the Paper setup tab with editable $1,000 starting cash and $100 per entry.
 These defaults apply only to virtual money. With broker quotes, each entry can use at most 40% of the
-starting cash. Press **Start virtual paper** to run the synthetic demo for a minute,
+starting cash. Press **Start paper** in the form to run the synthetic demo,
 or choose broker quotes after Connect. With one eligible account, quote-only paper needs no
 live-session Review or financial approval; it never changes live trading authority. Multiple
 eligible accounts need an explicit account choice in broker setup. **Stop paper** keeps the virtual
 journal. Paper trading and a live session cannot run at the same time: Review for a live session stops a
-running paper session and keeps its journal. Paper uses test rules of its own, not the
-[ETF rule](#broker-session) or the rule for stocks, so its results say nothing about a live session.
+running paper session and keeps its journal.
+
+**Stocks + crypto** keeps the original paper-only rules. Choose an ETF strategy instead to
+watch QQQ and simulate TQQQ or SQQQ, one fund at a time. **Edit** changes its settings,
+**Load** imports a profile, and **Stop paper** ends a run before switching. ETF mode uses
+no social feeds, news or AI. Its demo covers two accelerated sessions. With broker quotes
+the rule waits for fresh regular-session observations. A virtual fill requires a later fund quote.
 
 **Repeat** applies only to the synthetic demo and clears when you switch to broker quotes. Demo
 fills and chart marks use a fixed **Demo time** clock; the journal's session picker shows when the
-run was actually started, and Activity uses the actual run time. The demo's prices are random numbers, the same in
-every run. No rule can predict them: gains are luck, and the costs of trading add up when the demo repeats.
+run was actually started, and Activity uses the actual run time. The synthetic paths repeat
+by design. They test the workflow and provide no evidence of an edge.
 
-Select an **Activity** update to read and copy its full message. **Session details** contains full
+Select an **Activity** update to read and copy its full message. **Details** contains full
 status, guidance, data coverage and the control log. **View → Switch light / dark** changes the
 appearance, and the app remembers it. Setup tabs adapt to narrow windows.
 
@@ -66,7 +71,8 @@ appearance, and the app remembers it. Setup tabs adapt to narrow windows.
 **Research → Paper journal** reads saved virtual fills independently of the worker. The session
 picker lists the latest 100 sessions. Each page shows up to 100 fills, newest first; **Older fills**
 continues through the complete journal, and **Refresh** returns to that session's latest page.
-**Export page** saves exactly the displayed page as CSV, preserving decimal quantities and prices.
+Hover over a number for its exact value. **Export page** preserves decimal quantities and
+prices in CSV. **Save rule** recovers a verified ETF profile from a saved session when available.
 Replacing an existing export requires confirmation. The viewer never initializes or resumes a
 paper session, and malformed journals produce an error. Saved equity uses saved virtual marks,
 which may be stale; virtual fills omit fees and liquidity and do not establish a trading edge.
@@ -93,14 +99,23 @@ for tax. The same report is available as
 
 ## Strategy comparison
 
-**Research → Compare strategies** compares five fixed rules, one of them cash, on local historical
-data with identical virtual sizing and 1×/2×/3× execution costs. It selects a rule on development
-dates only, then tests that rule on later dates, and can reject every active strategy. It never
-starts or changes a session. See the [method and mathematics](RESEARCH.md#strategy-comparison).
+1. Open **Research → Compare strategies**. Choose **Download** or **Open** a local history.
+2. Compare **All ETF rules**, or choose one and use **Edit** or **Load**. Match the bar length
+   to the data. Rolling momentum uses sampled closes in historical bars.
+3. Press **Compare**. Select a row and press **Paper** to open a one-pass synthetic setup.
+   Check the amounts and press **Start paper** when ready. Hover over a row for the screen result.
+4. **Report** saves the comparison. **Save rule** writes one profile to a new JSON file.
+   Reopen it in **Setup → Paper → Load**. To prepare separate broker terms, use
+   **Broker session → New session → Strategy → Load**. Neither choice carries over money,
+   permissions or positions. Review the exact rule and account limits before approving live use.
+
+The comparison tests eight active rules and cash at 1×, 2× and 3× execution costs. It selects
+on earlier dates and tests on later dates. Every active rule can fail. Saving a row works even
+when it failed. See the [method and mathematics](RESEARCH.md#strategy-comparison).
 
 ### Download minute-level history
 
-Open **Research → Compare strategies → Download history**. Create a free Alpaca account at
+Open **Research → Compare strategies → Download**. Create a free Alpaca account at
 [the Alpaca dashboard](https://app.alpaca.markets/) and generate its API key and secret. Enter
 them only in GRANDE's masked local fields. The download uses the market-data service; it does
 not connect Alpaca for trading or require a funded account. Leave **Remember keys securely on
@@ -165,7 +180,7 @@ rule, a stock the earnings rule. GRANDE only watches QQQ and never buys it. **ST
 again. `session revoke` in the command line also withdraws the stored approval. It needs GRANDE's background
 worker, so run it before **Stop and exit**, or run `session connect` first. Neither one sells what GRANDE holds.
 
-**The ETF rule** compares the price of QQQ with its price two hours earlier, or with the first price of the day or
+**The default ETF rule**, rolling QQQ momentum, compares the price of QQQ with its price two hours earlier, or with the first price of the day or
 since the session last had no prices for more than 15 minutes. GRANDE buys TQQQ when QQQ has risen by at least
 0.3 %, and SQQQ when it has fallen by as much. It keeps the fund until the move has turned around. While the move
 is smaller than 0.3 %, it adds nothing. After two days it sells the fund at the next check in market hours, so a
@@ -174,10 +189,18 @@ The first 30 minutes of a session, of each trading day, and after such a gap in 
 fund is bought then, and a sale that follows from the rule waits too. A stock is bought only after 30 minutes of its
 own prices.
 
+The **Strategy** tab also offers [other QQQ rules](RESEARCH.md#strategy-comparison). A bar
+rule can take longer to warm up. A missed bar resets its state. Some rules need the session
+open or the prior close. The broker still checks data freshness, volatility, confidence,
+spreads and exposure. **Cash** targets zero ETF holdings and can sell existing fund shares.
+Stocks follow the separate **Earnings** settings. Passive reference returns and daily studies
+are research only.
+
 **Edit setup** reopens a draft or complete setup and saves a new copy. Unfilled fields remain
 blank; an incomplete setup cannot reach Review or Start. Preparing a file works while disconnected.
 The setup panel displays saved limits; **Edit setup** is the one place to change them. Cancelling
-the editor preserves the loaded setup and its review. Saving a changed copy clears the review.
+the editor preserves the loaded setup. Opening the editor clears the review. Legacy version 1
+setups use the default rolling profile. An older approval cannot authorize the new rule revision.
 
 **Single stocks.** GRANDE trades TQQQ and SQQQ by itself, but never picks a stock by itself. It buys an
 allowed stock only after a report in which the company earned much more than analysts expected, and
@@ -206,14 +229,14 @@ result but no estimate or price, the earlier entry is dropped, and a running ses
 With the example limits, the result must beat the estimate by at least 1 % of the share price, such as $2.50
 for a stock at $250. Few reports do. GRANDE buys the stock only while its price is at least 0.2 % above the
 price after the report in your entry, and the report is at most three days old, weekends included. A running session
-sells it when that rise is gone or the report is older, even if the maximum holding time is longer. **Session details**
+sells it when that rise is gone or the report is older, even if the maximum holding time is longer. **Details**
 counts the entered reports as events, even those that are too old or too weak to buy on. All stocks
 together can take at most the smaller of the stock and sector fractions, 40 % of the account in a new
 setup, because GRANDE does not know the sectors and treats all stocks as one. A stock that GRANDE holds keeps its
 place; another one is bought only with what is left. A stock is bought only while its volatility is below 80 % of the
 maximum in the setup, and sold when it is above the maximum.
 
-**Session details** shows the latest strategy check, the last order, what GRANDE recorded as held, and when
+**Details** shows the latest strategy check, the last order, what GRANDE recorded as held, and when
 GRANDE last read prices. While a session runs, the desk shows the same in place of the paper figures. The activity log
 names each order; with **Check every** below three seconds it can leave some out. When Robinhood cannot be reached for more than five minutes of market hours, the desk shows an amber notice. A broker response is not proof of a fill; check orders, fills, balances and positions
 directly with Robinhood. Desktop Connect and paper startup never recover saved live intent; an
@@ -294,13 +317,15 @@ that order in the Robinhood app, GRANDE sends it again while it is still due, so
 A holding that cannot be sold or priced does not hold up the exit of another one, but nothing is
 bought until that clears.
 
-One unusually wide quote sells nothing, but can bar every purchase until it narrows. If quotes stay
-too wide, they count as missing after about 90 minutes, and the limits above then apply.
+A wide quote can block purchases. A gap of more than 15 minutes between usable prices
+restarts risk collection. The holding limits for missing data still apply.
 
 ## On an Android phone
 
-The Android app runs the same engine as the desktop inside the phone, with the same ETF rule, limits and approval. **It was
-tested in an emulator with a stand-in broker, not on a real phone and not with Robinhood**, so begin with the paper demo.
+The Android app runs the same engine as the desktop inside the phone, with the same ETF catalog,
+limits and approval. Choose the rule and expand **Settings** separately in Paper and broker
+setup. The original Android release was tested in an emulator with a stand-in broker.
+The new controls have browser and Python bridge checks. Begin with the paper demo.
 It needs a 64-bit phone with Android 8 or later and is built from this repository as [android/README.md](../android/README.md)
 describes. It has the paper demo and paper trading with broker quotes, the last paper run with its latest 100 fills, live
 sessions with TQQQ and SQQQ, and the trade history of its own orders. Older paper runs, single stocks, Robinhood's CSV files,
@@ -365,7 +390,7 @@ open order of yours ends the session.
 
 GRANDE can only buy with the cash that is left. In a cash account the money from a sale is free
 again on the next trading day, so with too little cash it trades less often. During and after a session,
-**Session details** says how much cash was more than the setup's limits let GRANDE use at one time: the
+**Details** says how much cash was more than the setup's limits let GRANDE use at one time: the
 free cash without the largest total holding and one day's largest purchases, $100 and $50 with the
 example limits. That part can go into such a fund, and GRANDE still trades as before. Two things to know:
 
@@ -411,7 +436,7 @@ unloaded. Cancelling a reply stops the local wait; it cannot guarantee the Ollam
 generating. GRANDE never downloads a model, kills other applications, or changes Ollama settings.
 
 To connect a compatible local AI client for research, review a connected account, then open
-**Session details** and enable **research MCP** for this worker session, or use
+**Details** and enable **research MCP** for this worker session, or use
 `research mcp enable` from the CLI. It starts off, is separate from trading, and exposes only
 bounded research context and controls.
 Stop, Revoke, or worker shutdown closes the connection and discards queued requests. Already

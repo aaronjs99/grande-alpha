@@ -28,12 +28,22 @@ from grande_alpha.research.research_service import run_evidence_lab
 from grande_alpha.research.runtime_trace import load_runtime_quote_trace_with_row_count
 from grande_alpha.research.sandbox import load_sandbox_config
 from grande_alpha.research.sandbox_models import SandboxConfig
+from grande_alpha.strategy.registry import STRATEGIES, load_strategy, strategy_catalog, strategy_profile
+
+
+def command_strategies(args) -> int:
+    if args.strategy_command == "list":
+        _json(strategy_catalog())
+    else:
+        seconds = {"quotes": 0, "1m": 60, "5m": 300}.get(args.interval)
+        _json(strategy_profile(args.name, interval_seconds=seconds).as_dict())
+    return 0
 
 
 def add_research_commands(root_commands) -> None:
     from grande_alpha.interfaces.cli.daily_commands import add_daily_commands
     from grande_alpha.interfaces.cli.decision_commands import add_decision_commands
-    from grande_alpha.interfaces.cli.worker_cli import add_research_mcp_command
+    from grande_alpha.interfaces.cli.worker_cli import add_paper_command, add_research_mcp_command
     from grande_alpha.research.portfolio_replay import command_replay as command_portfolio_replay
     from grande_alpha.research.qualification import command_qualification_check
     from grande_alpha.research.qualification_evidence import (
@@ -47,14 +57,21 @@ def add_research_commands(root_commands) -> None:
     research = root_commands.add_parser("research", help="Replay and evidence tools; no broker orders")
     commands = research.add_subparsers(dest="research_command", required=True)
     add_research_mcp_command(commands)
+    add_paper_command(commands)
     add_daily_commands(commands)
     add_decision_commands(commands)
 
     from grande_alpha.research.strategy_selection import command_compare
-    strategies = commands.add_parser("strategies", help="Fixed, cost-stressed shortlist; never enables trading")
+    strategies = commands.add_parser("strategies", help="Shared ETF rules and cost-stressed comparisons")
     strategy_commands = strategies.add_subparsers(dest="strategy_command", required=True)
-    compare = strategy_commands.add_parser("compare", help="Compare five frozen rules using a local historical JSON dataset")
+    strategy_commands.add_parser("list", help="Print the registered ETF profiles").set_defaults(func=command_strategies)
+    profile = strategy_commands.add_parser("profile", help="Print one reusable JSON profile")
+    profile.add_argument("name", choices=sorted(STRATEGIES))
+    profile.add_argument("--interval", choices=("1m", "5m", "quotes"))
+    profile.set_defaults(func=command_strategies)
+    compare = strategy_commands.add_parser("compare", help="Compare the catalog or one profile against cash")
     compare.add_argument("--dataset", type=Path, required=True)
+    compare.add_argument("--strategy-file", type=Path)
     compare.set_defaults(func=command_compare)
 
     portfolio = commands.add_parser("portfolio", help="Broker-isolated mixed-allocation research")
@@ -130,6 +147,17 @@ async def _bundle_from_args(
     *,
     require_evidence_ready: bool = False,
 ) -> HistoricalBundle:
+    if args.source == "cache":
+        from grande_alpha.research.strategy_selection import load_strategy_dataset, validated_intraday_history
+
+        if require_evidence_ready or not args.dataset:
+            raise ValueError("Use --source cache --dataset PATH for a local sandbox replay")
+        cached = await asyncio.to_thread(load_strategy_dataset, args.dataset)
+        if cached.market_hours != config.market_hours:
+            raise ValueError("Use the session hours recorded in the cached history")
+        return validated_intraday_history(cached)
+    if getattr(args, "dataset", None) is not None:
+        raise ValueError("Use --source cache with --dataset PATH")
     if args.source == "demo":
         return await asyncio.to_thread(deterministic_demo, config.lookback_days)
     if args.source == "runtime-trace":
@@ -291,7 +319,10 @@ def command_evidence_show(args: argparse.Namespace) -> int:
 
 def command_evidence_run(args: argparse.Namespace) -> int:
     config = _config_from_args(args)
+    profile = load_strategy(args.strategy_file) if args.strategy_file else None
     bundle = asyncio.run(_bundle_from_args(args, config, require_evidence_ready=True))
+    if profile:
+        config = config.with_profile(profile, bundle.interval)
     store = AuditStore()
     try:
         promotion = store.research_promotion(run_evidence_lab(bundle, config, store, note=args.note))
@@ -305,7 +336,12 @@ def command_evidence_run(args: argparse.Namespace) -> int:
 
 def command_sandbox_run(args: argparse.Namespace) -> int:
     config = _config_from_args(args)
+    profile = load_strategy(args.strategy_file) if args.strategy_file else None
     bundle = asyncio.run(_bundle_from_args(args, config))
+    if profile:
+        config = config.with_profile(profile, bundle.interval)
+    elif bundle.interval in {"1m", "5m"} and bundle.market_hours == "regular_hours":
+        profile = config.profile(bundle.interval)
     result = SandboxReplayEngine(config).run(bundle)
     if not args.no_save:
         store = AuditStore()
@@ -317,6 +353,8 @@ def command_sandbox_run(args: argparse.Namespace) -> int:
         "run_id": result.run_id,
         "source": result.source,
         "strategy": config.strategy_name,
+        "profile": profile.as_dict() if profile else None,
+        "profile_fingerprint": profile.fingerprint if profile else None,
         "dataset_hash": bundle.dataset_hash,
         "metrics": result.metrics(),
         "fills": [fill.as_dict() for fill in result.fills],

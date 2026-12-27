@@ -22,7 +22,7 @@ function tradesPage() {
 // ---------- Settings and help ----------
 const HELP = [
   ["What does STOP do?", `It blocks new orders at once and ends a paper run. It cancels no order already sent and sells nothing. ${ROBINHOOD}`],
-  ["When does GRANDE buy and sell?", "It compares the price of QQQ with its price two hours earlier. It buys TQQQ after a rise of at least 0.3%, SQQQ after such a fall, and keeps the fund until the move has turned around, for two days at most. Every morning, and after a gap in the prices, it first only collects prices for 30 minutes."],
+  ["When does GRANDE buy and sell?", "The selected ETF rule reads QQQ and can target an allowed TQQQ or SQQQ position, or cash. The default rolling rule looks back up to two hours and needs a 0.3% move to buy. Other rules use completed bars. Review the rule and limits before approving."],
   ["Can I lose more than the daily loss stop?", "Yes. It only blocks buying once GRANDE has lost that amount in a day. It does not sell what GRANDE holds, so the loss can grow past it. TQQQ and SQQQ can lose all the money you put in."],
   ["Why does GRANDE do nothing?", "Most often its rule asks for no order, or a limit holds it back. Today lists what each check said."],
   ["What if the phone is off, or Android ends the app?", "Then nothing is checked, bought or sold. What GRANDE holds stays at Robinhood. Open the app again and continue the saved session, or press STOP."],

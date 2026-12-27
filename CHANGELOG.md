@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.29.0 - 2026-12-27
+
+- Reuse one versioned QQQ signal profile in historical replay, ETF paper sessions and broker
+  setup. Eight active rules and cash share a catalog. Single-stock earnings and the original
+  stocks + crypto paper mode remain separate.
+- Compare all rules or a saved profile against cash. Reports include passive references,
+  after-cost screens and the exact profiles. Run one trial at a time with bounded signal state.
+- Choose a rule on desktop or Android. Open **Edit** for parameters on desktop, or **Settings**
+  on Android. Select a comparison row and press **Paper** to prepare a synthetic demo. Save a
+  profile from the desktop comparison, editor or paper journal. Hover over amounts for full precision.
+- Version 1 broker setups retain rolling QQQ momentum. Updated approvals bind the complete
+  profile. Review and approve the new terms before real-money use. Research never starts trading.
+- Added [CLI profile, paper and replay commands](docs/CONFIGURATION_CLI.md#etf-profiles)
+  and isolated tests for signal agreement, outages, stale approvals and restarts.
+
 ## 0.28.0 - 2026-12-27
 
 **Android**

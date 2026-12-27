@@ -21,7 +21,7 @@
   let now = open - 12 * MIN, level = 1, held, price = { TQQQ: 60 + 30 * random(), SQQQ: 14 + 8 * random() };
   const path = [], close = () => open + 390 * MIN;
   const engine = { life: "none", recorded: "missing", saved: false, running: false, connected: false, generation: 0, phase: "Idle", error: "", account: "", scope: "", approved: "" };
-  const device = { version: "0.28.0", battery_unrestricted: true, battery_restricted: false, notifications_allowed: true, font_scale: Number(query.get("text")) || 1, dark: null };
+  const device = { version: "0.29.0", battery_unrestricted: true, battery_restricted: false, notifications_allowed: true, font_scale: Number(query.get("text")) || 1, dark: null };
   const checks = [], orders = [];
   let cycle = {}, ready = 0, best = 0, cash = 0, loss, poll = 5, terms;
   let setup = {

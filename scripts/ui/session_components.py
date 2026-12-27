@@ -14,12 +14,14 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from grande_alpha.ui.candidate_editor import EARNINGS_LABELS, POLICY_LABELS, SESSION_FIELDS
+from grande_alpha.ui.strategy_picker import parameter_label
 from grande_alpha.ui.themes import fit_screen
 
 
@@ -65,7 +67,14 @@ def review_text(review: dict[str, Any]) -> str:
     else:
         recovery_text = "  Not reported"
     lines.extend(("", "After the daily loss stop", recovery_text))
-    lines.extend(("", "Strategy", *_named(review.get("allocation_policy"), POLICY_LABELS)))
+    strategy = review.get("strategy")
+    if strategy:
+        params = strategy["parameters"]
+        lines.extend(("", "ETF strategy", review.get("strategy_label") or strategy["name"],
+                      *_named(params, {key: parameter_label(key) for key in params})))
+        if strategy.get("components"):
+            lines.extend(("Component versions", *_named(strategy["components"], {})))
+    lines.extend(("", "Allocation and risk limits", *_named(review.get("allocation_policy"), POLICY_LABELS)))
     lines.extend(("", "Earnings reports", *_named(review.get("earnings_thresholds"), EARNINGS_LABELS)))
     lines.extend(("", f"Fingerprint of these terms: {review.get('scope_digest') or 'Missing'}"))
     return "\n".join(lines)
@@ -103,35 +112,46 @@ class StartApprovalDialog(QDialog):
         self.phrase = f"AUTHORIZE {review['scope_digest']}"
         self.setWindowTitle("Approve this exact session")
         self.setModal(True)
-        fit_screen(self, 660, 500)
-        self.setMinimumSize(600, 400)  # Smaller, the texts below the terms would be cut off.
+        self.setMinimumSize(340, 400)
+        fit_screen(self, 660, 560)
         layout = QVBoxLayout(self)
 
-        title = QLabel("Final review before real-money automation")
+        title = QLabel("Real-money approval")
         title.setObjectName("dialogTitle")
         layout.addWidget(title)
         summary = QPlainTextEdit(review_text(review))
         summary.setReadOnly(True)
+        summary.setMinimumHeight(88)
         summary.setAccessibleName("Complete worker-reviewed session terms")
-        layout.addWidget(summary, 1)
+        layout.addWidget(summary, 3)
+        # Detailed evidence can be long. Keep the trade warning and action in sight.
+        if review.get("evidence"):
+            evidence = QLabel(review["evidence"])
+            evidence.setTextFormat(Qt.TextFormat.PlainText)
+            evidence.setWordWrap(True)
+            evidence.setAlignment(Qt.AlignmentFlag.AlignTop)
+            area = QScrollArea()
+            area.setAccessibleName("Evidence for the selected rules")
+            area.setFrameShape(QFrame.Shape.NoFrame)
+            area.setWidgetResizable(True)
+            area.setWidget(evidence)
+            area.setMinimumHeight(56)
+            layout.addWidget(area, 2)
         warning = QLabel(
-            (f"{review['evidence']}\n\n" if review.get("evidence") else "")
-            + "Before every order GRANDE checks the account, this setup, your approval, the market hours and these "
-            "limits again. STOP prevents new orders; an order already sent can still fill."
-            + ("\n\nApproving also withdraws your earlier approval, which was for another setup, "
-               "account or trading rule."
-               if review.get("replaces_approval") else "")
+            "STOP blocks new orders. Sent orders can still fill."
+            + ("\nThis replaces your earlier approval." if review.get("replaces_approval") else "")
         )
         warning.setWordWrap(True)
         layout.addWidget(warning)
 
-        prompt = QLabel(f"Type this exact phrase to continue:\n{self.phrase}")
-        prompt.setWordWrap(True)
-        prompt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        prompt = QPlainTextEdit(self.phrase)
+        prompt.setAccessibleName("Exact phrase to enter")
+        prompt.setReadOnly(True)
+        prompt.setFixedHeight(3 * prompt.fontMetrics().lineSpacing() + 18)
         layout.addWidget(prompt)
         self.entry = QLineEdit()
         self.entry.setAccessibleName("Exact session approval phrase")
-        self.entry.setPlaceholderText("No approval is created until the phrase matches")
+        self.entry.setPlaceholderText("Enter the exact phrase above")
         layout.addWidget(self.entry)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)

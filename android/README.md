@@ -51,3 +51,9 @@ know what the old one bought and cannot trade that account until it is sold.
 ## Try it with paper money
 
     adb install -r build/outputs/apk/debug/grande-alpha-debug.apk
+
+Open **Paper** and keep **Synthetic demo**. Choose **Stocks + crypto** or an ETF rule.
+**Settings** edits that rule for this run. The broker setup has a separate strategy
+selection and review. Profile files and historical comparison are available on the PC.
+The browser demo uses a stand-in engine. Run the Python acceptance checks to exercise
+the signal calculations.

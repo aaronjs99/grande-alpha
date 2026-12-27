@@ -76,6 +76,47 @@ previous observations marked unverified and rejects status probes that predate a
 Start changes intent through an atomic scope/generation comparison; in-process Stop and shutdown
 also block concurrent Start during cleanup.
 
+## Strategy modules
+
+The portable unit is a `StrategyProfile` from [the registry](../scripts/strategy/registry.py).
+Its JSON holds a name, rule version, interval in seconds, active parameters and, for a
+voting rule, exact component versions. The profile fingerprint identifies those settings.
+The research trial fingerprint also covers the execution contract and data cadence.
+The broker digest binds the reviewed rule to account scope, allocation and earnings limits.
+The worker rereads the setup before authorization and recovery. A changed profile requires
+a fresh review. A strategy file cannot import code, choose an account or grant authority.
+
+| Component | Responsibility |
+| --- | --- |
+| [base](../scripts/strategy/base.py) and [registry](../scripts/strategy/registry.py) | Frozen parameters, limits, constructors and supported cadences. |
+| [trends](../scripts/strategy/trends.py), [intraday](../scripts/strategy/intraday.py), [rolling](../scripts/strategy/rolling.py), [ensemble](../scripts/strategy/ensemble.py) | Per-run state. Consume one observation and produce direction, confidence, readiness and entry eligibility. |
+| [stream](../scripts/strategy/stream.py) | Distinct book times and regular-session boundaries. Close a bar only on a later bucket. |
+| [market](../scripts/strategy/market.py) | Shared QQQ risk history for broker and mixed replay. At most two hours or 28,801 usable samples. |
+| [ETF paper](../scripts/research/paper/etf.py) | Read three quotes and propose virtual decisions for the paper ledger. |
+| [historical comparison](../scripts/research/strategy_selection.py) | Reuse immutable frames, evaluate profiles sequentially and retain summary metrics. |
+| [mixed portfolio](../scripts/strategy/mixed_portfolio.py) | Combine the ETF signal with earnings, holdings, account limits and risk policy. |
+
+### Adding a rule
+
+1. Implement `SignalStrategy` with bounded, private state. Provide `on_bar`, `reset` and
+   `last_signal`. Return `ready=False` while inputs are missing. A deliberate flat target
+   can exit a holding. Use `can_enter=False` for directional holds that may not add exposure.
+2. Add a `Rule` in `STRATEGIES` with its constructor, version, active keys and supported
+   intervals. Use seconds 60 and 300 for bars or 0 for distinct quote observations. A quote
+   rule may implement `WindowStrategy` to reuse the risk history. Use `new_session` only for
+   explicit carry between adjacent sessions. Bump the rule version when its math changes.
+3. For new inputs, add defaults and validation in `StrategyParameters` and `StrategyConfig`.
+   Set an optional sensitivity `sweep` with ranges in [evidence search](../scripts/research/evidence_search.py).
+   Desktop, phone and CLI use the same allowlist. Keep risk and order handling outside the rule.
+4. Add a small known tape to [the acceptance checks](../tools/acceptance/strategies.py).
+   Check warm-up, no lookahead, both directions where relevant, gaps and restarts. Run
+   `.\grande.ps1 verify`. A matching signal does not imply matching fills.
+
+For mixed portfolio replay, pass a top-level `strategy` profile and a QQQ book in every
+frame to recompute direction and volatility. An inconsistent frame profile is rejected.
+Legacy inputs without a profile use recorded market observations. The independent daily
+research and stock earnings paths do not become selectable intraday signals.
+
 ## Order lifecycle
 
 1. Reconcile the exact broker account, positions, orders, and executable quotes.
@@ -141,8 +182,9 @@ trade on, and other holdings can still exit.
 When quotes or price history are missing, `plan()` receives the regime `unavailable` or lists the
 stock in `data_unavailable`. It then keeps that holding and opens nothing, while thesis and
 holding-age exits still apply. A quote wider than the strategy or earnings limit likewise bars
-buying but is no reason to sell. Until it narrows, the last good price counts as far as the current
-bid and ask allow it, and an exit that the signal then calls for is not delayed.
+buying but is no reason to sell. The default rolling rule clips the last good price to
+the current bid and ask for exit checks. Bar rules discard wide midpoints and wait for
+fresh evidence. A gap of over 15 minutes between usable quotes restarts risk collection.
 The limit without data is `MAX_BLIND_HOLD_MINUTES`, 45 minutes of
 regular-session time, after which an exit with reason `DATA_UNAVAILABLE` is due. Like every
 order, it still needs a fresh quote for that symbol. The total is stored per account and symbol

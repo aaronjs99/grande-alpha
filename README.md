@@ -33,13 +33,13 @@ Windows blocks scripts by default; the first line allows them in this window onl
 double-click **Start GRANDE Alpha.cmd**. `.\grande.ps1 install` adds desktop and Start Menu shortcuts, and
 `.\grande.ps1 help` lists the other tasks.
 
-The Android app must be [built from this source](android/README.md) too. It has the same ETF rule and limits, but no rule
-for single stocks. It was tested in an emulator only, not on a real phone and not with Robinhood; read
-[what differs](docs/USER_GUIDE.md#on-an-android-phone) first.
+The Android app must be [built from this source](android/README.md) too. It has the same ETF rules and limits, but no rule
+for single stocks. The original release was tested in an emulator with a stand-in broker.
+Read [what differs](docs/USER_GUIDE.md#on-an-android-phone) first.
 
 ## First use
 
-1. Press **Start paper**, keep the synthetic demo and press **Start virtual paper**. It uses
+1. Press **Start paper**, keep the synthetic demo and confirm **Start paper**. It uses
    virtual money and contacts nobody.
 2. Open **Research → Paper journal** to read the saved virtual trades.
 3. To trade through Robinhood, open **Session → Broker session setup** and follow
@@ -55,7 +55,8 @@ explains each step.
 - **Paper trading** on synthetic prices or current broker quotes, with a saved journal.
 - **Trade history** of GRANDE's live orders or your Robinhood CSV exports, read only on your device:
   realized results, trading costs of GRANDE's orders, and what the same money would have made in QQQ.
-- **Strategy comparison** of a few fixed rules against cash, after costs and on later dates.
+- **[ETF profiles](docs/USER_GUIDE.md#strategy-comparison)** for eight active rules and cash.
+  Save a rule from a backtest and load it in paper or broker setup. Each session has separate controls.
 - **Daily trend study and decision log** in the command line, which score your own views later.
 - **Live stock and ETF sessions** through Robinhood, within one approved account, symbol list and
   set of limits.

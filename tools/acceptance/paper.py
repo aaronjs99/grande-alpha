@@ -73,7 +73,8 @@ def _check_controls(window) -> None:
             require(value() == before, "Scrolling a setup page changed a live-session setting")
     editor.apply_example()
     require(not editor.inputs["allowed_symbols"].text(), "A new setup turned a live rule on by itself")
-    require(any("turns the live rules on" in label.text() for label in editor.findChildren(QLabel)), "The form hides what turns a rule on")
+    require(any("Only listed symbols" in label.text() and "TQQQ" in label.toolTip() and "earnings" in label.toolTip()
+                for label in editor.findChildren(QLabel)), "The form hides what turns a rule on")
     require("$10 per order" in editor.status.text(), "The example is not described")
     QTest.keyClicks(editor.inputs["max_order_usd"], "0")
     require("$10 per order" not in editor.status.text(), "The description of the example stayed beside other values")
@@ -237,6 +238,39 @@ def check_journal(directory: Path, paper: dict) -> dict:
     return saved
 
 
+async def _check_paper_handoff(window, comparison):
+    from grande_alpha.strategy.registry import strategy_profile
+
+    comparison.show()
+    require(comparison.strategy.isEnabled(), "Closing a running comparison locked the rule selector")
+    rule = strategy_profile("ema_momentum", interval_seconds=300, fast_ema=7, trend_threshold_bps=4.75)
+    comparison.render({
+        "candidates": [{"strategy": rule.name, "label": rule.label, "profile": rule.as_dict(), "return_pct": -1,
+                        "max_drawdown_pct": 1, "round_trips": 3, "cost_stress": {"3": {"return_pct": -2}},
+                        "worst_block_return_pct": -2, "rejection_reasons": ["Fixture"]}],
+        "dataset": {"sessions": 30, "interval": "5m"}, "selected_for_holdout": "cash",
+        "split": {"development_start": "2026-08-03", "development_end": "2026-08-31"},
+        "holdout": {"base": {"return_pct": 0}, "passed": False}, "blockers": [],
+    })
+    require(comparison.paper.isHidden(), "A paper action appeared without a selected rule")
+    comparison.table.selectRow(0)
+    window.paper_source.setCurrentIndex(window.paper_source.findData("broker_quotes"))
+    comparison.paper.click()
+    require(window.paper_strategy.profile == rule and window.paper_source.currentData() == "demo"
+            and window.setup_tabs.currentIndex() == 0 and not window.paper_loop_demo.isChecked()
+            and not window.start_button.isEnabled() and not window._status["research"]["paper"]["active"],
+            "The selected result did not reach a one-pass unstarted demo")
+    window.paper_strategy.edit.click()
+    editor = window.paper_strategy._editor
+    editor.fields["trend_threshold_bps"].setText("7.5")
+    with patch.object(window, "_request") as request:
+        await window._start_paper()
+        request.assert_not_called()
+    editor.reject()
+    require(window.paper_strategy.profile == rule, "Cancel changed the selected profile")
+    return rule
+
+
 async def check_paper(directory: Path) -> None:
     from PySide6.QtWidgets import QApplication
 
@@ -277,6 +311,8 @@ async def check_paper(directory: Path) -> None:
             await asyncio.wait_for(runtime.research.agent._task, timeout=8)
             await window._refresh_status(show_errors=False)
             paper = window._status["research"]["paper"]
+            require(window.monitor_panel.isHidden() and window.paper_stop_button.isHidden()
+                    and not window.paper_start_button.isHidden(), "Paper-only setup still showed broker or stop controls")
             require((paper["fill_count"], paper["closed_trades"], paper["wins"], paper["losses"]) == (12, 6, 2, 4),
                     f"The demo did not trade as usual: {paper}")
             require(len(window.desk.curve.getData()[0]) > 1, "Paper equity chart did not update")
@@ -366,11 +402,18 @@ async def check_paper(directory: Path) -> None:
             dialog._render(journal)
             dialog._set_busy(False)
             require(dialog.table.rowCount() == 12 and dialog.export_button.isEnabled(), "Saved journal did not render")
+            price = dialog.table.item(0, 5)
+            require(price.toolTip() == journal["fills"][0]["price"] and price.text().startswith("$")
+                    and len(price.text()) < 14, "The journal lost the exact fill or displayed raw price precision")
             require(dialog.table.horizontalHeaderItem(1).text() == "Demo time"
                     and dialog.table.item(0, 1).text().split()[1].startswith("08:"), "The journal and the chart show different demo times")
             dialog.reject()
+            selected = await _check_paper_handoff(window, comparison)
             window.paper_loop_demo.setChecked(True)
             await window._start_paper()
+            require(selected.label in window.desk.source.text(), "The desk lost the active ETF rule")
+            require(window.paper_start_button.isHidden() and not window.desk_stop_button.isHidden(),
+                    "Active paper controls did not switch to Stop")
             await asyncio.sleep(.025)
             await window._stop()
             require(not runtime.research.agent.snapshot.running and not control.current().running, "STOP left paper running")

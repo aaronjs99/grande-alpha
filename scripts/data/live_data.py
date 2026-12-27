@@ -8,22 +8,24 @@ replaced with estimated facts or passed off as a neutral signal.
 from __future__ import annotations
 
 import contextlib
-import math
 import sqlite3
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from grande_alpha.domain.clock import utc_now
+from grande_alpha.domain.policy import session_bounds
 from grande_alpha.execution.read_retry import read_with_backoff
-
-ETFS = {"TQQQ", "SQQQ"}
-MAX_HISTORY_GAP_MINUTES = 15
+from grande_alpha.strategy.base import MAX_SAMPLES, RISK_WINDOW
+from grande_alpha.strategy.market import MarketHistory, market_input
+from grande_alpha.strategy.mixed_portfolio import ETFS
+from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, StrategyProfile
+from grande_alpha.strategy.stream import FUNDS, QuoteStream
 
 
 class LiveDataService:
     def __init__(self, path: Path, broker, earnings, scope, policy, thresholds,
-                 *, earnings_client=None):
+                 *, earnings_client=None, strategy: StrategyProfile = DEFAULT_LIVE_STRATEGY):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
@@ -31,7 +33,7 @@ class LiveDataService:
             self.db.execute("CREATE TABLE IF NOT EXISTS quote_samples ("
                             "symbol TEXT NOT NULL, quote_at TEXT NOT NULL, mid REAL NOT NULL, "
                             "spread_bps REAL NOT NULL, PRIMARY KEY(symbol,quote_at))")
-        # Signals read the last two hours. Kept forever, three symbols add up to 400 MB a year.
+        # Keep a prior closing mark across weekends and scheduled holidays. Kept forever, three symbols add up to 400 MB a year.
         # Damage among those old rows must not keep a session from managing its holdings.
         with contextlib.suppress(sqlite3.DatabaseError), self.db:
             self.db.execute("DELETE FROM quote_samples WHERE quote_at<?",
@@ -39,43 +41,40 @@ class LiveDataService:
         self.broker, self.earnings = broker, earnings
         self.scope, self.policy, self.thresholds = scope, policy, thresholds
         self.earnings_client = earnings_client
+        self.strategy = strategy
+        self.stream = QuoteStream(strategy)
 
     def close(self) -> None:
         self.db.close()
 
-    def _history(self, symbol: str, now: datetime) -> list[sqlite3.Row]:
-        """Return the recent samples since the last long gap, which starts a new warm-up."""
-        rows = self.db.execute(
-            "SELECT quote_at,mid,spread_bps FROM quote_samples WHERE symbol=? AND quote_at>=? "
-            "ORDER BY quote_at",
-            (symbol, (now.astimezone(UTC) - timedelta(hours=2)).isoformat()),
-        ).fetchall()
-        for index in range(len(rows) - 1, 0, -1):
-            gap = datetime.fromisoformat(rows[index]["quote_at"]) - datetime.fromisoformat(rows[index - 1]["quote_at"])
-            if gap > timedelta(minutes=MAX_HISTORY_GAP_MINUTES):
-                rows = rows[index:]
-                break
-        # The middle of a wide quote is not a price.
+    def _history(self, symbol: str, now: datetime) -> MarketHistory:
+        """Read bounded observations in order. Never include a future sample."""
         limit = self.policy.max_spread_bps if symbol == "QQQ" else self.thresholds["max_spread_bps"]
-        return [row for row in rows if row["spread_bps"] <= limit]
+        history = MarketHistory()
+        for at, mid, spread in self.db.execute(
+            "SELECT * FROM (SELECT quote_at,mid,spread_bps FROM quote_samples WHERE symbol=? "
+            "AND quote_at BETWEEN ? AND ? ORDER BY quote_at DESC LIMIT ?) ORDER BY quote_at",
+            (symbol, (now.astimezone(UTC) - RISK_WINDOW).isoformat(), now.astimezone(UTC).isoformat(), MAX_SAMPLES),
+        ):
+            history.add(datetime.fromisoformat(at), mid, spread, limit)
+        return history
 
-    def _warming_up(self, symbol: str, now: datetime) -> bool:
-        """Whether samples still arrive often enough for the 30-minute history to complete."""
-        rows = self._history(symbol, now)
-        return bool(rows) and (now - datetime.fromisoformat(rows[-1]["quote_at"])
-                               <= timedelta(minutes=MAX_HISTORY_GAP_MINUTES))
-
-    def _volatility(self, rows: list[sqlite3.Row]) -> float | None:
-        if len(rows) < 6:
-            return None
-        first, last = (datetime.fromisoformat(rows[index]["quote_at"]) for index in (0, -1))
-        span_minutes = (last - first).total_seconds() / 60
-        if span_minutes < 30:
-            return None
-        squared_returns = sum(math.log(right["mid"] / left["mid"]) ** 2
-                              for left, right in zip(rows, rows[1:], strict=False))
-        return max(self.policy.volatility_floor,
-                   math.sqrt(squared_returns * 390 / span_minutes))
+    def _restore_bars(self, at: datetime) -> None:
+        # Stream only the preceding closing bucket and today's observations.
+        # Previously running with a different profile cannot transfer indicator state.
+        opened, _ = session_bounds(at, "regular_hours")
+        prior = self.db.execute(
+            "SELECT quote_at FROM quote_samples WHERE symbol='QQQ' AND quote_at<? "
+            "AND spread_bps<=? ORDER BY quote_at DESC LIMIT 1",
+            (opened.astimezone(UTC).isoformat(), self.policy.max_spread_bps),
+        ).fetchone()
+        start = prior[0] if prior else opened.astimezone(UTC).isoformat()
+        for stamp, mid in self.db.execute(
+            "SELECT quote_at,mid FROM quote_samples WHERE symbol='QQQ' AND quote_at>=? AND quote_at<? "
+            "AND spread_bps<=? ORDER BY quote_at",
+            (start, at.astimezone(UTC).isoformat(), self.policy.max_spread_bps),
+        ):
+            self.stream.observe(datetime.fromisoformat(stamp), mid)
 
     async def snapshot(self) -> dict:
         symbols = sorted(set(self.scope.allowed_symbols) | {"QQQ"})
@@ -102,7 +101,7 @@ class LiveDataService:
             signal_age = (self.policy.max_signal_age_seconds if symbol == "QQQ"
                           else self.thresholds["max_quote_age_seconds"] if symbol in stock_symbols
                           else self.scope.max_quote_age_seconds)
-            if (symbol in symbols and quote.latest_book_timestamp is not None
+            if (symbol in symbols and quote.symbol == symbol and quote.latest_book_timestamp is not None
                     and quote.latest_book_timestamp <= now
                     and quote.age_seconds(now) <= self.scope.max_quote_age_seconds
                     and (now - quote.latest_book_timestamp).total_seconds() <= signal_age):
@@ -112,16 +111,14 @@ class LiveDataService:
                                     (symbol, quote.latest_book_timestamp.astimezone(UTC).isoformat(),
                                      quote.mid, quote.spread_bps))
         qqq = fresh.get("QQQ")
-        qqq_rows = self._history("QQQ", now) if qqq else []
-        market_vol = self._volatility(qqq_rows)
-        # Under a wide quote the last good price counts, as far as the current bid and ask still allow it.
-        momentum = (sorted((qqq.bid, qqq_rows[-1]["mid"], qqq.ask))[1] / qqq_rows[0]["mid"] - 1
-                    if market_vol is not None else 0.0)
-        # The sign of the move is the regime. Only a move of 0.3 % is a reason to buy; a smaller one only keeps a held fund.
-        regime = ("unavailable" if market_vol is None else "bull" if momentum > 0 else "bear" if momentum < 0 else "neutral")
-        if {"bull": "TQQQ", "bear": "SQQQ"}.get(regime) in ETFS - set(self.scope.allowed_symbols):
-            regime = "neutral"  # The fund for this move is not approved, so hold neither.
-        confidence = min(1.0, abs(momentum) / .005) if abs(momentum) >= .003 else 0.0
+        history = self._history("QQQ", now)
+        if qqq and self.stream.window_rule is None and self.stream.last_at is None:
+            self._restore_bars(qqq.latest_book_timestamp)
+        market, signal = market_input(self.stream, history, qqq, now, self.policy)
+        if FUNDS.get(market["regime"]) in ETFS - set(self.scope.allowed_symbols):
+            market["regime"] = "neutral"  # The fund for this move is not approved, so hold neither.
+        ready = market["regime"] != "unavailable"
+        warming = set(ETFS) if not ready and history.collecting(now) else set()
         events = []
         missing = []
         theses = dict.fromkeys(self.scope.allowed_symbols, False) | dict.fromkeys(ETFS, True)
@@ -136,9 +133,9 @@ class LiveDataService:
                 unavailable[symbol] = 0.0
                 continue
             scale = 1.0
-            if quote.spread_bps > self.thresholds["max_spread_bps"] and (rows := self._history(symbol, now)):
+            if quote.spread_bps > self.thresholds["max_spread_bps"] and (rows := self._history(symbol, now).points):
                 # As for QQQ, the last good price counts, so centre the wide quote on it.
-                scale = sorted((quote.bid, rows[-1]["mid"], quote.ask))[1] / quote.mid
+                scale = sorted((quote.bid, rows[-1][1], quote.ask))[1] / quote.mid
             refreshed = dict(event)
             refreshed.update({"bid": quote.bid * scale, "ask": quote.ask * scale,
                               "quote_at": quote.latest_book_timestamp.astimezone(UTC).isoformat(),
@@ -149,7 +146,7 @@ class LiveDataService:
         risk = []
         for symbol in sorted(event_symbols):
             history = self._history(symbol, now)
-            vol = self._volatility(history)
+            vol = history.volatility(self.policy.volatility_floor)
             if vol is None:
                 missing.append(f"{symbol}:price_history")
                 unavailable[symbol] = 0.0
@@ -158,25 +155,25 @@ class LiveDataService:
             # unclassified stocks; it cannot receive diversified-sector credit.
             risk.append({"symbol": symbol, "sector": "Unclassified", "daily_volatility": vol,
                          "available_at": fresh[symbol].latest_book_timestamp.astimezone(UTC).isoformat()})
-        blind = set(unavailable) | (ETFS if market_vol is None else set())
+        warming.update(s for s in unavailable if self._history(s, now).collecting(now))
         request = {
+            "strategy": self.strategy.as_dict(),
             "capital_usd": 1.0,  # Replaced by the reconciled broker value inside the engine.
             "policy": asdict(self.policy),
             "earnings": {"schema_version": 1, "as_of": now.isoformat(),
                          "thresholds": dict(self.thresholds), "events": events},
-            "market": {"observed_at": (qqq.latest_book_timestamp if qqq else now).astimezone(UTC).isoformat(),
-                       "available_at": now.isoformat(), "regime": regime,
-                       "confidence": confidence, "daily_volatility": market_vol or self.policy.volatility_floor,
-                       "spread_bps": qqq.spread_bps if qqq else self.policy.max_spread_bps + 1},
+            "market": market,
             "stock_risk": risk,
             "holdings": [],  # Replaced with reconciled inventory by the engine.
             "data_unavailable": unavailable,  # Minutes come from the engine's durable clock.
-            "warming_up": sorted(symbol for symbol in blind
-                                 if self._warming_up("QQQ" if symbol in ETFS else symbol, now)),
+            "warming_up": sorted(warming),
         }
         return {"request": request,
                 "theses": theses,
-                "coverage": {"market_history_ready": market_vol is not None,
+                "coverage": {"market_history_ready": ready,
+                             "strategy": self.strategy.label,
+                             "strategy_fingerprint": self.strategy.fingerprint,
+                             "signal": signal.reason if signal else "Waiting for fresh QQQ data",
                              "collecting_prices": bool(qqq and ETFS & set(request["warming_up"]) & set(self.scope.allowed_symbols)),
                              "stock_events": len(events), "stock_risk": len(risk),
                              "earnings_observations": observation_coverage,

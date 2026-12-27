@@ -60,6 +60,9 @@ def source_options(
     source_choices = ["demo", "csv", "alpaca", "remote", "full-daily"]
     if allow_runtime_trace:
         source_choices.insert(2, "runtime-trace")
+    else:
+        source_choices.append("cache")
+        parser.add_argument("--dataset", type=Path, help="Cached 1m or 5m history JSON for --source cache")
     parser.add_argument(
         "--source",
         choices=tuple(source_choices),
@@ -82,7 +85,9 @@ def source_options(
     parser.add_argument("--acknowledge-community-data", action="store_true")
     parser.add_argument("--allow-market-data", action="store_true",
                         help="Allow this history download without changing saved permissions")
-    parser.add_argument("--strategy", choices=sorted(STRATEGY_NAMES))
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--strategy", choices=sorted(STRATEGY_NAMES))
+    selection.add_argument("--strategy-file", type=Path, help="Exact shared ETF strategy profile (JSON)")
     parser.add_argument("--session", choices=("regular_hours", "extended_hours", "all_day_hours"))
     parser.add_argument("--order-type", choices=("market", "limit"))
     parser.add_argument("--time-in-force", choices=("gfd", "gtc"))

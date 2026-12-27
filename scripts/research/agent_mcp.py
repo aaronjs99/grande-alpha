@@ -8,6 +8,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from grande_alpha.research.agent_bridge import AgentBridge
+from grande_alpha.strategy.registry import strategy_catalog
 
 
 def create_server(bridge: AgentBridge) -> FastMCP:
@@ -20,6 +21,11 @@ def create_server(bridge: AgentBridge) -> FastMCP:
     ))
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
     write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+
+    @server.tool(annotations=read)
+    async def list_etf_strategies() -> list[dict]:
+        """List price-only profiles accepted by start_paper_trading. No session or orders."""
+        return strategy_catalog()
 
     @server.tool(annotations=read)
     async def get_research_context() -> dict:
@@ -53,11 +59,14 @@ def create_server(bridge: AgentBridge) -> FastMCP:
         initial_cash: float, trade_cash: float, source: str = "demo", loop_demo: bool = False,
         news_enabled: bool = False, social_enabled: bool = False,
         local_ai_enabled: bool = False, local_ai_model: str = "",
+        strategy: dict | None = None,
     ) -> dict:
         """Start a NEW virtual session while stopped; never places broker orders.
 
         Choose virtual initial cash and per-buy cash explicitly; no financial amount is prefilled.
-        source=demo: 24 accelerated synthetic cycles, no market-data or model calls.
+        source=demo: accelerated synthetic cycles, no market-data or model calls.
+        Optional strategy is a complete catalog profile for QQQ and its two funds.
+        These profiles disable AI and news and cap each virtual entry at 40%.
         With loop_demo=true, repeat synthetic paths until stopped; never real market prices.
         source=broker_quotes: continuous paper monitoring until Stop, using connected
         broker quotes. Target quote interval defaults to 5s; provider speed
@@ -72,7 +81,7 @@ def create_server(bridge: AgentBridge) -> FastMCP:
         return await bridge.request("paper_start", {"source": source, "initial_cash": initial_cash,
             "trade_cash": trade_cash, "loop_demo": loop_demo, "news_enabled": news_enabled,
             "social_enabled": social_enabled, "local_ai_enabled": local_ai_enabled,
-            "local_ai_model": local_ai_model})
+            "local_ai_model": local_ai_model, **({"strategy": strategy} if strategy is not None else {})})
 
     @server.tool(annotations=write)
     async def stop_research() -> dict:

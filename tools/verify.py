@@ -24,6 +24,7 @@ from acceptance.paper import check_paper, check_trades
 from acceptance.phone import check_phone
 from acceptance.records import check_inputs, check_records, check_stop
 from acceptance.research import check_history, check_research
+from acceptance.strategies import check_strategies
 from acceptance.worker import check_worker
 
 CHECKS = (
@@ -36,6 +37,7 @@ CHECKS = (
     check_exit,
     check_history,
     check_engine,
+    check_strategies,
     check_research,
     check_trades,
     check_paper,

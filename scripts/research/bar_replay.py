@@ -33,13 +33,15 @@ from grande_alpha.research.sandbox_models import (
     SandboxResult,
     interval_minutes,
 )
-from grande_alpha.strategy.core import build_strategy, reset_intraday_strategy
+from grande_alpha.strategy.base import MAX_GAP
+from grande_alpha.strategy.registry import build_strategy
+from grande_alpha.strategy.stream import start_session
 
 
 class SandboxReplayEngine:
     """Deterministic virtual execution with no broker or order-submission dependency."""
 
-    def __init__(self, config: SandboxConfig, *, reset_each_session: bool = False) -> None:
+    def __init__(self, config: SandboxConfig, *, reset_each_session: bool = True) -> None:
         config.validate()
         self.config = config
         self.reset_each_session = reset_each_session
@@ -59,7 +61,7 @@ class SandboxReplayEngine:
         )
 
     def run(self, bundle: HistoricalBundle) -> SandboxResult:
-        if len(bundle.frames) < self.config.warmup_bars + 3:
+        if len(bundle.frames) < self.config.required_warmup + 3:
             raise ValueError("The dataset is too short for the selected warm-up")
         strategy = build_strategy(self.config.strategy_config())
         cash = self.contract.initial_cash
@@ -130,12 +132,20 @@ class SandboxReplayEngine:
                 scheduled = None
 
         previous_session: str | None = None
+        bar_step = timedelta(minutes=bar_minutes)
+        max_gap = MAX_GAP if self.config.quote_rule else bar_step
         for index, frame in enumerate(bundle.frames):
             day = session_key(frame.start, self.contract.market_hours)
+            if (index and self.reset_each_session and day == previous_session
+                    and frame.start - bundle.frames[index - 1].start > max_gap
+                    and bundle.interval != "1d"):
+                strategy.reset()
+                if scheduled and scheduled[1] is not None:
+                    scheduled = None
             if previous_session is not None and day != previous_session:
                 consecutive_losses = 0
-                if self.reset_each_session:
-                    reset_intraday_strategy(strategy)
+                if self.reset_each_session and bundle.interval != "1d":
+                    start_session(strategy, bundle.frames[index - 1].start, frame.start, bar_step)
                     for values in recent_returns.values():
                         values.clear()
                     previous_prices.clear()

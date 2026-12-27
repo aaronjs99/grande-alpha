@@ -63,23 +63,24 @@ const chosenFunds = () => Object.keys(FUNDS).filter(entry);
 function limitsForm() {
   const masked = accounts.map(account => account.masked).join(", "), ends = entry("expires_at"), close = ms(day.closes_at);
   const moment = key => entry(key) && elsewhere(Date.parse(entry(key))) ? `This phone's time. In New York: ${date(Date.parse(entry(key)))}, ${clock(Date.parse(entry(key)), NEW_YORK)}` : "";
-  return h`<p>${over() && !fault ? h`<b>The time window of this setup has ended. Set a later end.</b>` : "Choose what it may do. Nothing starts here."}</p>${row(button("example", "Fill in example"))}
+  return h`${over() && !fault && h`<p><b>Setup expired. Choose a later end.</b></p>`}${row(button("example", "Fill example"))}
     <h3>Account and symbols</h3>
     ${input("f-account_number", NAMES.account_number, entry("account_number"), masked && `Connected: ${masked}. Enter the full number`, h`inputmode="text" spellcheck="false"`)}
     <fieldset class="f"><legend>What it may trade</legend>${Object.entries(FUNDS).map(([symbol, aim]) =>
       h`<label class="tick-box"><input type="checkbox" id="f-${symbol}" ${entry(symbol) && "checked"} ${fault?.id === "f-TQQQ" && h`aria-invalid="true" aria-describedby="f-TQQQ-fault"`}><span><b>${symbol}</b> ${aim}</span></label>`)}
-      ${fault?.id === "f-TQQQ" && h`<p class="fault" id="f-TQQQ-fault">${fault.text}</p>`}<small>This choice turns the live rule on. Both funds can lose all the money you put in.</small></fieldset>
+      ${fault?.id === "f-TQQQ" && h`<p class="fault" id="f-TQQQ-fault">${fault.text}</p>`}<small>Only selected funds can trade. Total loss is possible.</small></fieldset>
+    ${ruleEditor("f")}
     <h3>Limits</h3>${entries(["max_order_usd", "max_exposure_usd", "max_daily_notional_usd", "max_orders", "max_daily_loss_usd"])}
     <h3>Time</h3>
     ${input("f-starts_at", NAMES.starts_at, entry("starts_at"), moment("starts_at"), h`type="datetime-local"`)}
     ${input("f-expires_at", NAMES.expires_at, ends, ends ? moment("expires_at") : "Without an end, it trades until you press STOP.", h`type="datetime-local"`)}
-    ${row(button("ends", "1 hour from now", { extra: "hour" }), close > ms(day.now) && button("ends", "Until the close", { extra: "close" }), button("ends", "No end", { extra: "never" }))}
+    ${row(button("ends", "1 hour", { extra: "hour" }), close > ms(day.now) && button("ends", "Market close", { extra: "close" }), button("ends", "No end", { extra: "never" }))}
     <h3>After a loss stop</h3>
-    ${select("f-loss_recovery_unit", "Loss recovery", RECOVERY.map(unit => [unit]), entry("loss_recovery_unit"), "Manual: buying stays off until you clear the pause on this page")}
+    ${select("f-loss_recovery_unit", "Loss recovery", RECOVERY.map(unit => [unit]), entry("loss_recovery_unit"), "Manual recovery keeps buying paused until you clear it.")}
     ${entry("loss_recovery_unit") !== "manual" && input("f-loss_recovery_delay", "Recovery delay", entry("loss_recovery_delay"))}
     <h3>Quotes and pace</h3>${entries(["max_spread_bps", "max_quote_age_seconds", "max_orders_per_minute"])}
     ${input("f-poll_seconds", NAMES.poll_seconds, entry("poll_seconds"), "0.25 to 360. Longer saves battery, and it reacts later")}
-    ${more("policy", "Strategy numbers", h`<p>Research starting points, not optimized settings.</p><div class="two">${Object.entries(POLICY).map(([name, label]) => input(`f-policy-${name}`, label, entry(`policy-${name}`)))}</div>`)}
+    ${more("policy", "Allocation limits", h`<p>Research starting points, not optimized settings.</p><div class="two">${Object.entries(POLICY).map(([name, label]) => input(`f-policy-${name}`, label, entry(`policy-${name}`)))}</div>`)}
     <p class="plainly">${plainly()}</p>${row(button("save", "Save limits", { kind: "go" }))}`;
 }
 
@@ -103,8 +104,9 @@ function documentFromForm() {
   const number = key => { const value = amount(entry(key)); return Number.isFinite(value) ? value : null; };
   const instant = key => entry(key) ? new Date(entry(key)).toISOString() : null;
   const unit = entry("loss_recovery_unit");
+  const strategy = ruleEditor("f", true);
   return {
-    schema_version,
+    ...(strategy ? { schema_version: 2, strategy } : { schema_version }),
     scope: {
       ...scope, ...Object.fromEntries(Object.keys(NUMBERS).map(key => [key, number(key)])),
       account_number: String(entry("account_number")).trim() || null, allowed_symbols: chosenFunds(),
@@ -143,13 +145,16 @@ const evidence = () => h`<p><b>What past prices showed.</b> ${review.evidence}</
   <p><b>What you risk.</b> TQQQ and SQQQ can lose all the money you put in. The daily loss stop blocks buying. It does not sell what GRANDE holds, so the loss can grow past it.</p>`;
 
 const reviewing = () => review ? h`${allowed()}${lossNote()}
+    ${review.strategy && h`<h3>${review.strategy_label || review.strategy.name}</h3>
+      ${terms(Object.entries({ ...review.strategy.parameters, ...review.strategy.components }).map(([key, n]) => [key.replace(/_/g, " "), n]))}`}
     ${terms([["Starts", when(ms(review.starts_at))], ["Expires", review.expires_at ? when(ms(review.expires_at)) : "No expiry"], ...numbers(review.limits), ["Loss recovery", review.loss_recovery.unit === "manual" ? "Manual acknowledgement" : `After ${review.loss_recovery.delay} ${review.loss_recovery.unit}`]])}
-    ${more("strategy", "Strategy numbers", h`${terms(Object.entries(POLICY).map(([name, label]) => [label, review.allocation_policy[name]]))}`)}
+    ${more("strategy", "Allocation limits", h`${terms(Object.entries(POLICY).map(([name, label]) => [label, review.allocation_policy[name]]))}`)}
     <div class="note">${evidence()}</div>${row(button("read", "Go to approval", { kind: "go" }))}`
-  : h`<p>GRANDE checks the exact account with Robinhood and shows every limit back to you. No order is sent.</p>${lossNote()}${row(button("review", busy === "review" ? "Checking…" : "Review exact session", { kind: "go" }))}`;
+  : h`<p>Account check only · No orders</p>${lossNote()}${row(button("review", busy === "review" ? "Checking…" : "Review exact session", { kind: "go" }))}`;
 
 // Step 4
 const approval = () => h`${allowed()}
+  ${review.strategy_label && h`<p>ETF rule · ${review.strategy_label}</p>`}
   <div class="note"><p><b>This is the final step before real-money automation.</b></p>${evidence()}
     <p><b>What STOP does.</b> It blocks new orders. An order already sent can still fill. Neither STOP nor the end of the approval sells anything.</p><p>${ONE_DEVICE}</p></div>
   ${lossNote()}${permissions(true)}

@@ -56,6 +56,7 @@ from grande_alpha.execution.worker_status import (
     session_end,
     stop_existing_worker,
 )
+from grande_alpha.strategy.registry import strategy_catalog
 
 LAUNCHING = {"connect", "research_paper_start", "revoke", "recovery_ack", "resolve_order"}  # All that needs no session.
 STARTING, ENDING = {"start", "app_resume"}, {"stop", "shutdown", "revoke", "app_stop_fallback"}
@@ -407,7 +408,7 @@ class PhoneApp:
             ready = check_candidate_entries(document)
         except ValueError:
             ready = False
-        return {"document": document, "poll_seconds": poll_seconds, "ready": ready,
+        return {"document": document, "poll_seconds": poll_seconds, "ready": ready, "strategies": strategy_catalog(),
                 "example": example_candidate(), **self._paths()}
 
     def app_setup_save(self, document: dict, poll_seconds: float) -> dict:
@@ -422,7 +423,8 @@ class PhoneApp:
         if isinstance(poll_seconds, bool) or not isinstance(poll_seconds, (int, float)) or not .25 <= poll_seconds <= MAX_POLL_SECONDS:
             raise ValueError(f"Seconds between checks: enter 0.25 to {MAX_POLL_SECONDS}")
         check_candidate_entries(document)
-        validate_candidate(document)
+        _, _, _, profile = validate_candidate(document)
+        profile.check_poll(poll_seconds)
         save_candidate_document(self.candidate, document, overwrite=True)
         write_text_atomic(self.settings, json.dumps({"poll_seconds": poll_seconds}), overwrite=True)
         paths = self._paths()

@@ -23,10 +23,10 @@ from grande_alpha.research.historical import assess_quality, dataset_hash, subse
 from grande_alpha.research.historical_models import HistoricalBundle
 from grande_alpha.research.historical_storage import load_bundle
 from grande_alpha.research.sandbox_models import SandboxConfig, interval_minutes
-from grande_alpha.strategy.core import STRATEGY_NAMES
+from grande_alpha.strategy.registry import STRATEGY_NAMES, StrategyProfile, load_strategy
 
-SHORTLIST = ("cash", "ema_momentum", "multi_horizon_trend", "opening_breakout", "cost_aware_trend")
-COMPARISON_VERSION = 1
+SHORTLIST = tuple(STRATEGY_NAMES)
+COMPARISON_VERSION = 2
 
 
 def research_defaults() -> SandboxConfig:
@@ -76,22 +76,35 @@ def _metrics(result) -> dict:
             "forced_flatten_count": forced_flatten_count(result)}
 
 
-def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None = None,
-                       replay=None, now=None, cancelled=lambda: False) -> dict:
-    input_hash = bundle.dataset_hash
-    input_frames = bundle.frames
+def _benchmarks(bundle: HistoricalBundle) -> dict:
+    first, last = bundle.frames[0], bundle.frames[-1]
+    return {"cash": 0.0, **{
+        key.upper(): 100 * (getattr(last, key).close / getattr(first, key).open - 1)
+        for key in ("qqq", "tqqq", "sqqq")
+    }}
+
+
+def validated_intraday_history(bundle: HistoricalBundle) -> HistoricalBundle:
+    if bundle.dataset_hash != dataset_hash(bundle.frames):
+        raise ValueError("Input dataset hash does not match its observed frames")
     # Some old chart caches include an empty closing print labelled as a full bar.
     # Remove only that unambiguous zero-volume stamp, recording the original identity.
     frames = [f for f in bundle.frames if not (
         f.start == session_bounds(f.start, bundle.market_hours)[1]
         and all(b.volume == 0 for b in (f.qqq, f.tqqq, f.sqqq)))]
-    excluded = len(bundle.frames) - len(frames)
-    if excluded:
+    if len(bundle.frames) != len(frames):
         quality = assess_quality(frames, bundle.interval, bundle.market_hours)
         bundle = replace(bundle, frames=frames, quality=quality, dataset_hash=quality.dataset_hash, provenance=None)
     _validate(bundle)
-    if input_hash != dataset_hash(input_frames):
-        raise ValueError("Input dataset hash does not match its observed frames")
+    return bundle
+
+
+def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None = None,
+                       profile: StrategyProfile | None = None,
+                       replay=None, now=None, cancelled=lambda: False) -> dict:
+    input_hash, count = bundle.dataset_hash, len(bundle.frames)
+    bundle = validated_intraday_history(bundle)
+    excluded = count - len(bundle.frames)
     base = base or research_defaults()
     base.validate()
     if base.market_hours != bundle.market_hours or not base.force_flat_at_end:
@@ -107,10 +120,15 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
     development, holdout = subset_sessions(bundle, development_names), subset_sessions(bundle, holdout_names)
     blocks = [development_names[i * len(development_names) // 3:(i + 1) * len(development_names) // 3]
               for i in range(3)]
+    # Share references to the input frames. Avoid hashing the same three slices for every rule.
+    block_data = [subset_sessions(development, block) for block in blocks]
     # Freeze the signal cost hurdle before any cost stress. Cost stress changes fills,
     # not the candidate's entry formula. Full config and plan hashes expose reruns.
     base = replace(base, signal_cost_bps=base.strategy_config().round_trip_cost_bps)
-    configs = {name: replace(base, strategy_name=name) for name in SHORTLIST}
+    configs = {name: replace(base, strategy_name=name) for name in (SHORTLIST if profile is None else ("cash",))}
+    if profile:
+        configs[profile.name] = base.with_profile(profile, bundle.interval)
+    profiles = {name: config.profile(bundle.interval) for name, config in configs.items()}
     plan = {"version": COMPARISON_VERSION, "dataset_hash": bundle.dataset_hash,
             "input_dataset_hash": input_hash, "excluded_empty_close_stamps": excluded,
             "interval": bundle.interval, "development_sessions": development_names,
@@ -118,6 +136,7 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
             "development_blocks": blocks, "cost_multipliers": [1, 2, 3],
             "minimum_development_round_trips": 30, "maximum_drawdown_pct": 3,
             "selection_rule": "All three blocks and 1x/2x/3x development returns positive; then highest worst-block return, lower drawdown, total return",
+            "profiles": {name: spec.as_dict() for name, spec in profiles.items()},
             "configs": {name: asdict(config) for name, config in configs.items()}}
     plan_hash = hashlib.sha256(json.dumps(plan, sort_keys=True, allow_nan=False).encode()).hexdigest()
     engine = replay or (lambda data, config: SandboxReplayEngine(config, reset_each_session=True).run(data))
@@ -127,10 +146,12 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
         return engine(data, config)
     rows = []
     for name, config in configs.items():
-        result = run(development, config)
-        block_returns = [run(subset_sessions(development, block), config).return_pct for block in blocks]
-        stressed = {str(m): run(development, cost_stressed_config(config, m)) for m in (2, 3)}
-        stress_metrics = {"1": _metrics(result), **{m: _metrics(value) for m, value in stressed.items()}}
+        # Release the full curve, fills and events before starting the next trial.
+        metrics = _metrics(run(development, config))
+        block_returns = [run(block, config).return_pct for block in block_data]
+        stress_metrics = {"1": metrics}
+        for multiplier in (2, 3):
+            stress_metrics[str(multiplier)] = _metrics(run(development, cost_stressed_config(config, multiplier)))
         reasons = []
         if min(block_returns) <= 0:
             reasons.append("At least one development block lost money or was flat")
@@ -138,7 +159,7 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
             reasons.append("Net return did not stay positive at all three cost levels")
         if any(value["max_drawdown_pct"] > 3 for value in stress_metrics.values()):
             reasons.append("Development drawdown exceeded the illustrative 3% screen")
-        if result.round_trips < 30:
+        if metrics["round_trips"] < 30:
             reasons.append("Fewer than 30 closed development trades")
         if any(value["ending_position"] for value in stress_metrics.values()):
             reasons.append("Replay ended with an open holding")
@@ -146,7 +167,8 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
             reasons.append("A session-close liquidation attempt affects this result")
         if quality.complete_sessions != len(names) or quality.missing_intervals or quality.missing_sessions:
             reasons.append("Dataset has incomplete sessions or missing bars")
-        rows.append({"strategy": name, "label": STRATEGY_NAMES[name], **_metrics(result),
+        rows.append({"strategy": name, "label": STRATEGY_NAMES[name], **metrics,
+                     "profile": profiles[name].as_dict(), "profile_fingerprint": profiles[name].fingerprint,
                      "block_returns_pct": block_returns, "worst_block_return_pct": min(block_returns),
                      "cost_stress": stress_metrics, "passes_development": not reasons and name != "cash",
                      "rejection_reasons": reasons if name != "cash" else [],
@@ -183,11 +205,15 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
             "split": {"development_start": development.start.isoformat(), "development_end": development.end.isoformat(),
                       "purged_sessions": purge_names, "holdout_start": holdout.start.isoformat(), "holdout_end": holdout.end.isoformat()},
             "candidates": rows, "selected_for_holdout": chosen, "selected_config": asdict(selected),
+            "selected_profile": profiles[chosen].as_dict(),
+            "benchmarks_pct": {"development": _benchmarks(development), "holdout": _benchmarks(holdout),
+                               "assumptions": "Passive first open to last close, before costs, interest and distributions"},
             "holdout": {"base": final["1"], "cost_stress": final, "cash": cash, "passed": passed},
             "recommendation": "cash", "live_approved": False, "blockers": blockers,
             "limitations": ["Repeated runs on the same dates reuse the holdout; this is not a sealed certificate",
                             "Generic OHLCV replay uses modeled spreads and next-bar opens, not executable historical quotes",
-                            "Indicators and volatility rewarm each session; no overnight trend state is used by this shortlist",
+                            "Intraday indicators rewarm each session. The first-half-hour rule uses the prior closing mark",
+                            "Rolling QQQ momentum samples historical bar closes. Broker and paper feeds observe quote mids",
                             "Session-close liquidation uses modeled fills; residual holdings and special close attempts fail the screen; stopped losses may gap beyond their thresholds",
                             "QQQ signals route to TQQQ/SQQQ virtual positions; daily-reset leverage, concentration and execution risk remain",
                             "Cash earns zero here; tax, interest and unmodeled market impact are excluded" ]}
@@ -195,6 +221,7 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
 
 def command_compare(args) -> int:
     from grande_alpha.interfaces.cli.render import print_json
-    report = compare_strategies(load_strategy_dataset(Path(args.dataset)))
+    profile = load_strategy(args.strategy_file) if args.strategy_file else None
+    report = compare_strategies(load_strategy_dataset(Path(args.dataset)), profile=profile)
     print_json(report)
     return 0

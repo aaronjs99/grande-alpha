@@ -103,6 +103,7 @@ class AgentDecision:
     buy_allowed: bool = True
     source_context: dict | None = None
     strategy_context: dict | None = None
+    decision_at: datetime | None = None
 
 
 @dataclass(frozen=True)

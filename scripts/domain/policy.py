@@ -111,6 +111,10 @@ class DecisionPolicy:
             Regime.BEARISH: self.config.bearish_symbol,
             Regime.FLAT: None,
         }[signal.regime]
+        if not signal.ready:
+            target = position.symbol if position else None
+        elif not signal.can_enter and (position is None or position.symbol != target):
+            target = None
         reason = signal.reason
         local = timestamp.astimezone(EASTERN)
         _, closed = session_bounds(timestamp, self.config.market_hours)

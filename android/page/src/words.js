@@ -40,5 +40,5 @@ const advice = cycle => ADVICE.filter(([code]) => code.test([cycle.status, ...cy
 
 const ROBINHOOD = "Check your orders and holdings in the Robinhood app.";
 const ASLEEP = "With the screen off nothing may be sold either, not even to limit a loss.";
-const EDGE = "Ten years of past prices showed no clear advantage of its rule.";
+const EDGE = "Ten years of past prices showed no clear advantage of the default rolling rule.";
 const ONE_DEVICE = "Only one device may trade an account at a time, and GRANDE cannot check this: stop it on your PC before you start it here.";

@@ -114,7 +114,7 @@ class ResearchDesk(QWidget):
             self.range_group.addButton(button)
             chart_heading.addWidget(button)
         chart_box.addLayout(chart_heading)
-        self.source = label("Paper · not started", "metricCaption")
+        self.source = label("", "metricCaption")
         chart_box.addWidget(self.source)
         self.chart = pg.PlotWidget(axisItems={"left": DollarAxis("left"), "bottom": PacificAxis("bottom")})
         self.chart.setMinimumSize(0, 170)
@@ -297,13 +297,13 @@ class ResearchDesk(QWidget):
         except (ValueError, TypeError, OverflowError):
             self.win_rate.setText("—")
         self._fit_metrics()
-        source = {"demo": "Demo · synthetic prices · simulated clock", "broker_quotes": "Broker quotes · virtual fills"}.get(paper.get("source"), "Paper · not started")
+        source = {"demo": "Synthetic demo", "broker_quotes": "Broker quotes · virtual"}.get(paper.get("source"), "")
         self.chart.setLabel('bottom', 'Demo time' if paper.get('source') == 'demo' else 'Pacific time')
         prefix = "Last reported · " if not reachable and paper else "Saved · " if paper and not paper.get("active") else ""
-        self.source.setText(prefix + source
+        self.source.setText(prefix + source + (f" · {paper['strategy_label']}" if paper.get("strategy_label") else "")
                             + (" · stale marks" if paper.get("stale_marks") else ""))
-        self.source.setToolTip("The whole session in up to 160 points. Paper results are not real returns. "
-                               + str(paper.get("observed_at", "")))
+        self.source.setToolTip("Virtual fills · Up to 160 points\n" + str(paper.get("observed_at") or "")
+                               + ("\n" + paper["strategy_fingerprint"] if paper.get("strategy_fingerprint") else ""))
         points = []
         for item in paper.get("equity_history") or []:
             try:
@@ -317,15 +317,16 @@ class ResearchDesk(QWidget):
             except (ValueError, TypeError, KeyError, OverflowError):
                 continue
         self._times, self._values = [p[0] for p in points], [p[1] for p in points]
-        self._waiting = "Waiting for first cycle" if paper else "Start paper to see virtual equity"
+        self._waiting = ("Waiting for prices" if paper.get("active") else
+                         "No saved prices" if paper else "No paper run")
         self._render_history()
         running = reachable and research.get("running") is True
         statuses = desk.get("team_status") or {}
         ai_working = any(str(s).startswith("Analyzing") for s in (desk.get("analysis_status") or {}).values())
         for name, card in self.cards.items():
-            stage = str(statuses.get(name, "Idle"))
-            shown = ("Unavailable" if not reachable and research else "Not started" if not reachable else
-                     "AI unavailable · point here for the reason" if "AI unavailable" in stage else stage)
+            stage = "Off" if name == "ORIN" and paper.get("strategy_label") else str(statuses.get(name, "Idle"))
+            shown = ("Unavailable" if not reachable and research else "—" if not reachable else
+                     "AI unavailable" if "AI unavailable" in stage else stage)
             if name == "VELA" and running and ai_working:
                 shown = "AI analyzing"
             self.stages[name].setText(shown)
@@ -335,7 +336,7 @@ class ResearchDesk(QWidget):
             if not reachable:
                 card.stop_motion()
             else:
-                card.set_activity(working, handoff=running and name in handoffs)
+                card.set_activity(working, handoff=running and stage != "Off" and name in handoffs)
 
     def show_live(self, heading: str = "", text: str = "") -> None:
         """While a live session runs, what it does takes the place of the paper figures, which would only be dashes."""

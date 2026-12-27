@@ -13,8 +13,10 @@ from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings import _number, _time, screen
 from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
+from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, StrategyProfile, parse_strategy
+from grande_alpha.strategy.stream import FUNDS
 
-ETFS = frozenset({"TQQQ", "SQQQ"})
+ETFS = frozenset(FUNDS.values())
 # Shown before each live approval; see PROFIT_RESEARCH and STOCK_RESEARCH, 2026-12-26, in docs/historical.
 ETF_EVIDENCE = "Ten years of prices showed no clear advantage of the TQQQ/SQQQ rule over a steady holding of the same average size."
 STOCK_EVIDENCE = ("GRANDE buys a stock only after you enter its earnings report. A test on seven years of reports, "
@@ -50,10 +52,15 @@ def symbols_without_data(payload: dict[str, Any]) -> set[str]:
     return (set(listed) if isinstance(listed, dict) else set()) | (ETFS if no_regime else set())
 
 
-def approval_evidence(symbols) -> str:
+def approval_evidence(symbols, strategy: StrategyProfile = DEFAULT_LIVE_STRATEGY) -> str:
     """What past prices say about the rules that may trade these symbols."""
     symbols = set(symbols)
-    parts = [ETF_EVIDENCE] if symbols & ETFS else []
+    evidence = ETF_EVIDENCE if strategy == DEFAULT_LIVE_STRATEGY else (
+        "Cash closes ETF positions and keeps the ETF allocation in cash. The separate stock rule still applies."
+        if strategy.name == "cash" else
+        "This ETF strategy and its settings are experimental. No live trading advantage has been established."
+    )
+    parts = [evidence] if symbols & ETFS else []
     parts += [STOCK_EVIDENCE] if symbols - ETFS - {"QQQ"} else []
     return " ".join([*parts, "Every order costs money. Use only money you can afford to lose."])
 
@@ -112,10 +119,12 @@ def plan(payload: Any) -> dict[str, Any]:
     Optional data_unavailable maps symbols to minutes held without usable data, and optional
     warming_up lists those whose price history is being collected again.
     """
-    if not isinstance(payload, dict) or set(payload) - {"data_unavailable", "warming_up"} != {
+    if not isinstance(payload, dict) or set(payload) - {"data_unavailable", "warming_up", "strategy"} != {
         "capital_usd", "policy", "earnings", "market", "stock_risk", "holdings",
     }:
         raise ValueError("Exact mixed-portfolio request schema is required")
+    if "strategy" in payload:
+        parse_strategy(payload["strategy"])
     capital = _number(payload["capital_usd"], "capital_usd", positive=True)
     raw_policy = payload["policy"]
     if not isinstance(raw_policy, dict) or set(raw_policy) != {f.name for f in fields(AllocationPolicy)}:
@@ -229,7 +238,7 @@ def plan(payload: Any) -> dict[str, Any]:
             wide.add(symbol)
         elif failed or not calm:
             fading.add(symbol)
-    etf = {"bull": "TQQQ", "bear": "SQQQ"}.get(market["regime"])
+    etf = FUNDS.get(market["regime"])
     etf_score, strong = 0.0, confidence >= policy.min_regime_confidence
     # A held fund stays, but never grows, until the move turns around, and so does a stock until its rise is gone.
     # With one threshold for buying and selling, a price that hovers around it would trade all day.

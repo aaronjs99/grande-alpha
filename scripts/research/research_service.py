@@ -78,8 +78,8 @@ def run_evidence_lab(
         development = split.development
         bars = [len(frames) for frames in _sessions(development).values()]
         # The walk-forward test blocks: five sessions each, after 20 training sessions and one purged.
-        if min(sum(bars[day:day + 5]) for day in range(21, len(bars) - 4, 5)) < config.warmup_bars + 3:
-            raise ValueError(f"The {config.warmup_bars}-bar warm-up is too long for five sessions of {bundle.interval} "
+        if min(sum(bars[day:day + 5]) for day in range(21, len(bars) - 4, 5)) < config.required_warmup + 3:
+            raise ValueError(f"The {config.required_warmup}-bar warm-up is too long for five sessions of {bundle.interval} "
                              "bars; no final holdout was reserved or evaluated")
         holdout_bundle = split.holdout
         holdout_quality = holdout_bundle.quality

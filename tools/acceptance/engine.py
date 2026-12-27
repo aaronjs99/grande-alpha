@@ -103,7 +103,7 @@ class _EngineBroker:
 class _EngineFixture:
     """The real ledger, engine and quote service driven by a synthetic broker and clock."""
 
-    def __init__(self, directory: Path, clock: list, *, symbols=("TQQQ", "SQQQ"), events=(), **limits) -> None:
+    def __init__(self, directory: Path, clock: list, *, symbols=("TQQQ", "SQQQ"), events=(), strategy=None, **limits) -> None:
         from grande_alpha.data.earnings import LIMITS
         from grande_alpha.data.live_data import LiveDataService
         from grande_alpha.execution.equity_execution import EquityScope
@@ -123,9 +123,10 @@ class _EngineFixture:
         self.audit = AuditStore(directory / "grande_alpha.db")
         self.ledger = EquityLedger(self.audit)
         self.earnings = SimpleNamespace(events_for_symbols=lambda _symbols: list(events))
-        self.source = LiveDataService(directory / "market.db", self.broker, self.earnings, scope, AllocationPolicy(), thresholds)
+        options = {"strategy": strategy} if strategy else {}
+        self.source = LiveDataService(directory / "market.db", self.broker, self.earnings, scope, AllocationPolicy(), thresholds, **options)
         self.engine = MixedExecutionEngine(self.broker, self.ledger, self.audit, scope, AllocationPolicy(), thresholds,
-                                           eligibility=self.broker.eligibility, authorization_gate=lambda _digest: True)
+                                           eligibility=self.broker.eligibility, authorization_gate=lambda _digest: True, **options)
         self.engine.arm()
 
     def close(self) -> None:
@@ -884,8 +885,10 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
     import sqlite3
 
     from grande_alpha.domain.account_models import Portfolio
+    from grande_alpha.execution.candidate_profile import example_candidate, validate_candidate
     from grande_alpha.execution.equity_ledger import ExecutionLeaseBusy
-    from grande_alpha.execution.mixed_engine import run_cycles
+    from grande_alpha.execution.mixed_engine import mixed_candidate_digest, run_cycles
+    from grande_alpha.strategy.registry import strategy_profile
 
     # A quote too wide or too old to trade on is no loss; the same price on a usable quote is.
     for name, prices, lag, after in (("wide", (74.0, 86.0), .02, "RESPONSE_RECORDED"), ("old", (74.0, 74.02), 600, "RESPONSE_RECORDED"),
@@ -1051,11 +1054,19 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
             running.last_order = "buy TQQQ, still unanswered"  # STOP came before Robinhood's reply, so no check reports it.
 
         runtime = BrokerSessionRuntime(directory, control=control)
+        draft = example_candidate()
+        draft["scope"].update(account_number="FIXTURE-1234", allowed_symbols=["TQQQ"],
+                              starts_at=clock[0].isoformat(), expires_at=None)
+        draft["strategy"] = strategy_profile("ema_momentum", fast_ema=7).as_dict()
+        candidate = directory / "runner.json"
+        candidate.write_text(json.dumps(draft), encoding="utf-8")
+        digest = mixed_candidate_digest(*validate_candidate(draft))
+        control.review(account="FIXTURE-1234", candidate_path=str(candidate), scope_digest=digest, poll_seconds=5,
+                       authorization_path=str(directory / "unused.json"), earnings_database=str(directory / "unused.db"))
         engine = SimpleNamespace(spare_cash=None, last_order=None, arm=lambda: None, authorization_gate=None)
         with patch.multiple("grande_alpha.execution.session_runtime", run_cycles=one_check, LiveDataService=MagicMock(),
                             EquityLedger=MagicMock(return_value=SimpleNamespace(inventory=lambda _account: {"TQQQ": 1.5}, close=lambda: None)),
                             EarningsObservationStore=MagicMock(), load_api_key=MagicMock(side_effect=RuntimeError),
-                            load_candidate=lambda _path: (SimpleNamespace(account_number="x"), None, None),
                             build_production_engine=lambda *_args, **_options: engine), \
              patch.multiple(runtime, connect=AsyncMock(), permit=MagicMock(), _verify_live_account=AsyncMock()):
             await runtime.run(control.current(), recover=False)

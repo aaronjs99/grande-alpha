@@ -31,13 +31,13 @@ class HistoryDownloadDialog(QDialog):
         self._closed = False
         self.setWindowTitle("GRANDE · Download history")
         self.setMinimumWidth(350)
-        self.resize(520, 420)
+        self.resize(440, 360)
         box = QVBoxLayout(self)
-        intro = QLabel("Alpaca's free historical feed · QQQ, TQQQ and SQQQ\n"
-                       "Completed regular sessions; the latest 15 minutes are excluded.")
+        intro = QLabel("Alpaca · QQQ, TQQQ, SQQQ")
+        intro.setToolTip("Completed sessions only. Excludes the latest 15 minutes.")
         intro.setWordWrap(True)
         box.addWidget(intro)
-        signup = QLabel('<a href="https://app.alpaca.markets/">Create a free account or manage Alpaca API keys</a>')
+        signup = QLabel('<a href="https://app.alpaca.markets/">Free account &amp; API keys</a>')
         signup.setOpenExternalLinks(True)
         signup.setWordWrap(True)
         box.addWidget(signup)
@@ -65,11 +65,12 @@ class HistoryDownloadDialog(QDialog):
         box.addWidget(self.remember)
         self.allow_download = QCheckBox("Allow this market-data download")
         box.addWidget(self.allow_download)
-        self.status = QLabel("60 days usually covers the 30 sessions needed by Compare.\n"
-                             "Existing history is reused. No trading connection is created.")
+        self.status = QLabel("Compare needs 30+ sessions.")
+        self.status.setToolTip("Reuses cached history. No broker connection.")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         box.addWidget(self.status)
+        box.addStretch()
         row = QHBoxLayout()
         self.download_button = QPushButton("Download")
         self.download_button.setObjectName("primary")
@@ -99,7 +100,7 @@ class HistoryDownloadDialog(QDialog):
         try:
             provider = AlpacaHistoricalDataProvider(credentials=credentials,
                                                   cache_dir=self.owner.owner.data_dir / "sandbox_cache")
-            self.status.setText("Downloading small pages one at a time… Close cancels the download.")
+            self.status.setText("Downloading… Close to cancel.")
             # A newly typed key must succeed against the provider before it can replace
             # remembered credentials; an existing cache cannot validate new credentials.
             bundle = await provider.fetch(self.days.value(), self.interval.currentData(), use_cache=credentials is None)

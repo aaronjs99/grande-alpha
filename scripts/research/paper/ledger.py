@@ -56,16 +56,19 @@ def demo_time(cycle: int) -> datetime:
     return day + timedelta(seconds=30 * frame)
 
 
-_demo_paths = {"DEMO-STOCK": [100.0], "DEMO-USD": [200.0]}
+_demo_marks: dict[str, tuple[int, float]] = {}
 
 
 def demo_market(market: AssetClass, cycle: int) -> tuple[list[Instrument], dict[str, Quote]]:
     """The same random prices in every demo: no rule can predict them, so gains are luck and costs add up."""
     symbol = "DEMO-STOCK" if market == AssetClass.EQUITY else "DEMO-USD"
-    path = _demo_paths[symbol]
-    while len(path) <= cycle:
-        path.append(path[-1] * math.exp(random.Random(f"a {symbol} {len(path)}").gauss(0, DEMO_STEP)))
-    quote = Quote(symbol, path[cycle] * 0.9999, path[cycle] * 1.0001, path[cycle], demo_time(cycle))
+    previous, price = _demo_marks.get(symbol, (0, 0))
+    if not price or cycle < previous:
+        previous, price = 0, 100.0 if market == AssetClass.EQUITY else 200.0
+    for i in range(previous + 1, cycle + 1):
+        price *= math.exp(random.Random(f"a {symbol} {i}").gauss(0, DEMO_STEP))
+    _demo_marks[symbol] = cycle, price
+    quote = Quote(symbol, price * 0.9999, price * 1.0001, price, demo_time(cycle))
     return [Instrument(market, symbol, source="synthetic_demo")], {symbol: quote}
 
 
@@ -125,7 +128,7 @@ class PaperLedger:
                                      (state["session_id"], fill["number"], json.dumps(fill, allow_nan=False)))
         self.state = state
 
-    def start(self, source: str, initial_cash: object, trade_cash: object) -> None:
+    def start(self, source: str, initial_cash: object, trade_cash: object, *, strategy: dict | None = None) -> None:
         capital, allocation = validate_paper_settings(source, initial_cash, trade_cash)
         self._save({
             "session_id": str(uuid.uuid4()), "source": source,
@@ -135,14 +138,8 @@ class PaperLedger:
             "created_at": datetime.now(UTC).isoformat(),
             "wins": 0, "losses": 0, "breakeven": 0, "equity_history": [],
             "gross_profit": "0", "gross_loss": "0", "equity_peak": str(capital), "max_drawdown_pct": "0",
-            "drawdown_complete": True, "strategy": {},
+            "drawdown_complete": True, "strategy": deepcopy(strategy or {}),
         })
-
-    def set_strategy(self, strategy: dict) -> None:
-        if self.state:
-            state = deepcopy(self.state)
-            state["strategy"] = dict(strategy)
-            self._save(state)
 
     def cancel_pending(self) -> None:
         if self.state and self.state["pending"]:
@@ -189,6 +186,9 @@ class PaperLedger:
                 cancel_buy(key)
                 continue
             previous = state["last_quotes"].get(key)
+            if item.decision_at and not item.buy_allowed:
+                # QQQ can disappear or reverse while the fund quote stays unchanged.
+                cancel_buy(key)
             if previous and timestamp <= datetime.fromisoformat(previous):
                 continue
             state["last_quotes"][key] = timestamp.isoformat()
@@ -200,6 +200,10 @@ class PaperLedger:
             if intent and (intent["side"] == "sell"
                            or (item.risk_status == "Data checks passed" and item.buy_allowed)):
                 signal_at = datetime.fromisoformat(intent["signal_at"])
+                if timestamp <= signal_at and (now - signal_at).total_seconds() <= 600:
+                    # A delayed fund book can advance without yet reaching the QQQ decision.
+                    pending[key] = intent
+                    continue
                 if signal_at < timestamp and (now - signal_at).total_seconds() <= 600:
                     self._fill(state, item, intent["side"], timestamp, intent.get("source_ids", []))
             # One holding per symbol, no repeated accumulation or short positions.
@@ -207,7 +211,8 @@ class PaperLedger:
                 side = "buy" if item.action == "buy" and item.buy_allowed and key not in positions else (
                     "sell" if item.action == "exit" and key in positions else None)
                 if side and (side == "sell" or money(state["cash"]) >= money(state["trade_cash"])):
-                    pending[key] = {"side": side, "signal_at": timestamp.isoformat(),
+                    decision_at = max(timestamp, item.decision_at) if item.decision_at else timestamp
+                    pending[key] = {"side": side, "signal_at": decision_at.isoformat(),
                                     "source_ids": [a["id"] for a in (item.source_context or {}).get("articles", [])]}
         state["observed_at"] = now.isoformat()
         equity = self.equity_value(state)

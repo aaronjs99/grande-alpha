@@ -13,6 +13,7 @@ from grande_alpha.data.earnings import LIMITS, _number
 from grande_alpha.domain.loss_recovery import validate_recovery
 from grande_alpha.execution.equity_execution import EquityScope, symbol_valid
 from grande_alpha.strategy.mixed_portfolio import ETFS, AllocationPolicy
+from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, StrategyProfile, parse_strategy
 
 SESSION_FIELDS = (
     ("account_number", "Robinhood account number", "text"),
@@ -35,7 +36,8 @@ def candidate_template() -> dict:
     scope["allowed_symbols"] = []
     scope["loss_recovery_unit"] = "manual"
     return {
-        "schema_version": 1,
+        "schema_version": 2,
+        "strategy": DEFAULT_LIVE_STRATEGY.as_dict(),
         "scope": scope,
         "allocation_policy": asdict(AllocationPolicy()),
         "earnings_thresholds": {key: None for key in sorted(LIMITS)},
@@ -56,16 +58,25 @@ def example_candidate() -> dict:
     return document
 
 
-def load_candidate(path: Path) -> tuple[EquityScope, AllocationPolicy, dict]:
+def load_candidate(path: Path) -> tuple[EquityScope, AllocationPolicy, dict, StrategyProfile]:
     return validate_candidate(load_json(path, max_bytes=65_536))
+
+
+def candidate_strategy(value: dict) -> StrategyProfile:
+    if value["schema_version"] == 1:
+        return DEFAULT_LIVE_STRATEGY
+    return parse_strategy(value["strategy"])
 
 
 def check_candidate_shape(value: dict) -> None:
     """Drafts use the same exact schema, with unfilled fields left as null."""
-    if not isinstance(value, dict) or set(value) != {
-        "schema_version", "scope", "allocation_policy", "earnings_thresholds"
-    } or type(value["schema_version"]) is not int or value["schema_version"] != 1:
-        raise ValueError("This file is not a GRANDE setup of schema version 1")
+    version = value.get("schema_version") if isinstance(value, dict) else None
+    keys = {"schema_version", "scope", "allocation_policy", "earnings_thresholds"}
+    if version == 2:
+        keys.add("strategy")
+    if type(version) is not int or version not in (1, 2) or set(value) != keys:
+        raise ValueError("Use a complete GRANDE setup of schema version 1 or 2")
+    candidate_strategy(value)
     scope_fields = {item.name for item in fields(EquityScope)}
     if not isinstance(value["scope"], dict) or set(value["scope"]) != scope_fields:
         raise ValueError("Every mixed execution scope field must be supplied")
@@ -76,7 +87,7 @@ def check_candidate_shape(value: dict) -> None:
         raise ValueError("Every earnings threshold must be supplied")
 
 
-def validate_candidate(value: dict) -> tuple[EquityScope, AllocationPolicy, dict]:
+def validate_candidate(value: dict) -> tuple[EquityScope, AllocationPolicy, dict, StrategyProfile]:
     check_candidate_shape(value)
     raw_scope = value["scope"]
     try:
@@ -101,7 +112,7 @@ def validate_candidate(value: dict) -> tuple[EquityScope, AllocationPolicy, dict
     thresholds = value["earnings_thresholds"]
     for name, threshold in thresholds.items():
         _number(threshold, name, positive=True)
-    return scope, policy, thresholds
+    return scope, policy, thresholds, candidate_strategy(value)
 
 
 def check_candidate_entries(document: dict) -> bool:

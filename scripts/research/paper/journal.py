@@ -6,6 +6,7 @@ import contextlib
 import csv
 import io
 import json
+import math
 import os
 import re
 import sqlite3
@@ -66,6 +67,15 @@ def _timestamp(value, name: str) -> str:
     return value
 
 
+def _finite_float(text: str) -> float:
+    # Profile thresholds use JSON numbers. Money and quantities are exact
+    # decimal strings and are separately validated by _decimal.
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Nonfinite journal number")
+    return value
+
+
 def _payload(raw, size, maximum: int) -> dict:
     if type(size) is not int or size > maximum:
         raise ValueError("Paper journal record is missing or exceeds its payload size limit")
@@ -73,7 +83,7 @@ def _payload(raw, size, maximum: int) -> dict:
         raise ValueError("Paper journal record must contain JSON text")
     try:
         value = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant,
-                           parse_float=Decimal)
+                           parse_float=_finite_float)
     except (ValueError, RecursionError, DecimalException) as error:
         raise ValueError("Paper journal record contains malformed or ambiguous JSON") from error
     if not isinstance(value, dict):
@@ -106,6 +116,13 @@ def _summary(raw: dict, session_id: str) -> dict:
     result = {"session_id": session_id, "source": source, "created_at": created, "observed_at": observed,
               **{name: raw[name] for name in ("initial_cash", "cash", "trade_cash", "realized_pnl")},
               "fill_count": _integer(raw.get("fill_count"), "fill count"), "limitations": LIMITATIONS[source]}
+    strategy = raw.get("strategy")
+    if isinstance(strategy, dict) and strategy.get("paper_strategy") == "etf":
+        # Historical profiles remain readable after a rule is retired. No saved
+        # session is ever used to construct or start a strategy here.
+        result["strategy_label"] = _text(strategy.get("policy"), "ETF strategy", 128)
+        result["strategy_fingerprint"] = _text(strategy.get("fingerprint"), "strategy fingerprint", 64)
+        result["strategy_profile"] = strategy.get("profile")
     if "positions" in raw:
         positions = raw["positions"]
         if not isinstance(positions, dict) or len(positions) > 1000:
@@ -165,18 +182,19 @@ def read_journal(path: Path, *, session_id: str | None = None, before: int | Non
         with contextlib.closing(sqlite3.connect(f"{source.as_uri()}?mode=rw", uri=True, timeout=5)) as db:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
-            summaries = {}
+            seen = set()
+            selected, summary = session_id, None
             for saved_id, raw, size in db.execute(
                     f"SELECT id, {_payload_sql(MAX_SESSION_BYTES)} FROM paper_sessions ORDER BY rowid DESC LIMIT ?",
                     (MAX_SESSIONS,)):
                 saved_id = _text(saved_id, "saved session ID", 128)
-                if saved_id in summaries:
+                if saved_id in seen:
                     raise ValueError("Paper journal contains duplicate session IDs")
-                summary = _summary(_payload(raw, size, MAX_SESSION_BYTES), saved_id)
-                summaries[saved_id] = summary
-                result["sessions"].append({name: summary[name] for name in ("session_id", "source", "created_at")})
-            selected = session_id or (result["sessions"][0]["session_id"] if result["sessions"] else None)
-            summary = summaries.get(selected)
+                seen.add(saved_id)
+                entry = _summary(_payload(raw, size, MAX_SESSION_BYTES), saved_id)
+                if selected is None or saved_id == selected:
+                    selected, summary = saved_id, entry
+                result["sessions"].append({name: entry[name] for name in ("session_id", "source", "created_at")})
             if selected is not None and summary is None:
                 row = db.execute(f"SELECT {_payload_sql(MAX_SESSION_BYTES)} FROM paper_sessions WHERE id=?",
                                  (selected,)).fetchone()

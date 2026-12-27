@@ -4,7 +4,7 @@ const { chromium } = require("playwright");
 const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
 
   /** Open a situation and return short ways to look at the page and to use it. */
   async function open(scene, zone = "America/New_York", file = "demo/index.html") {
@@ -44,6 +44,17 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
 
   // The first opening is calm, and paper never shows as real.
   let app = await open("first");
+  // Supply a catalog as the Python engine would. The mock demo itself doesn't
+  // implement the ETF rules, so only verify the edits and the messages here.
+  const profiles = [
+    { label: "Rolling QQQ momentum", intervals: [0], profile: { name: "qqq_momentum", version: 1, interval_seconds: 0, parameters: { lookback_minutes: 120, entry_bps: 30 } } },
+    { label: "Opening-range breakout", intervals: [60, 300], profile: { name: "opening_breakout", version: 1, interval_seconds: 60, parameters: { opening_range_minutes: 30, breakout_buffer_bps: 3 } } },
+  ];
+  await app.page.evaluate(rows => {
+    setup.strategies = rows;
+    setup.example.strategy = rows[0].profile;
+    Object.assign(setup.document, { schema_version: 2, strategy: rows[0].profile });
+  }, profiles);
   await app.has("#strip", "Not started");
   await app.has("h1", "Nothing is running");
   assert.equal(await app.stop(), "STOP. Nothing is running now");
@@ -52,8 +63,14 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.tap("do-paperStart");
   await app.refused("paper-trade_cash", "each buy must be $1 up to virtual cash");
   await app.type("paper-trade_cash", "100");
+  await app.page.selectOption("#paper-rule", "opening_breakout");
+  await app.page.click("#paper-rule-settings summary");
+  await app.page.selectOption("#paper-rule-opening_breakout-seconds", "300");
+  await app.type("paper-rule-opening_breakout-breakout_buffer_bps", "4.5");
   await app.tap("do-paperStart");
   await app.has("#strip", "PAPER – virtual money");
+  assert.deepEqual((await app.sent("research_paper_start")).at(-1).strategy,
+    { ...profiles[1].profile, interval_seconds: 300, parameters: { opening_range_minutes: 30, breakout_buffer_bps: 4.5 } });
   assert.equal(await app.page.evaluate(() => document.activeElement.tagName), "H1", "The focus is lost after the start");
   assert.equal(await app.stop(), "STOP the paper run");
   await app.tab("today");
@@ -66,8 +83,10 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.tab("live");
   await app.tap("do-connect");
   await app.has("#step-2", "Set limits");
+  assert.equal(await app.page.inputValue("#f-rule"), "qqq_momentum");
   await app.tap("do-save");
   await app.refused("f-TQQQ", "Choose at least one");
+  assert.deepEqual((await app.sent("app_setup_save")).at(-1).document.strategy, profiles[0].profile);
   await app.page.check("#f-TQQQ");
   await app.tap("do-example");
   await app.page.waitForFunction(() => document.getElementById("f-max_orders").value === "5");

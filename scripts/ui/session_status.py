@@ -87,7 +87,7 @@ class SessionStatus:
         previous = f"Last worker response {age}. " if age is not None else ""
         guidance = previous + status["guidance"]
         first_run = self._last_status_at is None and self._idle(status) and not status.get("held")
-        self._set_status_notice("○ Not started yet · open session setup to begin" if first_run else "Worker unavailable · " + (
+        self._set_status_notice("○ Not started yet" if first_run else "Worker unavailable · " + (
             "an order is unresolved" if status.get("order_unresolved") is True else
             "a holding is not managed" if status.get("held") else
             "trading unverified" if status.get("local_stop_recorded") is not True else "local stop saved"
@@ -130,11 +130,7 @@ class SessionStatus:
         self._last_worker_status = dict(status)
         self._last_status_at = datetime.now(UTC).isoformat()
         self.status_notice.setToolTip("Worker status received just now. Broker confirmations remain authoritative.")
-        self.recovery_detail.setText(
-            "Worker status received just now. No broker session configured."
-            if self._paper_only_worker() else
-            "Worker status received just now. Verify orders and holdings with the broker."
-        )
+        self.recovery_detail.clear()
         running = status.get("running") is True
         if self._review_result is not None:
             same_scope = self._review_result.get("scope_digest") == status.get("scope_digest")
@@ -145,7 +141,7 @@ class SessionStatus:
             elif not same_scope or self._review_result.get("generation") != incoming_generation:
                 self._invalidate_review("Worker scope or control generation changed; review again")
         if running:
-            self.start_summary.setText("A session is running under the terms you approved. STOP blocks new orders.")
+            self.start_summary.setText("Real money · Session running · STOP blocks new orders")
         elif was_running:
             self._invalidate_review("Session ended")
         connected = status.get("connected") is True
@@ -209,8 +205,13 @@ class SessionStatus:
         self._refresh_controls()
 
     def _show_live(self, live: bool) -> None:
-        self.desk.show_live(*((self.monitor_cycle.text(), "\n\n".join(filter(None, (
-            self.monitor_cycle_time.text(), self.monitor_data.text(), self.monitor_summary.text())))) if live else ()))
+        if not live:
+            self.desk.show_live()
+            return
+        details = [self.monitor_cycle_time.text(), self.monitor_data.text()]
+        if self._status.get("phase") != "Running" or not self._status.get("worker_reachable"):
+            details.append(self.monitor_summary.text())
+        self.desk.show_live(self.monitor_cycle.text(), "\n".join(filter(None, details)))
 
     def _update_monitor(self, status: dict[str, Any], phase: str) -> None:
         running = status.get("running") is True
@@ -224,8 +225,8 @@ class SessionStatus:
             if isinstance(spare, (int, float)) and spare * CASH_FUND_YIELD >= 1 else "")
         self.monitor_idle.setVisible(bool(self.monitor_idle.text()))
         if self._paper_only_worker():
-            self.monitor_summary.setText("No broker session configured. Paper sessions appear on the Agent desk and in Paper journal.")
-            self.monitor_cycle.setText("No broker strategy requested")
+            self.monitor_summary.setText("No broker session")
+            self.monitor_cycle.setText("—")
             self.monitor_cycle_time.setText("")
             self.monitor_data.setText("Broker market data not requested")
             return
@@ -263,7 +264,7 @@ class SessionStatus:
             label = labels.get(cycle["status"], "Strategy check completed")
             if cycle["status"] in {"NO_TICKET", "HOLDING_WITHOUT_DATA"} and (
                     status.get("data_coverage") or {}).get("collecting_prices") is True:
-                label = "Collecting 30 minutes of QQQ prices; no TQQQ or SQQQ is bought before that"
+                label = "Collecting 30 minutes of QQQ prices · ETF buys paused"
             self.monitor_cycle.setText(label)
             cycle_time = self._age_text(cycle.get("at"))
             reasons = "; ".join(str(reason) for reason in cycle.get("reasons") or ())
@@ -280,11 +281,11 @@ class SessionStatus:
                 + ("If Robinhood asks you to approve this order, approve or cancel it in the Robinhood app: until it ends, "
                    "GRANDE sends no other order, not even a sale. If you cancel it, GRANDE sends it again while it is still "
                    "due; press STOP first to prevent that. " if cycle["status"] == "WAITING_ON_ORDER" else "")
-                + ("GRANDE recorded these holdings: " + (", ".join(
+                + ("Holdings · " + (", ".join(
                     f"{quantity:.6f} {symbol}" for symbol, quantity in cycle["holdings"].items() if round(quantity, 6)) or "none")
                    + ". " if "holdings" in cycle else "")
                 + (f"Last order: {cycle['order']['text']}. " if cycle.get("order") else "")
-                + f"Last check {cycle_time}. "
+                + (f"Checked {cycle_time}. " if cycle_time else "")
                 + (
                     "Robinhood's answer does not confirm a fill."
                     if cycle.get("submitted") is True
@@ -297,13 +298,15 @@ class SessionStatus:
 
         data_time = self._age_text(status.get("last_data_at"))
         coverage = status.get("data_coverage")
+        rule = coverage.get("strategy") if isinstance(coverage, dict) else None
         self.monitor_data.setText(
             "This computer's clock is slow, so current quotes cannot be used. Synchronize it now."
             if isinstance(coverage, dict) and coverage.get("clock_slow") is True
             else "No prices read yet"
             if data_time is None
-            else f"Prices read {data_time}"
+            else f"Prices read {data_time}" + (f" · {rule}" if rule else "")
         )
+        self.monitor_data.setToolTip(str(coverage.get("signal") or "") if isinstance(coverage, dict) else "")
 
     @staticmethod
     def _age_text(value: Any) -> str | None:
@@ -329,7 +332,7 @@ class SessionStatus:
         return f"{hours}h {minutes}m ago" if minutes else f"{hours}h ago"
 
     def _can_review(self) -> bool:
-        if self._candidate_document is None or not self._candidate_ready:
+        if self._candidate_editor is not None or self._candidate_document is None or not self._candidate_ready:
             return False
         candidate = Path(self.candidate_edit.text().strip()) if self.candidate_edit.text().strip() else None
         return bool(
@@ -366,7 +369,7 @@ class SessionStatus:
         if self._connecting and not running:
             self.connect_detail.setText(SIGN_IN_PROMPT)
             self._set_status_notice("○ Connecting · finish signing in to Robinhood in your browser")
-        can_prepare = not running and not transition_busy
+        can_prepare = not running and not transition_busy and self._candidate_editor is None
         self.limits_group.setEnabled(can_prepare)
         self.new_candidate_button.setEnabled(can_prepare)
         self.edit_candidate_button.setEnabled(can_prepare and self._candidate_document is not None)
@@ -382,6 +385,19 @@ class SessionStatus:
         research = self._status.get("research")
         paper = research.get("paper") if isinstance(research, dict) else None
         paper_active = isinstance(paper, dict) and paper.get("active") is True
+        paper_only = self._paper_only_worker()
+        # Never hide a potential broker session on an unverified connection.
+        self.monitor_panel.setVisible(not paper_only)
+        for card in (self.coverage_card, self.account_card, self.session_card):
+            card.setVisible(not paper_only)
+        self.recovery_detail.setVisible(bool(self.recovery_detail.text()))
+        self.research_button.setVisible(not paper_only)
+        self.desk_start_button.setVisible(not paper_active and not running)
+        self.paper_start_button.setVisible(not paper_active)
+        self.desk_stop_button.setVisible(paper_active)
+        self.paper_stop_button.setVisible(paper_active)
+        self.paper_strategy.setEnabled(not paper_active and not self._paper_busy)
+        self.paper_source.setEnabled(not paper_active and not self._paper_busy)
         self.paper_start_button.setEnabled(self._can_start_paper())
         self.paper_stop_button.setEnabled(paper_active and not self._paper_busy and not transition_busy)
         self.desk_start_button.setEnabled(not paper_active and can_connect)
@@ -443,20 +459,19 @@ class SessionStatus:
         phase = research.get("phase") or ("Running" if research.get("running") else "Stopped")
         bridge = research.get("bridge_path") or ("MCP connection off" if not enabled else "Local bridge path pending")
         paper = research.get("paper")
-        paper_status = "Paper session: not started"
+        paper_status = ""
         if isinstance(paper, dict):
             state = "running" if paper.get("active") else "saved"
             paper_status = (
-                f"Paper {state} · {paper.get('source', 'unknown source')} · "
-                f"virtual equity {money(paper.get('equity'))} · "
+                f"Paper {state} · "
+                + (f"{paper['strategy_label']} · " if paper.get("strategy_label") else "") +
+                f"{money(paper.get('equity'))} · "
                 f"P&L {money(paper.get('total_pnl'), signed=True)} · "
                 f"{paper.get('position_count', 0)} virtual holdings"
             )
-        self.research_status.setText(
-            f"Research: {phase} · broker orders unavailable\n"
-            + (f"{research['error']}\n" if research.get("error") else "")
-            + f"{paper_status}\n{bridge}"
-        )
+        self.research_status.setText("\n".join(filter(None, (
+            paper_status or f"Research · {phase}", research.get("error"), bridge if enabled else "",
+        ))))
         self.research_button.setText("Disable research MCP" if enabled else "Enable research MCP")
 
     def _set_busy(self, busy: bool) -> None:

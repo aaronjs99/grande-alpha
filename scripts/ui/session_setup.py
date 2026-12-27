@@ -34,13 +34,16 @@ class SessionSetup:
             self._show_error(f"Could not open the session editor: {error}")
             return
         self._candidate_editor = dialog
+        self._invalidate_review("Editing setup")
+        self._refresh_controls()
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.accepted.connect(lambda: self._load_candidate(dialog.saved_path) if dialog.saved_path else None)
         def finished(_result):
             if self._candidate_editor is dialog:
                 self._candidate_editor = None
+                self._refresh_controls()
         dialog.finished.connect(finished)
-        dialog.open()
+        dialog.show()  # Leave the main STOP control accessible.
 
     def _choose_candidate(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -67,11 +70,11 @@ class SessionSetup:
             ))
             symbols = ", ".join(scope.get("allowed_symbols") or ()) or "no symbols"
             try:
-                validate_candidate(document)
+                _, _, _, strategy = validate_candidate(document)
                 self._candidate_ready = True
-                self.candidate_state.setText(f"Loaded {symbols}. Next: connect, then review the exact session. Edit setup saves a new copy.")
+                self.candidate_state.setText(f"{symbols} · {strategy.label}")
             except ValueError as error:
-                self.candidate_state.setText(f"Draft · choose Edit setup to complete it. {error}")
+                self.candidate_state.setText(f"Draft · {error}")
             self._invalidate_review("Setup loaded")
             self._clear_banner()
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:

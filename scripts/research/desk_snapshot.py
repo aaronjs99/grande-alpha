@@ -32,6 +32,10 @@ def paper_summary(paper: dict | None) -> dict | None:
     if not paper:
         return None
     result = {name: _amount(paper.get(name)) for name in PAPER_AMOUNTS}
+    strategy = paper.get("strategy") or {}
+    if isinstance(strategy, dict) and strategy.get("paper_strategy") == "etf":
+        result["strategy_label"] = str(strategy.get("policy", ""))[:128]
+        result["strategy_fingerprint"] = str(strategy.get("fingerprint", ""))[:64]
     result.update({name: paper.get(name) if type(paper.get(name)) is int else 0 for name in PAPER_COUNTS})
     result.update(
         source=paper.get("source") if paper.get("source") in {"demo", "broker_quotes"} else None,

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from grande_alpha import __version__
 from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError
 from grande_alpha.research.paper.journal import read_journal
+from grande_alpha.strategy.registry import strategy_profile
 
 from .common import PAPER, require
 from .paper import check_journal
@@ -21,6 +26,7 @@ def check_worker(executable: Path | None) -> None:
     """Exercise only synthetic operations in an isolated child worker."""
     import keyring
 
+    from grande_alpha.cli import main
     from grande_alpha.execution.worker_ipc import _TOKEN_SERVICE, _channel_id
     from grande_alpha.ui.session_window import SessionWindow
 
@@ -98,13 +104,32 @@ def check_worker(executable: Path | None) -> None:
             require(not launch()["research"]["running"], "Restart automatically resumed research")
             require(read_journal(directory / "agent-paper.db", session_id=paper["session_id"])["fills"] == journal["fills"],
                     "Restart lost saved fills")
-            request("research_paper_start", {**PAPER, "loop_demo": True})
+            rule = strategy_profile("ema_momentum", fast_ema=7)
+
+            def paper_cli(*args):
+                out = io.StringIO()
+                # Keep all parsed CLI commands on this test's private worker.
+                with patch("grande_alpha.interfaces.cli.worker_cli._client", return_value=client), redirect_stdout(out):
+                    require(main(["research", "paper", *args]) == 0, "Paper CLI failed")
+                return json.loads(out.getvalue())
+
+            file = directory / "profile.json"
+            file.write_text(json.dumps(rule.as_dict()), encoding="utf-16")
+            selected = paper_cli("start", "--strategy-file", str(file), "--starting-cash", "1000", "--order-notional", "100")
+            require(selected["paper"]["strategy_fingerprint"] == rule.fingerprint,
+                    "The child did not start the selected ETF strategy")
             deadline = time.monotonic() + 20
             while status()["research"]["paper"]["fill_count"] < 2:
-                require(time.monotonic() < deadline, "Repeating paper did not produce entries")
+                require(time.monotonic() < deadline, "ETF paper did not produce entries")
                 time.sleep(.5)
-            stopped = request("research_paper_stop")
+            require(paper_cli("status")["paper"]["strategy_fingerprint"] == rule.fingerprint,
+                    "The paper CLI reported a different strategy")
+            stopped = paper_cli("stop")
             require(not stopped["running"] and not stopped["paper"]["active"], "Paper Stop failed")
+            etf_session = read_journal(directory / "agent-paper.db", session_id=stopped["paper"]["session_id"])
+            require(etf_session["session"]["strategy_profile"] == rule.as_dict()
+                    and {fill["key"] for fill in etf_session["fills"]} <= {"equity:TQQQ", "equity:SQQQ"},
+                    "The journal lost the ETF profile or mixed paper universes")
             count = stopped["paper"]["fill_count"]
             time.sleep(1.2)
             stopped = request("stop")
@@ -127,7 +152,7 @@ def check_worker(executable: Path | None) -> None:
             recovered = read_journal(directory / "agent-paper.db", session_id=crash_paper["session_id"])
             require(recovered["fill_count"] >= crash_paper["fill_count"], "Crash lost committed paper fills")
             shutdown()
-            print(f"PASS {label}: 12 fills, equity {paper['equity']}; journal/CSV, Stop, restart, crash, exit", flush=True)
+            print(f"PASS {label}: 12 fills, equity {paper['equity']}; custom ETF, journal/CSV, Stop, restart, crash, exit", flush=True)
         finally:
             if process is not None and process.poll() is None:
                 try:

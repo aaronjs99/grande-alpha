@@ -18,6 +18,7 @@ def check_desktop() -> dict:
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
+    from grande_alpha.strategy.registry import strategy_profile
     from grande_alpha.ui.session_window import SessionWindow
     from grande_alpha.ui.themes import apply_application_theme
 
@@ -36,6 +37,15 @@ def check_desktop() -> dict:
             app.processEvents()
         if not window.desk.isVisible() or window._worker_seen or window._tasks:
             raise RuntimeError("Desktop startup did not remain local and idle")
+        selected = strategy_profile("ema_momentum", interval_seconds=300, fast_ema=7)
+        window._show_setup()
+        window.paper_strategy.set_profile(selected)
+        window.setup_dialog.resize(370, 650)
+        for _ in range(3):
+            app.processEvents()
+        if window.setup_tabs.widget(0).horizontalScrollBar().maximum():
+            raise RuntimeError("The paper strategy selector overflows at narrow width")
+        window.setup_dialog.reject()
         window._edit_candidate(new=True)
         editor = window._candidate_editor
         editor.resize(370, 650)
@@ -43,14 +53,42 @@ def check_desktop() -> dict:
             app.processEvents()
         if editor.tabs.widget(0).horizontalScrollBar().maximum() != 0:
             raise RuntimeError("The packaged setup form overflows at narrow width")
+        editor.tabs.setCurrentIndex(1)
+        if window.paper_strategy.profile != selected or editor.strategy.profile.name != "qqq_momentum":
+            raise RuntimeError("Paper and broker profiles must be independent")
+        editor.strategy.set_profile(selected)
+        for _ in range(3):
+            app.processEvents()
+        if (editor.tabs.widget(1).horizontalScrollBar().maximum()
+                or editor._document()["strategy"] != selected.as_dict()):
+            raise RuntimeError("The ETF rule is clipped or missing from the setup")
+        editor.strategy.edit.click()
+        settings = editor.strategy._editor
+        if settings is None or app.activeModalWidget() is not None or window.review_button.isEnabled():
+            raise RuntimeError("The rule editor must open without blocking STOP")
+        settings.fields["fast_ema"].setText("9")
+        if settings.read().config.fast_ema != 9 or editor.strategy.profile != selected:
+            raise RuntimeError("Unsaved settings changed the original profile")
+        settings.reject()
+        if editor.strategy.profile != selected or editor.strategy._editor is not None:
+            raise RuntimeError("Cancelled settings changed the broker strategy")
         editor.reject()
         window._show_strategy_comparison()
         comparison = window._strategy_dialog
         comparison.resize(370, 620)
         for _ in range(3):
             app.processEvents()
-        if comparison.run_button.isEnabled() or window._tasks:
+        if comparison.run_button.isEnabled() or comparison.save_rule.isEnabled() or window._tasks:
             raise RuntimeError("The strategy comparison unexpectedly started work on opening")
+        pick = comparison.strategy
+        pick.suggest_interval(300)
+        pick.combo.setCurrentIndex(pick.combo.findData("ema_momentum"))
+        if pick.profile.interval_seconds != 300:
+            raise RuntimeError("The comparison ignored the cache interval")
+        pick.set_profile(selected)
+        pick.suggest_interval(60 if selected.interval_seconds == 300 else 300)
+        if pick.profile != selected:
+            raise RuntimeError("A cache change modified an explicit profile")
         comparison.reject()
         window._show_trade_history()
         trades = window._trades_dialog

@@ -106,7 +106,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._tasks: set[asyncio.Task] = set()
 
         self.setWindowTitle(f"GRANDE Alpha {__version__}")
-        self.setMinimumSize(390, 420)
+        self.setMinimumSize(360, 420)
         fit_screen(self, 1120, 780)
         self._build_ui()
         self._build_menus()
@@ -191,7 +191,8 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self.desk_start_button.clicked.connect(lambda: self._show_setup("paper"))
         self.desk_stop_button = QPushButton("Stop paper")
         self.desk_stop_button.clicked.connect(lambda: self._spawn(self._stop_paper()))
-        self.details_button = QPushButton("Session details")
+        self.details_button = QPushButton("Details")
+        self.details_button.setAccessibleName("Session details")
         self.details_button.clicked.connect(lambda: self._show_setup("details"))
         self.desk_controls.addWidget(self.desk_start_button)
         self.desk_controls.addWidget(self.desk_stop_button)
@@ -326,9 +327,8 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         help_menu.addAction(about)
 
     def _show_about(self) -> None:
-        box = QMessageBox(QMessageBox.Icon.Information, "About GRANDE Alpha", f"GRANDE Alpha {__version__}\n\n"
-                          "This desktop is a local control panel for a separate user-owned worker. "
-                          "It does not guarantee profits, fills, or availability.", parent=self)
+        box = QMessageBox(QMessageBox.Icon.Information, "About GRANDE Alpha", f"GRANDE Alpha {__version__}\n"
+                          "Local worker · No guaranteed profits or fills.", parent=self)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         box.setModal(False)  # STOP must stay within reach.
         box.show()
@@ -468,10 +468,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
 
     def _render_review(self, review: dict[str, Any]) -> None:
         self.review_summary.setPlainText(review_text(review))
-        self.start_summary.setText(
-            "Ready for your approval. A started session sends real-money orders, but only within these terms. "
-            "It guarantees neither a trade nor a profit."
-        )
+        self.start_summary.setText("Real-money orders · Approval required")
         self._refresh_controls()
 
     def _prompt_start(self) -> None:
@@ -598,7 +595,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             self._refresh_controls()
 
     async def _start_paper(self) -> None:
-        if not self._can_start_paper():
+        if self.paper_strategy.resume_edit() or not self._can_start_paper():
             return
         self._stop_requested = False
         self._status_epoch += 1
@@ -607,6 +604,15 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         if not initial_cash or not trade_cash:
             self._show_error("Enter virtual starting cash and virtual cash per entry.")
             return
+        profile = self.paper_strategy.profile
+        payload = {
+            "source": self.paper_source.currentData(), "initial_cash": initial_cash, "trade_cash": trade_cash,
+            "loop_demo": self.paper_loop_demo.isChecked(), "news_enabled": self.paper_news.isChecked(),
+            "social_enabled": self.paper_social.isChecked(), "local_ai_enabled": self.paper_local_ai.isChecked(),
+            "local_ai_model": self.paper_ai_model.text().strip() if self.paper_local_ai.isChecked() else "",
+        }
+        if profile:
+            payload["strategy"] = profile.as_dict()
         self._paper_busy = True
         self._clear_banner()
         self._refresh_controls()
@@ -620,20 +626,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
                 self._worker_seen = True
             if self._stop_requested or self._exit_in_flight:
                 return
-            result = await self._request(
-                "research_paper_start",
-                {
-                    "source": self.paper_source.currentData(),
-                    "initial_cash": initial_cash,
-                    "trade_cash": trade_cash,
-                    "loop_demo": self.paper_loop_demo.isChecked(),
-                    "news_enabled": self.paper_news.isChecked(),
-                    "social_enabled": self.paper_social.isChecked(),
-                    "local_ai_enabled": self.paper_local_ai.isChecked(),
-                    "local_ai_model": self.paper_ai_model.text().strip(),
-                },
-                timeout_seconds=10,
-            )
+            result = await self._request("research_paper_start", payload, timeout_seconds=10)
             if self._stop_requested or self._exit_in_flight:
                 await self._request("stop", {}, timeout_seconds=8)
                 await self._refresh_status(show_errors=False)

@@ -12,8 +12,18 @@ from pathlib import Path
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings import _number, _time
 from grande_alpha.domain.market_calendar import is_regular_trading_day, regular_session_times
+from grande_alpha.domain.market_models import Quote
 from grande_alpha.domain.policy import EASTERN
-from grande_alpha.strategy.mixed_portfolio import plan, regular_session_seconds, symbols_without_data
+from grande_alpha.strategy.market import MarketHistory, market_input
+from grande_alpha.strategy.mixed_portfolio import (
+    ETFS,
+    AllocationPolicy,
+    plan,
+    regular_session_seconds,
+    symbols_without_data,
+)
+from grande_alpha.strategy.registry import parse_strategy
+from grande_alpha.strategy.stream import QuoteStream
 
 
 def _nav(cash, unsettled, holdings, quotes):
@@ -28,11 +38,13 @@ def in_regular_hours(moment) -> bool:
 
 
 def replay(payload: dict) -> dict:
-    if not isinstance(payload, dict) or set(payload) != {
+    if not isinstance(payload, dict) or set(payload) - {"strategy"} != {
         "initial_cash", "daily_loss_usd", "slippage_bps", "fee_bps", "max_quote_age_seconds",
         "max_execution_delay_seconds", "frames",
     }:
         raise ValueError("Exact portfolio replay schema required")
+    stream = QuoteStream(parse_strategy(payload["strategy"])) if "strategy" in payload else None
+    history = MarketHistory()
     cash = _number(payload["initial_cash"], "initial_cash", positive=True)
     initial = cash
     loss_limit = _number(payload["daily_loss_usd"], "daily_loss_usd", positive=True)
@@ -61,6 +73,9 @@ def replay(payload: dict) -> dict:
         if frame["corporate_actions"] != []:
             raise ValueError("Corporate actions require a qualified adjustment model; replay rejected")
         request = copy.deepcopy(frame["request"])
+        if "strategy" in request:
+            if not stream or parse_strategy(request["strategy"]) != stream.profile:
+                raise ValueError("Freeze the same ETF strategy at the top of the replay and in every labelled frame")
         now = _time(request["earnings"]["as_of"], "as_of")
         if previous_time is not None and now <= previous_time:
             raise ValueError("Frames must be strictly chronological")
@@ -88,6 +103,26 @@ def replay(payload: dict) -> dict:
             if bid > ask or not observed <= available <= now or (now-observed).total_seconds() > max_age:
                 raise ValueError("Crossed, stale or future replay quote")
             quotes[symbol] = (bid, ask, observed)
+        if stream:
+            if "QQQ" not in quotes:
+                raise ValueError("A strategy replay requires a QQQ quote on every frame")
+            bid, ask, stamp = quotes["QQQ"]
+            if not in_regular_hours(stamp) or stamp.astimezone(EASTERN).date() != local.date():
+                raise ValueError("QQQ must belong to this trading session")
+            quote = Quote("QQQ", bid, ask, (bid + ask) / 2, stamp, stamp, stamp)
+            try:
+                policy = AllocationPolicy(**request["policy"])
+            except TypeError as exc:
+                raise ValueError("Invalid allocation policy") from exc
+            policy.validate()
+            history.add(stamp, quote.mid, quote.spread_bps, policy.max_spread_bps)
+            # Never mix a supplied direction or QQQ risk estimate into a profile replay.
+            request["market"], _ = market_input(stream, history, quote, now, policy)
+            request["strategy"] = stream.profile.as_dict()
+            warming = set(request.get("warming_up", [])) - ETFS
+            if request["market"]["regime"] == "unavailable" and history.collecting(now):
+                warming.update(ETFS)
+            request["warming_up"] = sorted(warming)
         for event in request["earnings"]["events"]:
             symbol = event["symbol"]
             if symbol not in quotes or quotes[symbol] != (
@@ -185,9 +220,13 @@ def replay(payload: dict) -> dict:
                       "unsettled_cash": sum(row[1] for row in unsettled), "loss_latched": loss_latched,
                       "holdings": copy.deepcopy(holdings)})
         previous_nav, previous_time = value, now
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    digest = hashlib.sha256()
+    for chunk in json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False).iterencode(payload):
+        digest.update(chunk.encode())
     return {"status": "PAPER_REPLAY_ONLY", "authority_granted": False, "live_eligible": False,
-            "input_sha256": hashlib.sha256(canonical.encode()).hexdigest(), "fills": fills,
+            "input_sha256": digest.hexdigest(), "fills": fills,
+            "strategy": stream.profile.as_dict() if stream else None,
+            "market_source": "QQQ quotes" if stream else "supplied market observations",
             "curve": curve, "skipped": skipped, "final_nav": previous_nav,
             "cash_benchmark_nav": initial, "net_change": previous_nav-initial,
             "unexecuted_final_targets": pending, "residual_holdings": holdings,

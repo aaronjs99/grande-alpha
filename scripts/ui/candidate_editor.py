@@ -26,17 +26,19 @@ from PySide6.QtWidgets import (
 from grande_alpha.data.earnings import _number
 from grande_alpha.execution.candidate_profile import (
     SESSION_FIELDS,
+    candidate_strategy,
     candidate_template,
     check_candidate_entries,
     check_candidate_shape,
     example_candidate,
     save_candidate_document,
 )
+from grande_alpha.ui.strategy_picker import StrategyPicker
 from grande_alpha.ui.themes import fit_screen, level_labels
 
 # A field in an accepted 64 KiB candidate must fit without silent truncation.
 MAX_FIELD_CHARS = 65_536
-DRAFT_NOTE = "An unfinished setup is saved as a draft. Complete it before the review."
+DRAFT_NOTE = "Incomplete setups save as drafts."
 
 POLICY_LABELS = {
     "max_invested_fraction": "Maximum invested fraction",
@@ -97,9 +99,6 @@ class CandidateEditor(QDialog):
         self.setMinimumSize(340, 440)
         fit_screen(self, 610, 730)
         layout = QVBoxLayout(self)
-        note = QLabel("Set the limits here. You review and start the session afterwards.")
-        note.setWordWrap(True)
-        layout.addWidget(note)
         self._forms = []
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
@@ -129,8 +128,8 @@ class CandidateEditor(QDialog):
             self.inputs[key] = control
             self._add_field(form, label, control)
             if key == "allowed_symbols":
-                hint = QLabel("This list turns the live rules on. TQQQ and SQQQ are traded by the ETF rule, a stock only "
-                              "after you enter its earnings report. Neither rule showed a clear advantage on past prices.")
+                hint = QLabel("Only listed symbols can trade.")
+                hint.setToolTip("TQQQ and SQQQ use the ETF rule. Stocks require earnings reports.")
                 hint.setWordWrap(True)
                 form.addRow(hint)
         self.recovery_unit = QComboBox()
@@ -153,18 +152,16 @@ class CandidateEditor(QDialog):
         form.addRow("Recovery delay", self.recovery_delay)
 
         rules = self._page("Strategy")
-        policy_note = QLabel("Existing research starting points. These are not optimized settings.")
-        policy_note.setWordWrap(True)
-        rules.addRow(policy_note)
+        self.strategy = StrategyPicker(profile=candidate_strategy(self.original))
+        rules.addRow("ETF rule", self.strategy)
+        self.strategy.setToolTip("QQQ → TQQQ or SQQQ, within the allowed symbols")
         self.policy_inputs, self.earnings_inputs = {}, {}
         for group, labels, controls in (
             ("allocation_policy", POLICY_LABELS, self.policy_inputs),
             ("earnings_thresholds", EARNINGS_LABELS, self.earnings_inputs),
         ):
             if group == "earnings_thresholds":
-                heading = QLabel("Earnings entry conditions")
-                heading.setWordWrap(True)
-                rules.addRow(heading)
+                rules = self._page("Earnings")
             for key, label in labels.items():
                 control = QLineEdit()
                 raw = self.original[group][key]
@@ -243,13 +240,11 @@ class CandidateEditor(QDialog):
             self.earnings_inputs[key].setText(str(value))
         self.recovery_unit.setCurrentText("manual")
         self.recovery_delay.clear()
-        self.status.setText(
-            "Example: $10 per order · $100 exposure · $5 daily loss stop · 1 hour. "
-            "Choose your account and symbols, then check every setting in Review."
-        )
+        self.status.setText("Example · $10 per order · $100 cap · $5 daily loss stop · 1h")
 
     def _document(self):
         document = copy.deepcopy(self.original)
+        document.update(schema_version=2, strategy=self.strategy.profile.as_dict())
         scope = document["scope"]
         for key, label, kind in SESSION_FIELDS:
             text = self.inputs[key].text().strip()
@@ -290,6 +285,8 @@ class CandidateEditor(QDialog):
         )
 
     def _choose_save(self):
+        if self.strategy.resume_edit():
+            return
         default = self.data_dir / "session-candidate.json"
         if self.source_path is not None:
             default = self.source_path.with_name(f"{self.source_path.stem}-edited.json")

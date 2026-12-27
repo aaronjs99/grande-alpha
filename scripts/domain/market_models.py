@@ -110,3 +110,6 @@ class Signal:
     confidence: float
     reason: str
     timestamp: datetime = field(default_factory=utc_now)
+    # Missing evidence and a deliberate flat target have different exit semantics.
+    ready: bool = True
+    can_enter: bool = True

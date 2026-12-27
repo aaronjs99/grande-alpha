@@ -33,7 +33,8 @@ const DO = {
 
   paperStart: () => run("paperStart", async () => {
     const amounts = Object.fromEntries(Object.keys(PAPER_FIELDS).map(name => [name, String(form[`paper-${name}`] ?? PAPER_FIELDS[name]).trim()]));
-    await ask("research_paper_start", { ...amounts, loop_demo: false, news_enabled: false, social_enabled: false, local_ai_enabled: false, local_ai_model: "" });
+    const strategy = ruleEditor("paper", true);
+    await ask("research_paper_start", { ...amounts, ...(strategy && { strategy }), loop_demo: false, news_enabled: false, social_enabled: false, local_ai_enabled: false, local_ai_model: "" });
     delete form.moment;
     scrollTo(0, 0);
     document.querySelector("#page h1").focus({ preventScroll: true });
