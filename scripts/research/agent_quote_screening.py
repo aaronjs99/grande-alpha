@@ -71,6 +71,8 @@ class AgentQuoteScreening:
             self._paper_focus[market] = (now, tuple(focus))
             if focus:
                 self._paper_scan_after[market] = focus[-1]
+        # A place that became free, as after a sale, goes to another name at once.
+        focus = [*focus, *(key for key in sorted(by_key) if key not in held and key not in focus)]
         # Resolve the saved names to this poll's metadata so new halts or
         # restrictions are still checked, including for a pending virtual buy.
         return priority + [by_key[key] for key in focus[:slots]]

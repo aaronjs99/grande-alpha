@@ -1,5 +1,97 @@
 # Changelog
 
+## 0.27.0 - 2026-12-27
+
+**You must review and approve a live setup again after this update, because the trading rule changed.**
+
+**Live trading**
+
+- The ETF rule no longer buys and sells at the same threshold. It still buys at a two-hour move of 0.3 % in QQQ,
+  but keeps the fund until the move has turned around. On ten years of prices, checked every minute, a cash account
+  sends about five orders a day instead of nine. The rule still shows
+  [no clear advantage](docs/historical/RULE_GAP_2026-12-27.md), and the account swings more because the fund is
+  held longer.
+- The same for stocks: a stock is bought when it stands 0.2 % above its price after the report, and now sold only when
+  that rise is gone. In [the test on seven years of reports](docs/historical/STOCK_RESEARCH_2026-12-26.md) this changed
+  nothing that can be told from chance.
+- The size of a purchase no longer follows each small move of a price. What GRANDE holds keeps its place, and another stock
+  or fund is bought only with what the limits leave. Before, a holding could be cut for a stock that was not bought yet,
+  and bought back when that one faded. A stock is bought only below 80 % of "Maximum daily volatility" and sold above all
+  of it. In simulations of a cash account with three reported stocks and checks every five seconds, days with 9 to 17
+  orders became days with 2 to 10.
+- A holding that rose a little past its limit no longer blocks the purchase of something else, which is made smaller instead.
+- An approval now also belongs to the trading rule. When an update changes the rule, GRANDE asks again.
+- Review refuses a setup whose time window has ended. Before, only Start did, after the approval was typed.
+  `session run` withdraws an earlier approval with the new one, as the desktop does; `session revoke` is not needed.
+- Just before an order, GRANDE checks the newest quote against the spread limit, and measures the cost of the
+  order with that quote. It used one that could be some seconds older.
+- An outage at Robinhood while the sign-in is renewed no longer ends the session.
+- The message after a refused order says so, and that the next start checks whether the order exists. When the
+  outcome of an order is unknown, the message names the order.
+- `session resolve-order` can clear an order again when other orders of the same symbol were filled on that day:
+  one day later, the holdings decide.
+- An amount that is exactly at the daily limit or the loss stop counts as reaching it, without rounding errors.
+
+**Single stocks**
+
+- `data earnings add-report` enters an earnings report with the symbol and the time of the announcement. GRANDE
+  finds the saved estimate, result and prices itself. It replaces `record-fact`, `normalize`, `verify-event` and
+  `import-event`, which needed a file that no guide explained. It uses the last estimate before the report, and
+  a result that Alpha Vantage has corrected counts from the time of the correction. The guide names the condition that
+  few reports meet: the result must beat the estimate by 1 % of the share price.
+
+**Desktop**
+
+- The activity log names each order, also one that is still unanswered when you press **STOP**. **Session details** shows
+  the last order and what GRANDE holds.
+- The desk shows an amber notice when Robinhood cannot be reached for more than five minutes. It stayed green.
+- **Session details** says when GRANDE is still collecting the first 30 minutes of prices.
+- The start after an ordinary **Stop and exit** no longer looks like a failure, and closing an idle window no
+  longer raises an alarm. While no session runs, the desk and `session status` name an order that is unresolved and
+  what GRANDE still holds, also after a restart.
+- **Start paper** is not offered during a live session, where it could not start.
+- While a live session runs, the desk shows its last check, its holdings and its last order. It showed empty paper figures.
+- **STOP** and Ctrl+Shift+S work while the activity details, the strategy comparison, a download of prices or another
+  window of GRANDE is open. Some of these windows blocked them. The setup form and the approval still do.
+- The review and the approval window use the names of the setup form and readable times. They showed raw names such as
+  `daily notional usd`.
+- Plainer words throughout: a "candidate" is now a setup, the "local permit" your approval. The command line and the
+  files keep their names.
+- Smaller faults: the Refresh button no longer flickers, the money axis no longer mixes $1,000 with $1,000.50, options
+  that cannot be used look so, and headings and labels stand level with their columns and fields.
+- On Windows, **Stop and exit** and `session shutdown` without a running worker no longer wait 8 to 10 seconds.
+  `session shutdown` says that it is not running.
+
+**Paper and research**
+
+- The chart of virtual equity covers the whole paper session. It showed only the last minutes. Its axes show exact
+  dollars and times, with the day when it covers more than one.
+- Paper looks at another symbol at once when a place becomes free.
+- The paper setup says that paper uses test rules of its own, so its results say nothing about a live session.
+- A price replay sold at the maximum holding time one bar too late. Results of rules that often sell on time
+  change: one loss on hourly prices was understated by 6.5 points. No rule that failed passes now.
+- A price replay decides at the end of a bar, as the replay of recorded quotes does. It used the start for the time
+  limits of an entry, so long bars entered a bar too late. The replay of quotes left one bar too late at the daily loss stop.
+- Yearly figures use the true number of bars in a day, also when the last one is shorter.
+- The daily research commands accept hourly price files.
+- A replay of recorded quotes counts partial sales of one position as one trade. In a replay with partly filled orders
+  in whole shares, the last share can be sold.
+- The forward record of the mixed portfolio refuses a frame from outside market hours, which made its report fail.
+- A paper entry of exactly 40 % of the starting cash can buy.
+- The comparison with random entries uses the size of the strategy's own orders.
+- Missing bars at the start or end of a day count as missing.
+- A replay with extended hours ends at 17:00 New York time on days with an early close. It kept its position open.
+- The offline research demo follows the exchange's calendar. It traded on holidays and after an early close.
+- The paper demo uses random prices and runs for a minute. It used one fixed path, on which every trade lost.
+- **Trade history** leaves out older results of a symbol when a later sale proves that shares are missing from the
+  files. Those results could be wrong.
+- **Session details** no longer shows too little idle cash for a setup with only TQQQ and SQQQ, or only stocks.
+
+**Other**
+
+- The guides say that connecting lets GRANDE read data of all your Robinhood accounts.
+- `config plans` and the announcement of a paid "Pro" plan are gone. The app is free.
+
 ## 0.26.1 - 2026-12-26
 
 - The setup form says that the list of allowed symbols is what turns the two live rules on, and that neither

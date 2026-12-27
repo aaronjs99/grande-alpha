@@ -2,7 +2,8 @@
 
 GRANDE Alpha's included policies are experiments, not demonstrated trading edges. On real prices up
 to December 2026, neither the live ETF rule nor the research rules showed an advantage; see the
-[dated check](historical/LIVE_RULE_REPLAY_2026-12-26.md). A
+[dated check](historical/LIVE_RULE_REPLAY_2026-12-26.md) and the
+[test of the present ETF rule](historical/RULE_GAP_2026-12-27.md). A
 [wider search](historical/PROFIT_RESEARCH_2026-12-26.md) over ten years of minute prices and forty
 years of daily prices found no rule to replace them with. A
 [test on seven years of earnings reports and prices](historical/STOCK_RESEARCH_2026-12-26.md) found no

@@ -117,11 +117,11 @@ class LiveDataService:
         # Under a wide quote the last good price counts, as far as the current bid and ask still allow it.
         momentum = (sorted((qqq.bid, qqq_rows[-1]["mid"], qqq.ask))[1] / qqq_rows[0]["mid"] - 1
                     if market_vol is not None else 0.0)
-        regime = ("unavailable" if market_vol is None else "bull" if momentum >= .003
-                  else "bear" if momentum <= -.003 else "neutral")
+        # The sign of the move is the regime. Only a move of 0.3 % is a reason to buy; a smaller one only keeps a held fund.
+        regime = ("unavailable" if market_vol is None else "bull" if momentum > 0 else "bear" if momentum < 0 else "neutral")
         if {"bull": "TQQQ", "bear": "SQQQ"}.get(regime) in ETFS - set(self.scope.allowed_symbols):
             regime = "neutral"  # The fund for this move is not approved, so hold neither.
-        confidence = min(1.0, abs(momentum) / .005) if market_vol is not None else 0.0
+        confidence = min(1.0, abs(momentum) / .005) if abs(momentum) >= .003 else 0.0
         events = []
         missing = []
         theses = dict.fromkeys(self.scope.allowed_symbols, False) | dict.fromkeys(ETFS, True)
@@ -177,6 +177,7 @@ class LiveDataService:
         return {"request": request,
                 "theses": theses,
                 "coverage": {"market_history_ready": market_vol is not None,
+                             "collecting_prices": bool(qqq and ETFS & set(request["warming_up"]) & set(self.scope.allowed_symbols)),
                              "stock_events": len(events), "stock_risk": len(risk),
                              "earnings_observations": observation_coverage,
                              "clock_slow": clock_slow, "missing": sorted(set(missing))}}

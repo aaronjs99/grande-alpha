@@ -46,6 +46,7 @@ class SessionWorker:
             "research": self.runtime.research_status() if hasattr(self.runtime, "research_status") else {},
             "error": self._last_error,
             "generation": state.generation,
+            **({"order_unresolved": False, "held": []} if state.running else self.control.left_behind()),
         }
 
     async def handle(self, operation: str, payload: dict) -> dict:

@@ -51,6 +51,7 @@ class ShadowState:
     pnl: float = 0.0
     position: ShadowPosition | None = None
     fills: list[ShadowFill] = field(default_factory=list)
+    closed_pnl: list[float] = field(default_factory=list)  # One entry per closed position, also when sold in parts
 
 
 @dataclass(frozen=True)

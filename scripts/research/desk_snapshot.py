@@ -40,7 +40,7 @@ def paper_summary(paper: dict | None) -> dict | None:
         position_count=len(paper.get("positions") or []),
         stale_marks=any(item.get("stale") is True for item in paper.get("positions") or []),
         equity_history=[{"at": _timestamp(item.get("at")), "equity": _amount(item.get("equity"))}
-                        for item in (paper.get("equity_history") or [])[-160:]],
+                        for item in paper.get("equity_history") or []],
     )
     return result
 

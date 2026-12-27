@@ -164,6 +164,12 @@ def check_records(directory: Path) -> None:
     # A second losing day earns its own pause, and an acknowledgement given on that day holds.
     audit = AuditStore(directory / "pause.db")
     try:
+        for pnl in (0.0, 10 * 50.74 - 10 * 51.24):  # A loss of exactly $5, which binary numbers miss by a hair.
+            exact = audit.record_mixed_daily_pnl(
+                "exact", "2026-11-04", pnl, 5.0, scope_digest="fixture", recovery_delay=None, recovery_unit="manual",
+                observed_at=datetime(2026, 11, 4, 17, tzinfo=UTC))
+        require(exact["loss_latched"], "A loss of exactly the limit did not stop buying")
+
         def paused(unit, delay, day, hour, pnl):
             return audit.record_mixed_daily_pnl(
                 unit, f"2026-11-0{day}", pnl, 5.0, scope_digest="fixture", recovery_delay=delay, recovery_unit=unit,

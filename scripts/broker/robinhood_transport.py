@@ -489,6 +489,9 @@ class RobinhoodTransport:
                 if getattr(item, "type", "") == "text":
                     message = item.text
                     break
+            if name in PLACEMENT_TOOLS:
+                raise LocalBrokerError("Robinhood answered the order with an error; its app may show the reason. "
+                                       "The next start checks whether the order exists")
             raise _harmless(name, message) or BrokerError(message)
         payload = getattr(result, "structuredContent", None)
         if not payload:

@@ -4,7 +4,6 @@ import math
 import statistics
 from datetime import UTC, datetime
 
-from grande_alpha.execution.candidate_execution import contract_from_config, runtime_parity_assessment
 from grande_alpha.research.evidence_contract import (
     MIN_EVIDENCE_SESSIONS,
     RUNTIME_SIZING_PARITY_CERTIFIED,
@@ -82,8 +81,6 @@ def promotion_report(
         and not base_result.fills
         and math.isclose(base_result.exposure_pct, 0.0, rel_tol=0.0, abs_tol=1e-12)
     )
-    parity = runtime_parity_assessment(contract_from_config(base_config))
-    parity_blockers = ", ".join(check.key for check in parity.blockers)
     development_quality = evidence_quality or bundle.quality
     gates = [
         PromotionGate(
@@ -159,18 +156,17 @@ def promotion_report(
         ),
         PromotionGate(
             "Runtime sizing parity",
-            (RUNTIME_SIZING_PARITY_CERTIFIED and parity.certified) or zero_cash_exposure,
+            RUNTIME_SIZING_PARITY_CERTIFIED or zero_cash_exposure,
             (
                 "Certified immutable execution contract shared by replay, shadow, and runtime"
-                if RUNTIME_SIZING_PARITY_CERTIFIED and parity.certified
+                if RUNTIME_SIZING_PARITY_CERTIFIED
                 else "Cash candidate had zero fills and zero exposure"
                 if zero_cash_exposure
                 else (
                     f"Cash candidate had {len(base_result.fills)} fills and "
                     f"{base_result.exposure_pct:.2f}% exposure"
                     if cash_candidate
-                    else "Replay/live do not share the certified sizing contract; blockers: "
-                    + parity_blockers
+                    else "Live trading decides, sizes, fills and exits differently from the replay"
                 )
             ),
             "Replay, shadow, and runtime share the exact immutable execution contract; until "

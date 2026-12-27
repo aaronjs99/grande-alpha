@@ -126,7 +126,7 @@ def run_evidence_lab(
         random_percentile = random_entry_control(
             development,
             config,
-            base.return_pct,
+            base,
             replay_runner=replay_runner,
         )
         development_sessions = development.quality.sessions if development.quality else 0

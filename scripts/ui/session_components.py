@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from grande_alpha.ui.candidate_editor import EARNINGS_LABELS, POLICY_LABELS, SESSION_FIELDS
 from grande_alpha.ui.themes import fit_screen
 
 
@@ -28,39 +30,44 @@ def display_value(value: Any) -> str:
         return str(value)
 
 
+def _moment(value: Any, missing: str) -> str:
+    try:
+        at = datetime.fromisoformat(value)
+        # Not %p: many languages have no word for it, and 9 in the morning would look like 9 in the evening.
+        return f"{at:%a, %b %d, %Y at %I:%M:%S} {'AM' if at.hour < 12 else 'PM'}, {at.tzname()}" if at.utcoffset() is not None else value
+    except (TypeError, ValueError):
+        return str(value or missing)
+
+
+def _named(values: Any, labels: dict[str, str]) -> list[str]:
+    """The values in the order and words of the setup form; an unknown one keeps its own name."""
+    values = values or {}
+    return [f"  {labels.get(key, key.replace('_', ' '))}: {display_value(values[key])}"
+            for key in (*(key for key in labels if key in values), *sorted(set(values) - set(labels)))]
+
+
 def review_text(review: dict[str, Any]) -> str:
     """Render reviewed terms using only the masked account value."""
     lines = [
         f"Account: {review.get('account_masked') or 'Not reported'}",
         f"Symbols: {', '.join(review.get('allowed_symbols') or ()) or 'None'}",
-        f"Starts: {review.get('starts_at') or 'Not reported'}",
-        f"Expires: {review.get('expires_at') or 'No expiry reported'}",
+        f"Starts: {_moment(review.get('starts_at'), 'Not reported')}",
+        f"Expires: {_moment(review.get('expires_at'), 'No expiry reported')}",
         "",
-        "Risk limits",
+        "Limits",
+        *_named(review.get("limits"), {key: label for key, label, _kind in SESSION_FIELDS}),
     ]
-    lines.extend(
-        f"  {key.removeprefix('max_').replace('_', ' ')}: {display_value(value)}"
-        for key, value in sorted((review.get("limits") or {}).items())
-    )
     recovery = review.get("loss_recovery") or {}
     if recovery.get("unit") == "manual":
-        recovery_text = "  Manual acknowledgement"
+        recovery_text = "  Purchases stay off until you run `session recovery-ack` in the command line"
     elif recovery.get("unit"):
         recovery_text = f"  Delay: {recovery.get('delay')} {recovery.get('unit')}"
     else:
         recovery_text = "  Not reported"
-    lines.extend(("", "Loss recovery", recovery_text))
-    lines.extend(("", "Allocation policy"))
-    lines.extend(
-        f"  {key.replace('_', ' ')}: {display_value(value)}"
-        for key, value in sorted((review.get("allocation_policy") or {}).items())
-    )
-    lines.extend(("", "Earnings thresholds"))
-    lines.extend(
-        f"  {key.replace('_', ' ')}: {display_value(value)}"
-        for key, value in sorted((review.get("earnings_thresholds") or {}).items())
-    )
-    lines.extend(("", f"Scope: {review.get('scope_digest') or 'Missing'}"))
+    lines.extend(("", "After the daily loss stop", recovery_text))
+    lines.extend(("", "Strategy", *_named(review.get("allocation_policy"), POLICY_LABELS)))
+    lines.extend(("", "Earnings reports", *_named(review.get("earnings_thresholds"), EARNINGS_LABELS)))
+    lines.extend(("", f"Fingerprint of these terms: {review.get('scope_digest') or 'Missing'}"))
     return "\n".join(lines)
 
 
@@ -109,9 +116,10 @@ class StartApprovalDialog(QDialog):
         layout.addWidget(summary, 1)
         warning = QLabel(
             (f"{review['evidence']}\n\n" if review.get("evidence") else "")
-            + "The worker rechecks this exact account, candidate, permit, market session, and risk "
-            "envelope. Stop blocks new local submissions; already-sent broker orders can still fill."
-            + ("\n\nApproving also withdraws your earlier approval, which was for other dates or limits."
+            + "Before every order GRANDE checks the account, this setup, your approval, the market hours and these "
+            "limits again. STOP prevents new orders; an order already sent can still fill."
+            + ("\n\nApproving also withdraws your earlier approval, which was for another setup, "
+               "account or trading rule."
                if review.get("replaces_approval") else "")
         )
         warning.setWordWrap(True)

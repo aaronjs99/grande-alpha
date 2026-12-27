@@ -45,6 +45,10 @@ before repeating a failed request and asks for the least recently requested data
 symbols also get a turn. This is a local safeguard, not a provider guarantee. Exact future earnings
 consensus must be captured before the announcement; old post-event estimates cannot be relabeled as pre-event evidence.
 
+`data earnings add-report` enters a published report for a live session, from the estimate, result and prices
+that sessions have saved; see [single stocks](USER_GUIDE.md#broker-session). `--database` is needed only if the
+session uses another earnings database than the one that the desktop suggests.
+
 `broker forget` removes the stored Robinhood sign-in from this computer and reports whether there
 was one. It refuses while the worker is running and does not revoke access at Robinhood; remove that
 in your Robinhood account settings.
@@ -214,6 +218,7 @@ the new group help for less common research options.
 | `sandbox run` | `research sandbox run` |
 | `evidence run` | `research evidence run` |
 | `earnings fetch` | `data earnings fetch` |
+| `data earnings record-fact`, `normalize`, `verify-event`, `import-event` | `data earnings add-report` |
 | `engine inspect-broker` | `broker inspect` |
 | `session run --mode shadow --strategy etf` | Retired; use `research sandbox run` for offline replay |
 | `session run --mode attended --strategy etf` | Retired; there is no attended order route |

@@ -34,14 +34,14 @@ settlement delay and the earnings part were left out.
 ## Daily trend rules
 
 `research daily compare` on 4,244 sessions from 2010-02-11 to 2026-12-24, at 5 bps per traded dollar.
-The excess is over a constant holding of the same average size.
+The excess is over a constant holding of the same average size, as a difference of log returns.
 
 | Rule | Annual return | Max drawdown | Excess per year | Positive periods |
 |---|---:|---:|---:|---:|
 | Hold QQQ | +16.9% | 37.1% | | |
 | Hold TQQQ | +35.8% | 81.6% | | |
-| `qqq_trend` | +7.4% | 30.7% | -4.3% | 0 of 4 |
-| `tqqq_trend` | +14.1% | 71.5% | -12.3% | 0 of 4 |
+| `qqq_trend` | +7.3% | 30.7% | -4.3% | 0 of 4 |
+| `tqqq_trend` | +14.1% | 71.4% | -12.3% | 0 of 4 |
 | `tqqq_trend_capped` | +12.6% | 77.9% | -12.9% | 0 of 4 |
 | `tqqq_trend_vol` | +13.3% | 45.1% | -7.8% | 0 of 4 |
 

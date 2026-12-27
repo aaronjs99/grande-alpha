@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import csv
 import json
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from grande_alpha import __version__
 from grande_alpha.execution.session_runtime import BrokerSessionRuntime
 from grande_alpha.execution.session_worker import SessionWorker
 from grande_alpha.execution.worker_control import WorkerControlStore
@@ -70,6 +71,10 @@ def _check_controls(window) -> None:
     editor.apply_example()
     require(not editor.inputs["allowed_symbols"].text(), "A new setup turned a live rule on by itself")
     require(any("turns the live rules on" in label.text() for label in editor.findChildren(QLabel)), "The form hides what turns a rule on")
+    require("$10 per order" in editor.status.text(), "The example is not described")
+    QTest.keyClicks(editor.inputs["max_order_usd"], "0")
+    require("$10 per order" not in editor.status.text(), "The description of the example stayed beside other values")
+    editor.apply_example()
     editor.inputs["account_number"].setText("FIXTURE")  # Now only the symbols are missing.
     rejected(lambda: validate_candidate(editor._document()))
     editor.inputs["allowed_symbols"].setText("QQQ")
@@ -95,6 +100,7 @@ def _check_controls(window) -> None:
 
 async def _check_live_session(directory: Path) -> None:
     """The window explains what a live session is doing."""
+    from grande_alpha.ui.session_components import review_text
     from grande_alpha.ui.session_window import SessionWindow
 
     window = SessionWindow(directory, auto_probe=False)
@@ -129,6 +135,41 @@ async def _check_live_session(directory: Path) -> None:
         needed = (f"${spare:,.0f}", year, "SGOV", "pays no interest", "only while no session runs") if year else ()
         require(window.monitor_panel.isAncestorOf(window.monitor_idle) and bool(text) is bool(year)
                 and all(part in text for part in needed), f"Idle cash was shown wrongly: {text}")
+    held = {"status": "NO_TICKET", "reasons": [], "holdings": {"TQQQ": .163768, "SQQQ": 1e-17},
+            "order": {"text": "buy TQQQ, about $10.00", "at": "2026-11-04T16:00:00+00:00"}}
+    for _ in range(2):
+        window._apply_status({**live, "phase": "Reading", "last_cycle": held, "data_coverage": {"collecting_prices": True}})
+    told = window.monitor_cycle.text() + window.monitor_cycle_time.text()
+    require("0.163768 TQQQ" in told and "buy TQQQ" in told and " SQQQ." not in told and "0.000000" not in told and "Collecting 30 minutes" in told
+            and window.activity.toPlainText().count("Order sent on Nov 04") == 1 and not window.desk_start_button.isEnabled(),
+            f"The window hid what the session holds, ordered or waits for: {told}")
+    desk = window.desk
+    require("0.163768 TQQQ" in desk.live_text.text() and not desk.live_text.isHidden() and desk.metric_cards[0].isHidden()
+            and "Order sent" in desk.activity.item(1, 1).text(), "The desk showed paper figures, or an order after the stop that followed it")
+    window._status_in_flight = True
+    window._refresh_controls()
+    require(window.refresh_status_button.isEnabled(), "The Refresh button flickers at every check")
+    away = {"phase": "Unknown", "guidance": "Fixture.", "worker_reachable": False}
+    for stopped in (False, True):  # A worker that does not answer may still trade, unless a stop is recorded.
+        window._apply_disconnected_status({**away, "local_stop_recorded": stopped})
+        require(desk.live_text.isHidden() is stopped and "Last reported" in window.monitor_cycle.text(), "The desk hid a session that may still run")
+    seen, window._last_worker_status = window._last_worker_status, {}
+    for recorded in (True, False):  # A window opened later knows the session only from the records.
+        window._apply_disconnected_status({**away, "recorded_running": recorded})
+        require(desk.live_text.isHidden() is not recorded, "A new window hid a session that may still run, or invented one")
+    window._last_worker_status = seen
+    window._apply_status(window._last_worker_status)
+    window._status_in_flight = False
+    terms = review_text({"limits": {"max_daily_notional_usd": 200, "other_limit": 1}, "starts_at": "2026-12-28T09:50:23-05:00"})
+    require("Daily traded amount ($), then only sales: 200" in terms and "other limit: 1" in terms and "Dec 28, 2026 at 09:50:23 AM, UTC-05:00" in terms,
+            f"The review shows raw names: {terms}")
+    # The last check counts, not the clock: between two checks the PC may have slept.
+    for minutes, phase, warned in ((1, "Running", False), (6, "Running", True), (6, "Waiting for market", False)):
+        at = datetime(2026, 11, 4, 17, tzinfo=UTC)
+        window._apply_status({**live, "version": __version__, "phase": phase, "last_cycle": {
+            "status": "READ_UNAVAILABLE", "unread_since": (at - timedelta(minutes=minutes)).isoformat(), "at": at.isoformat()}})
+        require(("cannot be reached" in window.status_notice.text()) is warned
+                and window.status_notice.property("attention") is warned, f"An outage of {minutes} minutes was shown wrongly: {window.status_notice.text()}")
     shown = []
     window._tray_icon = SimpleNamespace(showMessage=lambda *text: shown.append(text))
     refusal = {"status": "RISK_BLOCKED", "reasons": ["TQQQ: The broker refused to check this order"]}
@@ -140,6 +181,7 @@ async def _check_live_session(directory: Path) -> None:
     window._apply_status({**live, "running": False, "phase": "Error", "error": "The approved time window has ended", "generation": 3})
     require("ended by itself" in window.status_notice.text() and window.status_notice.property("attention") is True
             and "time window" in window.monitor_summary.text() and len(shown) == 1, "A session that ended by itself looked normal")
+    require(desk.live_text.isHidden() and not desk.metric_cards[0].isHidden(), "The desk still shows a session that has ended")
     require("FIXTURE TERMS" not in window.review_summary.toPlainText(), "An ended session left its terms on screen")
     window._can_review = lambda: True
     window._render_review({"account_masked": "FIXTURE TERMS", "scope_digest": "a", "generation": 3})
@@ -151,16 +193,16 @@ async def _check_live_session(directory: Path) -> None:
 
 def check_journal(directory: Path, paper: dict) -> dict:
     path = directory / "agent-paper.db"
-    journal = read_journal(path, session_id=paper["session_id"], limit=2)
-    require(journal["fill_count"] == 4 and len(journal["fills"]) == 2, "Saved fill pagination failed")
-    older = read_journal(path, session_id=paper["session_id"], before=journal["next_before"], limit=2)
-    require(len(older["fills"]) == 2 and older["next_before"] is None, "Older fills are missing")
+    journal = read_journal(path, session_id=paper["session_id"], limit=7)
+    require(journal["fill_count"] == 12 and len(journal["fills"]) == 7, "Saved fill pagination failed")
+    older = read_journal(path, session_id=paper["session_id"], before=journal["next_before"], limit=7)
+    require(len(older["fills"]) == 5 and older["next_before"] is None, "Older fills are missing")
     require(journal["session"]["equity"] == paper["equity"], "Saved equity differs from the desk")
     target = directory / "fills.csv"
     save_journal_csv(journal, target)
     with target.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
-    require(len(rows) == 2, "Export included fills outside the loaded page")
+    require(len(rows) == 7, "Export included fills outside the loaded page")
     for row, fill in zip(rows, journal["fills"], strict=True):
         require(all(row[key] == fill[key] for key in ("quantity", "price", "realized_pnl")), "CSV rounded saved decimals")
     original = target.read_bytes()
@@ -212,8 +254,25 @@ async def check_paper(directory: Path) -> None:
             await asyncio.wait_for(runtime.research.agent._task, timeout=8)
             await window._refresh_status(show_errors=False)
             paper = window._status["research"]["paper"]
-            require(paper["fill_count"] == 4 and paper["closed_trades"] == 2, "Demo did not complete its four-fill cycle")
+            require((paper["fill_count"], paper["closed_trades"], paper["wins"], paper["losses"]) == (12, 6, 2, 4),
+                    f"The demo did not trade as usual: {paper}")
             require(len(window.desk.curve.getData()[0]) > 1, "Paper equity chart did not update")
+            clock, dollars = (window.desk.chart.getAxis(side) for side in ("bottom", "left"))
+            for minutes in (1, 7, 29, 40, 390, 1500, 2880, 9000):
+                [(step, _offset)] = clock.tickSpacing(0, minutes * 60, 250)
+                require(minutes * 60 / step > 1.8, f"A narrow chart of {minutes} minutes has no time labels")
+                marks = [index * step for index in range(1 + 86400 // step)]
+                with patch.object(clock, "range", [0, minutes * 60]):
+                    texts = clock.tickStrings(marks, 1, step)
+                require(all(("/" in text) is (minutes > 1500) for text in texts), f"The day is wrong on a chart of {minutes} minutes")
+                shown = [text.split("\n")[-1] for text in texts]
+                read = [datetime.strptime(text, "%I:%M:%S" if step < 60 else "%I:%M %p").time() for text in shown]
+                require(all(moment.second == mark % 60 and moment.minute == mark // 60 % 60 for moment, mark in zip(read, marks, strict=True)),
+                        f"The chart shows other times than those of its marks: {step} s")
+            for span in (.02, .5, 2, 70, 900_000):
+                require(len(levels := dollars.tickSpacing(0, span, 150)) == 1 and 2 < span / levels[0][0] < 6, f"A money axis over ${span} has {levels}")
+            require(dollars.tickStrings([999_998, 1_000_000], 1, 2) == ["$999,998", "$1,000,000"]
+                    and dollars.tickStrings([1000, 1000.001], 1, .001) == ["$1,000.000", "$1,000.001"], "The money axis is not exact")
             require(not runtime.connected and not control.current().running, "Paper granted broker authority")
             failed = {**window._status["research"], "phase": "Error", "error": "Could not save session results. Check disk space."}
             window._render_research_status(failed)
@@ -227,7 +286,15 @@ async def check_paper(directory: Path) -> None:
             with patch("grande_alpha.ui.strategy_comparison.Path.glob", side_effect=PermissionError("Fixture cache unavailable")):
                 comparison = StrategyComparisonDialog(window)
             require(comparison.path is None and comparison.choose.isEnabled(), "Unavailable cache blocked manual history choice")
+            window._strategy_dialog = comparison
+            window._show_strategy_comparison()
             comparison._open_download()
+            window._show_about()
+            window._show_chat()
+            window._show_setup("broker")
+            window.desk._show_activity_detail(window.desk.activity.item(0, 1))
+            require(QApplication.activeModalWidget() is None and window.desk._activity_detail is not None, "An open window blocks STOP")
+            window.desk._activity_detail.close()
             download = comparison._download_dialog
             require(download.interval.currentData() == "5m" and download.days.value() == 60,
                     "History download did not default to a bounded window")
@@ -275,7 +342,7 @@ async def check_paper(directory: Path) -> None:
             dialog = PaperJournalDialog(window)
             dialog._render(journal)
             dialog._set_busy(False)
-            require(dialog.table.rowCount() == 4 and dialog.export_button.isEnabled(), "Saved journal did not render")
+            require(dialog.table.rowCount() == 12 and dialog.export_button.isEnabled(), "Saved journal did not render")
             require(dialog.table.horizontalHeaderItem(1).text() == "Demo time"
                     and dialog.table.item(0, 1).text().split()[1].startswith("08:"), "The journal and the chart show different demo times")
             dialog.reject()
@@ -334,7 +401,9 @@ async def check_trades(directory: Path) -> None:
         row("7/2/2024", "PART", "SPR", "12.3457S"),
         row("7/2/2024", "PART", "SPR", "1.2346"),
         row("7/3/2024", "PART", "Sell", "1.234567", "$10.00", "$12.35"),
-        # Selling 8 of 3 recorded shares proves the earlier sale also used unrecorded shares.
+        # Selling 8 of 3 recorded shares proves that every earlier sale would have used unrecorded shares.
+        row("6/3/2024", "OLD", "Buy", "1", "$10.00", "($10.00)"),
+        row("6/4/2024", "OLD", "Sell", "1", "$30.00", "$30.00"),
         row("8/1/2024", "OLD", "Buy", "5", "$10.00", "($50.00)"),
         row("8/2/2024", "OLD", "Sell", "2", "$20.00", "$40.00"),
         row("8/5/2024", "OLD", "Sell", "8", "$20.00", "$160.00"),
@@ -359,10 +428,10 @@ async def check_trades(directory: Path) -> None:
     results = {group["group"]: group["realized_pnl"] for group in report["groups"]}
     require(results == {"NVDA": "2000.00", "SAME": "10.00", "FEE": "9.90", "OLD": "2.00", "PART": "0.00", "FIXED": "2.00"},
             f"Realized results are wrong: {results}")
-    require(report["totals"]["realized_pnl"] == "2023.90" and report["duplicate_rows"] == 27,
+    require(report["totals"]["realized_pnl"] == "2023.90" and report["duplicate_rows"] == 29,
             "Overlapping exports changed the results")
     excluded = {symbol: entry["sale_days"] for symbol, entry in report["excluded"]["symbols"].items()}
-    require(excluded == {"OLD": 2, "MOVED": 1, "DAMAGED": 1} and not report["complete"],
+    require(excluded == {"OLD": 3, "MOVED": 1, "DAMAGED": 1} and not report["complete"],
             f"Sales with an unknown cost were not excluded: {excluded}")
     require(report["open"] == [{"symbol": "SAME", "quantity": "1", "cost": "10.00"}],
             f"Remaining shares are wrong: {report['open']}")

@@ -172,8 +172,8 @@ def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Acc
         raise ValueError("Risk calculation overflowed")
     if not fractional and (intent.dollar_amount is not None or intent.quantity != int(intent.quantity)):
         reasons.append("FRACTIONAL_ELIGIBILITY_MISSING")
-    if notional > scope.max_order_usd or (intent.side == "buy" and
-                                         (used+notional > scope.max_daily_notional_usd
+    if notional > scope.max_order_usd + 1e-8 or (intent.side == "buy" and
+                                         (used+notional > scope.max_daily_notional_usd + 1e-8
                                           or daily_orders >= scope.max_orders)):
         reasons.append("ORDER_OR_DAILY_CAP")
     if orders_last_minute >= scope.max_orders_per_minute:

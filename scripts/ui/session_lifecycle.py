@@ -66,8 +66,7 @@ class SessionWindowLifecycle:
         if self._closing:
             event.accept()
             return
-        if (not self._worker_seen and not self._launch_in_progress
-                and self._status.get("control_record") == "missing"):
+        if not self._worker_seen and not self._launch_in_progress and self._idle(self._status):
             self.status_timer.stop()
             event.accept()
             return
@@ -125,7 +124,7 @@ class SessionWindowLifecycle:
                 fallback = await self._durable_stop_fallback()
                 result = {"stopped": True, **fallback}
                 warning = (
-                    "Worker communication failed, so GRANDE Alpha wrote the durable local stop fence. "
+                    f"Worker communication failed ({error}), so GRANDE Alpha wrote the durable local stop fence. "
                     "Broker orders and holdings were not verified."
                 )
             except Exception as fallback_error:

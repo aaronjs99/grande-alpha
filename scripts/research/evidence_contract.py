@@ -5,21 +5,13 @@ import json
 from dataclasses import dataclass, replace
 
 from grande_alpha.domain.execution_profile import execution_profile
-from grande_alpha.execution.candidate_execution import (
-    CandidateExecutionContract,
-    contract_from_config,
-    runtime_parity_assessment,
-)
+from grande_alpha.execution.candidate_execution import contract_from_config
 from grande_alpha.research.sandbox_models import INTERVAL_MINUTES, SandboxConfig
 from grande_alpha.strategy.core import StrategyConfig
 
 EVIDENCE_POLICY_VERSION = 17
-# This value is derived from the machine-readable mechanics assessment below. It must not
-# become true merely because entry sizing shares a helper: exact observations, fill economics,
-# exit lifecycle, and the provider order-confirmation contract must all align as well.
-RUNTIME_SIZING_PARITY_CERTIFIED = runtime_parity_assessment(
-    CandidateExecutionContract()
-).certified
+# Live trading decides, sizes, fills and exits differently from every replay, so no replay certifies it.
+RUNTIME_SIZING_PARITY_CERTIFIED = False
 MIN_EVIDENCE_SESSIONS = 120
 FINAL_HOLDOUT_SESSIONS = 20
 FINAL_HOLDOUT_PURGE_SESSIONS = 1

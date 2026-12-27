@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -155,7 +157,7 @@ async def _paper_cadence(quote_seconds: int, slow_after: int = 0) -> list[str]:
                            clock=lambda: clock[0], paper=ledger)
     adaptive = AgentSettings(equity_symbols=("ABC",), paper_strategy="adaptive")
     rejected(lambda: runtime.start_paper(adaptive, "broker_quotes", 1000, 401))  # Above the exposure limit it would never buy.
-    runtime.start_paper(adaptive, "broker_quotes")
+    runtime.start_paper(adaptive, "broker_quotes", "17.15", "6.86")  # Exactly 40 %, the most that one entry may use.
     runtime._task.cancel()
     await asyncio.gather(runtime._task, return_exceptions=True)
     runtime.snapshot = replace(runtime.snapshot, running=True)
@@ -263,6 +265,13 @@ def _check_paper_intents() -> None:
     observe(45, "hold", "Blocked")
     observe(700, "hold")
     require(ledger.state["fill_count"] == 3 and not ledger.state["pending"], "An expired paper exit filled or stayed pending")
+    for seconds in range(705, 4300, 5):
+        observe(seconds, "hold")
+    times = [(datetime.fromisoformat(point["at"]) - start).total_seconds() for point in ledger.state["equity_history"]]
+    recent = [when for when in times if when >= 3000]
+    require(len(times) == 160 and times[0] == 0 and times[-1] == 4295 and 80 <= len(recent) <= 140
+            and max(later - earlier for earlier, later in zip(recent, recent[1:], strict=False)) <= 60,
+            f"The paper chart does not cover the whole session, or not its newest part closely: {times}")
     ledger.close()
 
 
@@ -274,6 +283,7 @@ async def _check_earnings(directory: Path) -> None:
 
     import httpx
 
+    from grande_alpha.cli import main as cli
     from grande_alpha.data.earnings_feed import AlphaVantageEarningsClient, EarningsObservationStore
 
     key, real_client, captured = "PRIVATEKEY123", httpx.AsyncClient, io.StringIO()
@@ -347,6 +357,87 @@ async def _check_earnings(directory: Path) -> None:
     await refresh("reverted.db", {"AAPL"}, alternate, timedelta(hours=1), 72)
     require(len(calls) <= 12, "A reverted earnings response disabled the cache")
 
+    # A report published on Tuesday after the close, entered on Wednesday from what two sessions saved.
+    day = timedelta(days=1)
+    tuesday, published = datetime(2026, 1, 6, 15, tzinfo=UTC), datetime(2026, 1, 7, 1, tzinfo=UTC)
+    rows = {"quarterlyEarnings": [{"fiscalDateEnding": "2025-09-30", "reportedDate": "2025-10-07", "reportedEPS": "1.0"}],
+            "estimates": [{"date": "2025-12-31", "horizon": "fiscal quarter", "eps_estimate_average": "2.0"}]}
+    older = [{**rows["estimates"][0], "eps_estimate_average": "1.5"}]
+    result = {"fiscalDateEnding": "2025-12-31", "reportedDate": "2026-01-06", "reportedEPS": "3.5"}
+    prices, store = directory / "prices.db", EarningsObservationStore(directory / "report.db")
+    with contextlib.closing(sqlite3.connect(prices)) as history, history:
+        history.execute("CREATE TABLE quote_samples (symbol TEXT, quote_at TEXT, mid REAL, spread_bps REAL)")
+        history.executemany("INSERT INTO quote_samples VALUES(?,?,?,?)", [
+            (symbol, when.isoformat(), mid, spread) for symbol, when, mid, spread in (
+                ("AAPL", tuesday - day, 90.0, 2), ("AAPL", tuesday, 100.0, 2), ("MSFT", tuesday + timedelta(minutes=1), 400.0, 2),
+                ("MSFT", tuesday + day, 410.0, 2), ("AAPL", tuesday + day, 180.0, 900),
+                ("AAPL", tuesday + day + timedelta(minutes=1), 110.0, 2), ("AAPL", tuesday + day + timedelta(minutes=9), 112.0, 2))])
+
+    async def saved(store, when, **payload):
+        clock[0] = when
+        with patch.object(Provider, "payload", rows | payload):
+            await store.refresh_observations({"AAPL"}, Provider(), now=when)
+
+    # The estimate returns to 2.0 after one day at 1.5: the last look before the report decides.
+    for when, estimates in ((tuesday - 2 * day, rows["estimates"]), (tuesday - day, older), (tuesday, rows["estimates"])):
+        await saved(store, when, estimates=estimates)
+    rejected(lambda: store.add_report("AAPL", published, prices))  # The result has not been saved yet.
+    await saved(store, tuesday + day, quarterlyEarnings=[result, *rows["quarterlyEarnings"]])
+    rejected(lambda: store.add_report("AAPL", published + timedelta(hours=5), prices))  # Another day than the provider's.
+    store.add_report("AAPL", published, prices)
+    event = store.events_for_symbols({"AAPL"})[0]
+    require((event["consensus_eps"], event["actual_eps"], event["reference_price"], event["post_price"])
+            == (2.0, 3.5, 100.0, 110.0), "An entered report holds other numbers than the saved ones")
+    with contextlib.closing(sqlite3.connect(directory / "none.db")) as empty, empty:
+        empty.execute("CREATE TABLE quote_samples (symbol TEXT, quote_at TEXT, mid REAL, spread_bps REAL)")
+    rejected(lambda: store.add_report("AAPL", published, directory / "none.db"))
+    require(store.events_for_symbols({"AAPL"}), "Entering the same report again removed it after its prices were deleted")
+    rejected(lambda: store.add_report("AAPL", tuesday - 3 * day, prices))  # No result that day: the entry stays.
+    require(store.events_for_symbols({"AAPL"}), "A mistyped day removed the report")
+    rejected(lambda: store.add_report("AAPL", published - timedelta(hours=1), directory / "none.db"))
+    require(not store.events_for_symbols({"AAPL"}), "A refused correction left the wrong report in use")
+    store.add_report("AAPL", published, prices)
+    store.close()
+
+    def add_report(when):
+        output = io.StringIO()
+        with patch("grande_alpha.interfaces.cli.earnings_commands.data_dir", return_value=directory), \
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            try:
+                code = cli(["data", "earnings", "add-report", "--symbol", "aapl", "--announced-at", when])
+            except SystemExit as error:
+                code = error.code
+        return code, output.getvalue()
+
+    (directory / "report.db").replace(directory / "earnings.db")
+    code, text = add_report(published.isoformat())
+    require(code != 0 and "saved prices" in text, f"A missing price file was not explained: {text}")
+    prices.replace(directory / "market_v1.db")
+    code, text = add_report(published.isoformat())
+    entry = json.loads(text)
+    require(code == 0 and [entry[name] for name in ("estimate", "result", "price_before_report", "price_after_report")]
+            == [2.0, 3.5, 100.0, 110.0], f"The command shows other numbers than the saved ones: {text}")
+    code, text = add_report("2026-01-06 8pm")
+    require(code != 0 and "write the time like" in text and "fromisoformat" not in text, f"A wrong time was not explained: {text}")
+    prices, store = directory / "market_v1.db", EarningsObservationStore(directory / "earnings.db")
+    corrected = {**result, "reportedEPS": "1.9"}
+    await saved(store, tuesday + 2 * day, quarterlyEarnings=[corrected])
+    rejected(lambda: store.add_report("AAPL", published, prices))  # No price since the correction yet.
+    require(not store.events_for_symbols({"AAPL"}), "A result that the provider has corrected stayed in use")
+    with contextlib.closing(sqlite3.connect(prices)) as history, history:
+        history.executemany("INSERT INTO quote_samples VALUES('AAPL',?,?,2)", [
+            ((tuesday + 2 * day + timedelta(minutes=minute)).isoformat(), 90.0 + minute) for minute in (1, 2)])
+    await saved(store, tuesday + 3 * day, quarterlyEarnings=[corrected, *rows["quarterlyEarnings"]])  # The same result again.
+    await saved(store, tuesday + 4 * day, estimates=older)  # An estimate seen again after the report does not count.
+    store.add_report("AAPL", published, prices)
+    event = store.events_for_symbols({"AAPL"})[0]
+    require((event["consensus_eps"], event["actual_eps"], event["post_price"]) == (2.0, 1.9, 91.0), "A corrected result was not used from its correction on")
+    store.close()
+    store = EarningsObservationStore(directory / "late.db")
+    await saved(store, tuesday + day, quarterlyEarnings=[result])
+    rejected(lambda: store.add_report("AAPL", published, prices))  # Its only estimate came after the report.
+    store.close()
+
 
 async def _check_replay(directory: Path) -> None:
     import math
@@ -360,11 +451,12 @@ async def _check_replay(directory: Path) -> None:
         load_audited_csv_dataset,
         require_declared_interval,
     )
-    from grande_alpha.domain.market_models import Bar
+    from grande_alpha.domain.market_models import Bar, Quote, Regime, Signal
     from grande_alpha.domain.policy import market_session_allowed, session_bounds
     from grande_alpha.execution.candidate_execution import contract_from_config, size_entry
     from grande_alpha.persistence.store import AuditStore
     from grande_alpha.research.bar_replay import SandboxReplayEngine
+    from grande_alpha.research.evidence_statistics import random_entry_control
     from grande_alpha.research.historical import assess_quality
     from grande_alpha.research.historical_models import HistoricalBundle, ReplayFrame
     from grande_alpha.research.historical_source import (
@@ -372,7 +464,9 @@ async def _check_replay(directory: Path) -> None:
         deterministic_demo,
         load_csv_history,
     )
+    from grande_alpha.research.qualification_evidence import _validate_forward_frame
     from grande_alpha.research.research_service import run_evidence_lab
+    from grande_alpha.research.runtime_replay import RuntimeObservationReplayEngine
     from grande_alpha.research.sandbox_models import SandboxConfig
 
     def bar(symbol, start, price, change):
@@ -439,6 +533,75 @@ async def _check_replay(directory: Path) -> None:
     ratio = SandboxReplayEngine._risk_adjusted
     require(math.isclose(ratio([0.002, -0.001] * 50, 1, True), math.sqrt(0.5), rel_tol=1e-9)
             and math.isclose(ratio([-0.001] * 50, 1, True), -1), "Sortino does not use standard downside deviation")
+
+    def observed(when):
+        quote = {"bid": 1.0, "ask": 1.01, "observed_at": when, "available_at": when}
+        with patch("grande_alpha.research.qualification_evidence.plan", return_value={"as_of": when}):
+            _validate_forward_frame({"request": {}, "quotes": {"AAPL": quote}, "theses": {}, "corporate_actions": []})
+
+    observed("2026-01-06T20:59:00+00:00")
+    rejected(lambda: observed("2026-01-06T21:00:00+00:00"))  # After the close: no later report could use the record.
+    for today, days, bars in ((datetime(2026, 12, 27, 18, tzinfo=UTC), 4, 210), (datetime(2026, 7, 5, 18, tzinfo=UTC), 1, 390),
+                              (datetime(2026, 7, 17, 18, tzinfo=UTC), 2, 780)):
+        with patch("grande_alpha.research.historical_source.utc_now", return_value=today):
+            demo = deterministic_demo(days)
+        require((demo.quality.aligned_bars, demo.quality.invalid_session_bars, demo.quality.clean) == (bars, 0, True),
+                f"The demo traded on a holiday or after an early close: {demo.quality}")
+    for day, hour in ((25, 20), (27, 17)):  # Late trading ends at 17:00 New York time after an early close.
+        require(session_bounds(datetime(2026, 11, day, 18, tzinfo=UTC), "extended_hours")[1].hour == hour,
+                f"Late trading on November {day} ends at the wrong hour")
+    brief = SandboxConfig(max_hold_minutes=5, initial_cash=1000, settlement_model="instant")
+    quick = SandboxReplayEngine(brief).run(demo)
+    held = [sale.timestamp - purchase.timestamp for purchase, sale in zip(quick.fills, quick.fills[1:], strict=False)
+            if sale.reason.startswith("Maximum hold")]
+    require(held and set(held) == {timedelta(minutes=5)}, f"The maximum hold of 5 minutes was not kept: {held}")
+    require(random_entry_control(demo, brief, quick) == random_entry_control(demo, replace(brief, order_notional=400), quick),
+            "The random entries do not use the strategy's own order size")
+    cut = assess_quality([frame for index, frame in enumerate(demo.frames) if index % 390 not in {0, 389}], "1m")
+    require((cut.missing_intervals, cut.complete_sessions) == (4, 0), f"Missing first and last bars were not counted: {cut}")
+
+    def quoted(frame):
+        at = frame.start + timedelta(minutes=1)
+        prices = {symbol: getattr(frame, symbol.lower()).close for symbol in ("QQQ", "TQQQ", "SQQQ")}
+        return replace(frame, causal_timestamp=at, stream_id="fixture", **{
+            f"{symbol.lower()}_quote": Quote(symbol, price * .9999, price * 1.0001, price, at, at, at) for symbol, price in prices.items()})
+
+    # Decisions are made at the end of a bar, at the same moments in both engines, also at a loss stop.
+    class Steady:
+        def on_bar(self, current):
+            return Signal(Regime.BULLISH, 1, "fixture", timestamp=current.start)
+
+    opened, minutes, price = demo.frames[0].start, [], [100.0, 50.0, 50.0]
+    for minute in range(390):
+        changes = (-.005, -.015, .015) if minute == 50 else (0.0, 0.0, 0.0)
+        minutes.append(ReplayFrame(opened + timedelta(minutes=minute), *(
+            bar(symbol, opened + timedelta(minutes=minute), last, change)
+            for symbol, last, change in zip(("QQQ", "TQQQ", "SQQQ"), price, changes, strict=True))))
+        price = [last * (1 + change) for last, change in zip(price, changes, strict=True)]
+    guarded = replace(brief, slow_ema=15, warmup_bars=17, max_hold_minutes=1000, order_notional=500, max_daily_loss_pct=.001, hard_stop_pct=.4, risk_budget_pct=1)
+    with patch("grande_alpha.research.bar_replay.build_strategy", return_value=Steady()), \
+         patch("grande_alpha.research.bar_replay.reset_intraday_strategy"):
+        plain = SandboxReplayEngine(guarded).run(replace(demo, frames=minutes))
+        coarse = SandboxReplayEngine(guarded).run(replace(demo, frames=[
+            replace(frame, **{name: replace(getattr(frame, name), start=frame.start) for name in ("qqq", "tqqq", "sqqq")})
+            for frame in minutes[::15]], interval="15m"))
+        closing = SandboxReplayEngine(replace(guarded, max_daily_loss_pct=.5)).run(replace(demo, frames=[
+            replace(frame, **{name: replace(getattr(frame, name), start=frame.start) for name in ("qqq", "tqqq", "sqqq")})
+            for frame in minutes[::5]], interval="5m"))
+    require((closing.fills[-1].timestamp - opened).total_seconds() == 380 * 60, "The last ten minutes of a day started a bar late")
+    signals = tuple(Signal(Regime.BULLISH, 1, "fixture", timestamp=frame.start) for frame in minutes)
+    exact = RuntimeObservationReplayEngine(guarded).run_result(replace(demo, frames=[quoted(frame) for frame in minutes]), signals=signals)
+    moments = [[(fill.side, (fill.timestamp - opened).total_seconds() / 60) for fill in run.fills] for run in (plain, exact, coarse)]
+    require(moments[0] == moments[1] == [("buy", 5), ("sell", 51)] and moments[2][0] == ("buy", 15),
+            f"The replays trade at other moments than their decisions: {moments}")
+
+    parts = RuntimeObservationReplayEngine(replace(brief, fill_fraction_pct=40)).run_result(replace(demo, frames=[quoted(frame) for frame in demo.frames]))
+    bought = sum(fill.side == "buy" for fill in parts.fills)
+    require(0 < parts.round_trips == bought < len(parts.fills) - bought, "Partial sales of one position counted as several trades")
+    shares = SandboxReplayEngine(replace(brief, fill_fraction_pct=50, order_type="limit", order_notional=300)).run(demo)
+    require(shares.fills and shares.ending_position is None, "The last whole share could never be sold")
+    require(math.isclose(parts.expectancy * parts.round_trips, sum(fill.realized_pnl or 0 for fill in parts.fills), abs_tol=1e-9),
+            "Trades do not add up to the profit and loss of their sales")
 
     require(size_entry(contract_from_config(SandboxConfig()), equity=50, settled_cash=1e-15, price=50,
                        realized_volatility=None).requested_quantity == 0, "Replay counted a rounding residue as a trade")

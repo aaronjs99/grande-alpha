@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -29,7 +30,13 @@ from grande_alpha.execution.process_lock import ProcessLock
 from grande_alpha.execution.session_runtime import BrokerSessionRuntime
 from grande_alpha.execution.session_worker import SessionWorker
 from grande_alpha.execution.worker_control import WorkerControlStore
-from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError, LocalControlServer
+from grande_alpha.execution.worker_ipc import (
+    LocalControlClient,
+    LocalControlError,
+    LocalControlServer,
+    WorkerNotRunning,
+    failure_text,
+)
 from grande_alpha.strategy.mixed_portfolio import approval_evidence
 
 from .common import PAPER, rejected, require
@@ -102,10 +109,11 @@ async def check_broker(directory: Path) -> None:
             fixtures["review_equity_order"] = {**intent.broker_arguments("TEST-1234"), "order_checks": checks,
                                                "quote_data": {**quote, "bid_price": bid}}
             try:
-                allowed = await VerifiedBrokerEligibility(adapter)("TEST-1234", intent)
+                *allowed, seen = await VerifiedBrokerEligibility(adapter)("TEST-1234", intent)
+                require((seen.bid, seen.ask) == (80, 80.01), "The quote of the order review was lost")
             except TicketRefused:
                 allowed = None
-            require(allowed == (None if not rows or checks.get("alert") or bid == "0" else (True, True)),
+            require(allowed == (None if not rows or checks.get("alert") or bid == "0" else [True, True]),
                     f"An order review was judged wrongly: {rows, checks, bid}")
     fixtures["place_equity_order"] = {"order": {**intent.broker_arguments("TEST-1234"), "id": "1", "state": "queued",
                                                 "created_at": "2026-01-05T15:00:00Z"}}
@@ -517,6 +525,8 @@ async def check_transport(directory: Path) -> None:
                         f"{tool} was repeated after {lost}: {error}")
                 require(lost is busy or ("outcome is unknown" in str(error)) is (tool != "get_accounts"),
                         f"An invalid answer to {tool} was described wrongly: {error}")
+                require(("answered the order with an error" in failure_text("live session", error))
+                        is (lost is busy and tool == "place_equity_order"), f"A refused order was described wrongly: {error}")
 
             # An outage or a restarting server is waited out. A refusal, a needed sign-in, changed tools
             # or a server that stays away end the connection.
@@ -544,6 +554,13 @@ async def check_transport(directory: Path) -> None:
                         f"A read after {case} ended wrongly: {error}")
                 extra_tools, refresh_status = (), 200
                 await broker.connect()
+
+            # An outage of the sign-in server at a renewal leaves the sign-in valid.
+            broker = await connected(interactive=True)
+            broker.storage.oauth_context.token_expiry_time, refresh_status = 1.0, 503
+            error = await failure(broker.get_accounts)
+            require(error is None and broker.connected, f"An outage at a renewal was final: {error}")
+            refresh_status = 200
 
             # Nothing reopens after Stop or a disconnect, not even a connection that is reopening.
             for case in ("stop, lost later", "stop, lost before", "stop, reopening", "disconnect, reopening"):
@@ -587,7 +604,8 @@ async def check_transport(directory: Path) -> None:
             broker = await connected()
             broker.storage._set("tokens", json.dumps({"access_token": accepted, "refresh_token": "ROTATED"}))
             refreshable, broker.storage.oauth_context.token_expiry_time = "ROTATED", 1.0
-            require(await broker.get_accounts() == [] and broker.connected, "A rotated refresh token was not adopted")
+            with patch.dict(robinhood_transport.TOOL_TIMEOUT_SECONDS, {"get_accounts": 5.0}):  # A renewal takes longer.
+                require(await broker.get_accounts() == [] and broker.connected, "A rotated refresh token was not adopted")
 
             # Two processes refresh at the same instant, and each refresh replaces the shared token.
             pair, rotating, refresh_delay = [await connected(), local_broker(False)], True, .08
@@ -706,6 +724,12 @@ async def check_control(directory: Path) -> None:
                                                                   allow_reopen=lambda _allowed: None)):
                 reviewed = await request("review", paths)
             require(needed in str(reviewed) if needed else reviewed["scope_digest"], f"A {state} {kind} account was reviewed wrongly: {reviewed}")
+        over = {**draft, "scope": {**draft["scope"], "expires_at": "2026-01-05T10:30:00-05:00"}}
+        ended = save_candidate_document(directory / "ended.json", over)
+        require("time window" in await request("review", {**paths, "candidate_path": str(ended)}), "An ended setup passed the review")
+        with patch("grande_alpha.execution.mixed_engine.RULE_VERSION", 99):
+            require("review and approve again" in await request("authorize", {"phrase": f"AUTHORIZE {reviewed['scope_digest']}"}),
+                    "A review of an earlier trading rule could still be approved")
         require(not worker.status()["last_cycle"], "A new review kept the last check, and the idle cash, of an earlier setup")
         for symbols, shown in ((["QQQ"], (False, False)), (["SQQQ", "QQQ"], (True, False)),
                                (["AAPL"], (False, True)), (["TQQQ", "AAPL"], (True, True))):
@@ -787,12 +811,12 @@ async def check_control(directory: Path) -> None:
         control.close()
 
     # Connecting must refuse saved live intent; only a typed resume may recover it.
-    launches = []
+    launches, requests = [], []
     reply = {"scope_digest": digest, "running": True}
 
     def launch(_target, *, recover_existing=True, **_kwargs):
         launches.append(recover_existing)
-        return SimpleNamespace(request=lambda *_args, **_kwargs: reply)
+        return SimpleNamespace(request=lambda operation, payload, **_kwargs: requests.append((operation, payload)) or reply)
 
     parser = build_parser()
     with (patch.object(worker_cli, "data_dir", lambda: directory), patch.object(worker_cli, "launch_worker", launch),
@@ -809,6 +833,16 @@ async def check_control(directory: Path) -> None:
         require(launches == [False], "An unconfirmed resume started a worker")
         with patch("builtins.input", return_value=f"RESUME {digest}"):
             require(run("session", "resume") == 0 and launches == [False, True], "Confirmed resume did not recover")
+        # The approval says when it withdraws an earlier one, and the worker is told so.
+        run_words = ("session", "run", "--candidate", "a", "--authorization", "b", "--earnings-database", "c")
+        for replaces in (True, False):
+            reply |= {"replaces_approval": replaces, "generation": 1}
+            with patch("builtins.input", return_value=f"AUTHORIZE {digest}"), patch("builtins.print") as shown:
+                run(*run_words)
+            require(any("withdraws your earlier approval" in str(call) for call in shown.call_args_list) is replaces
+                    and [payload["withdraw_earlier"] for operation, payload in requests if operation == "authorize"][-1] is replaces,
+                    "An earlier approval was withdrawn without a word, or not withdrawn")
+        launches.clear()
         try:
             run("session", "resolve-order")
         except RuntimeError as error:
@@ -822,6 +856,16 @@ async def check_control(directory: Path) -> None:
             require(not cleared and run("broker", "forget") == 0 and cleared, "Broker forget ignored the worker lock")
             require(json.loads(shown.call_args.args[0])["stored_sign_in_removed"] is False,
                     "Broker forget claimed to remove a sign-in that was not stored")
+
+    # Without a worker, a command says so at once instead of waiting out its time limit.
+    with patch("grande_alpha.execution.worker_ipc._token", return_value="fixture"):
+        began = time.monotonic()
+        try:
+            LocalControlClient(directory / "no-worker").request("shutdown", {}, 20)
+        except LocalControlError as error:
+            require("not running" in str(error) and time.monotonic() - began < 10, f"A missing worker was not named: {error}")
+        else:
+            raise AssertionError("A missing worker answered")
 
     if os.name != "nt":
         # A killed worker leaves its socket behind; a live one must never lose it.
@@ -909,6 +953,7 @@ async def check_exit(directory: Path) -> None:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel
 
+    from grande_alpha.execution.worker_status import disconnected_worker_status
     from grande_alpha.ui.session_window import SessionWindow, StartApprovalDialog
 
     app = QApplication.instance() or QApplication([])
@@ -932,6 +977,55 @@ async def check_exit(directory: Path) -> None:
         report = {**await runtime.cleanup_report(control.current()), "stopped": True, "process_exiting": True}
         require(bool(SessionWindow._cleanup_warning(report)), "Unverified broker context was silently dismissed")
         require(bool(SessionWindow._cleanup_warning({"stopped": True})), "Unknown shutdown was silently dismissed")
+
+        stopped = directory / "stopped"
+        stopped.mkdir()
+        with contextlib.closing(WorkerControlStore(stopped / "grande_alpha.db")) as saved, saved._db:
+            saved.stop()
+            saved._db.execute("CREATE TABLE equity_v1_intents (state TEXT)")
+            saved._db.execute("CREATE TABLE equity_v1_fills (account TEXT, symbol TEXT, side TEXT, quantity REAL, price REAL)")
+            saved._db.execute("INSERT INTO equity_v1_fills VALUES('x','TQQQ','buy',2.5,80),('x','TQQQ','sell',2.4999,80)")
+        # An ordinary next start; a STOP that no worker answered; a worker that is silent; one that crashed; a lost order;
+        # and shares that a session left behind, which leave nothing to ask when the window closes.
+        for name, after_stop, absent, running, state, told in (
+                ("exit", False, True, 0, "filled", "Connect to continue"), ("stop", True, True, 0, "filled", "Connect to continue"),
+                ("silent", False, False, 0, "filled", "does not answer"), ("crash", False, True, 1, "filled", "session resume"),
+                ("order", False, True, 0, "unknown", "outcome unknown"), ("sent", False, True, 0, "open", "outcome unknown"),
+                ("crashed order", False, True, 1, "submitting", "session resume"),
+                ("holding", False, True, 0, "filled", "2.500000 SQQQ as held. No session manages")):
+            with contextlib.closing(sqlite3.connect(stopped / "grande_alpha.db")) as saved, saved:
+                saved.execute("UPDATE worker_control SET running=?", (running,))
+                saved.execute("DELETE FROM equity_v1_intents")
+                saved.execute("INSERT INTO equity_v1_intents VALUES(?)", (state,))
+                if name == "holding":
+                    saved.execute("INSERT INTO equity_v1_fills VALUES('x','SQQQ','buy',2.5,20)")
+            window = SessionWindow(directory, auto_probe=False, launcher=unavailable)
+            window.status_timer.stop()
+            window._stop_requested, calm, quiet = after_stop, name == "exit", name in {"exit", "holding"}
+            with patch.object(window, "_ask_exit_action", return_value="cancel") as asked:
+                window._apply_disconnected_status(disconnected_worker_status(stopped, absent=absent))
+                require(("Not started yet" in window.status_notice.text()) is calm and told in window.connect_detail.text()
+                        and ("order is unresolved" in window.status_notice.text()) is (state != "filled"),
+                        f"The next start after {name} was shown wrongly: {window.status_notice.text()} {window.connect_detail.text()}")
+                require(window.close() is quiet and asked.called is not quiet, f"Closing the window after {name} asked wrongly")
+            window._closing = True
+            window.close()
+
+        window = SessionWindow(stopped, auto_probe=False, launcher=unavailable)
+        window.status_timer.stop()
+        for error, calm in ((WorkerNotRunning(), True), (LocalControlError("The worker did not answer in time"), False)):
+            with patch.object(window, "_request", side_effect=error):
+                await window._refresh_status(show_errors=False)
+            require(window._status["idle"] is calm, f"The desktop mistook {error!r}")
+        # A worker that answers does not make a leftover order or holding harmless.
+        for behind, told in (({"order_unresolved": True, "held": []}, "order is unresolved"),
+                             ({"order_unresolved": False, "held": ["2.500000 SQQQ"]}, "holding is not managed"),
+                             ({"order_unresolved": False, "held": []}, "Connected")):
+            window._apply_status({"running": False, "connected": True, "phase": "Connected", "last_cycle": {}, "research": {}, **behind})
+            require(told in window.status_notice.text() and ("SQQQ" in window.monitor_summary.text()) is bool(behind["held"]),
+                    f"{behind} was shown as {window.status_notice.text()}")
+        window._closing = True
+        window.close()
 
         window = SessionWindow(directory, auto_probe=False, launcher=unavailable)
         window.status_timer.stop()

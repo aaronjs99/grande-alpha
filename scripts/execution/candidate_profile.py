@@ -35,7 +35,7 @@ def check_candidate_shape(value: dict) -> None:
     if not isinstance(value, dict) or set(value) != {
         "schema_version", "scope", "allocation_policy", "earnings_thresholds"
     } or type(value["schema_version"]) is not int or value["schema_version"] != 1:
-        raise ValueError("Exact mixed candidate schema version 1 is required")
+        raise ValueError("This file is not a GRANDE setup of schema version 1")
     scope_fields = {item.name for item in fields(EquityScope)}
     if not isinstance(value["scope"], dict) or set(value["scope"]) != scope_fields:
         raise ValueError("Every mixed execution scope field must be supplied")
@@ -85,7 +85,7 @@ def save_candidate_document(target: Path, document: dict, *, source_path: Path |
         raise ValueError("Confirm replacement of the existing destination or choose a new file")
     text = json.dumps(document, indent=2, allow_nan=False) + "\n"
     if len(text) > 65_536:
-        raise ValueError("Candidate exceeds 64 KiB")
+        raise ValueError("The setup exceeds 64 KiB")
     target.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(target, text, overwrite=overwrite)
     return target

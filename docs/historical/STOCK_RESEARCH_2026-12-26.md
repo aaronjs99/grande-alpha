@@ -47,6 +47,12 @@ minute prices of US stocks exists, but without a clear licence, and it was not u
 more checks raised the yearly cost from 1.5 to between 2.6 and 3.6 points. Whether the result then gets better
 or worse depends on how the prices are simulated.
 
+**Added on 2026-12-27.** From 0.27.0 the live rule keeps a stock until its rise since the report is gone, buys another
+one only with what the holdings leave, no longer sizes a stock by that rise, and buys only below 80 % of the volatility
+limit. This was changed to end needless orders, which a test with two checks a day hardly sees. The same test gives +1.5
+points against the market (-2.4 to +5.4) and +1.6 against the same stocks (-2.2 to +5.4), or +0.4 and +0.5 at twice the
+cost. That is still no clear advantage.
+
 ## Method
 
 - The test uses 27,788 reports of the 1,000 most traded US stocks for the live rule, and up to 73,657 reports

@@ -123,7 +123,7 @@ def limit_entries(
                 reason = f"Paper position limit: {max_positions} held or pending entries"
             elif key in family and others & family:
                 reason = "Paper exposure limit: only one of QQQ, TQQQ or SQQQ at a time"
-            elif sum(costs[k] for k in others) + trade_cash > float(state["initial_cash"]) * max_exposure:
+            elif sum(costs[k] for k in others) + trade_cash > float(state["initial_cash"]) * max_exposure + 1e-6:
                 reason = f"Paper exposure limit: entries use at most {max_exposure:.0%} of starting virtual cash"
             else:
                 occupied.add(key)

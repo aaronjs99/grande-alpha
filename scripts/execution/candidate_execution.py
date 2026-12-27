@@ -13,7 +13,6 @@ from grande_alpha.domain.execution_profile import execution_profile
 from grande_alpha.domain.policy import session_minutes
 
 CONTRACT_VERSION = 1
-RUNTIME_PARITY_SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -173,49 +172,6 @@ class EntrySizing:
     volatility_scale: float
 
 
-@dataclass(frozen=True)
-class RuntimeParityCheck:
-    """One machine-readable replay/shadow/live mechanics comparison."""
-
-    key: str
-    aligned: bool
-    replay: str
-    shadow: str
-    live: str
-    requirement: str
-
-    def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass(frozen=True)
-class RuntimeParityAssessment:
-    """Fail-closed certification status for the constrained autonomous pilot."""
-
-    schema_version: int
-    contract_fingerprint: str
-    scope: str
-    checks: tuple[RuntimeParityCheck, ...]
-
-    @property
-    def certified(self) -> bool:
-        return bool(self.checks) and all(check.aligned for check in self.checks)
-
-    @property
-    def blockers(self) -> tuple[RuntimeParityCheck, ...]:
-        return tuple(check for check in self.checks if not check.aligned)
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": self.schema_version,
-            "contract_fingerprint": self.contract_fingerprint,
-            "scope": self.scope,
-            "certified": self.certified,
-            "checks": [check.as_dict() for check in self.checks],
-            "blockers": [check.as_dict() for check in self.blockers],
-        }
-
-
 def fillable_quantity(
     contract: CandidateExecutionContract,
     *,
@@ -225,6 +181,8 @@ def fillable_quantity(
     if not math.isfinite(requested_quantity) or requested_quantity < 0:
         raise ValueError("Requested quantity must be finite and nonnegative")
     quantity = requested_quantity * contract.fill_fraction_pct / 100.0
+    if contract.whole_shares_required and requested_quantity >= 1:
+        quantity = max(1.0, quantity)  # Otherwise the last share could never be sold.
     if available_volume is not None:
         if not math.isfinite(available_volume) or available_volume < 0:
             raise ValueError("Available volume must be finite and nonnegative")
@@ -419,127 +377,3 @@ def next_consecutive_losses(current: int, realized_pnl: float) -> int:
     if not math.isfinite(realized_pnl):
         raise ValueError("Realized P/L must be finite")
     return current + 1 if realized_pnl < 0 else 0
-
-
-def runtime_parity_assessment(
-    contract: CandidateExecutionContract,
-) -> RuntimeParityAssessment:
-    """Describe, without granting authority, what still prevents runtime parity.
-
-    Passing items identify shared mechanics already exercised by tests. Failing items are
-    architectural differences, not tunable evidence thresholds. The function is intentionally
-    data-only so the CLI, GUI, receipts, and tests can render the same blockers without parsing
-    prose or changing live-order capability.
-    """
-
-    contract.validate()
-    pilot_profile = (
-        contract.market_hours == "regular_hours"
-        and contract.order_type == "market"
-        and contract.time_in_force == "gfd"
-        and contract.settlement_model == "cash_t1"
-        and contract.latency_bars == 0
-    )
-    checks = (
-        RuntimeParityCheck(
-            "immutable_contract_identity",
-            True,
-            "CandidateExecutionContract fingerprint",
-            "CandidateExecutionContract fingerprint",
-            "CandidateExecutionContract fingerprint bound into evidence and authority",
-            "All engines consume the exact candidate-bound contract",
-        ),
-        RuntimeParityCheck(
-            "candidate_entry_sizing",
-            True,
-            "size_entry(equity, settled cash, modeled price, volatility, volume)",
-            "size_entry(equity, settled cash, quoted price, volatility)",
-            "size_entry(equity, buying power, ask, volatility), then authority caps",
-            "The same risk, volatility, exposure, and settled-cash budget formula runs before entry",
-        ),
-        RuntimeParityCheck(
-            "session_loss_semantics",
-            True,
-            "Observed session peak loss versus fixed starting-equity budget",
-            "Observed session peak loss versus fixed starting-equity budget",
-            "Observed session peak loss versus fixed grant-dollar budget",
-            "New entries lock on the same peak-to-current loss definition",
-        ),
-        RuntimeParityCheck(
-            "completed_bar_decision_cadence",
-            True,
-            "decision_due on completed historical bars",
-            "decision_due on completed virtual quote-execution bars",
-            "decision_due on completed BarBuilder bars; provider polls do not advance it",
-            "Decision stride is measured only in completed analysis bars",
-        ),
-        RuntimeParityCheck(
-            "pilot_route",
-            pilot_profile,
-            execution_profile(contract).label,
-            execution_profile(contract).label,
-            "Autonomous v1 only accepts Regular market / Market order / GFD / cash T+1 / zero bar latency",
-            "Use the one constrained route whose lifecycle is implemented across all engines",
-        ),
-        RuntimeParityCheck(
-            "market_observation_semantics",
-            False,
-            "Imported OHLCV bars whose trade/quote construction is declared only by dataset "
-            "provenance",
-            "Completed bars built from sampled live QQQ quote mids plus target-ETF bid/ask quotes",
-            "Completed bars built from sampled live QQQ quote mids plus target-ETF bid/ask quotes",
-            "Replay input must reproduce the runtime quote-mid bar construction and bind that "
-            "provenance to the certified candidate",
-        ),
-        RuntimeParityCheck(
-            "filled_entry_count",
-            True,
-            "Counts successful virtual buy fills per session",
-            "Counts successful virtual buy fills per session",
-            "Counts distinct provider execution-backed buy order ids from the durable account ledger",
-            "Provider execution identity makes the distinct entry ledger exact across restart",
-        ),
-        RuntimeParityCheck(
-            "holding_time_provenance",
-            True,
-            "Elapsed whole minutes from deterministic virtual fill time",
-            "Elapsed whole minutes from virtual fill time",
-            "Elapsed whole minutes from the first provider execution of the active long holding",
-            "Actual provider execution time is persisted and reconciled to current inventory",
-        ),
-        RuntimeParityCheck(
-            "execution_timing_and_fill_economics",
-            False,
-            "Next causal bar open plus modeled spread/slippage, fill fraction, and volume cap",
-            "First causal quote plus modeled spread/slippage and fill fraction",
-            "Provider execution quantity, price, fees, and timestamp are durably recorded, but broker "
-            "fill behavior still differs from replay's virtual fill assumptions",
-            "Live provider fills cannot certify replay's virtual fill economics as identical",
-        ),
-        RuntimeParityCheck(
-            "autonomous_exit_lifecycle",
-            False,
-            "Retries modeled unfilled exits and may continue/reverse after a confirmed exit",
-            "Retries modeled unfilled exits and may continue/reverse after a confirmed exit",
-            "Blocks behind one exit until terminal order plus inventory reconciliation; cancelled "
-            "exits may retry and confirmed exits may continue/reverse",
-            "The shared lifecycle must be exercised against provider-observed partial, cancelled, "
-            "and filled orders before certification",
-        ),
-        RuntimeParityCheck(
-            "provider_order_confirmation_contract",
-            False,
-            "No provider order placement",
-            "No provider order placement",
-            "Explicit placement review bypass is implemented against a pinned discovery contract; "
-            "cancellation still requires confirmation and provider-observed qualification is missing",
-            "Qualify the bounded standing-session workflow with the provider; automatic cancellation "
-            "is not supported by the observed contract",
-        ),
-    )
-    return RuntimeParityAssessment(
-        schema_version=RUNTIME_PARITY_SCHEMA_VERSION,
-        contract_fingerprint=contract.fingerprint,
-        scope="bounded-autonomous-tqqq-sqqq-v1",
-        checks=checks,
-    )

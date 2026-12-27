@@ -75,7 +75,7 @@ def check_worker(executable: Path | None) -> None:
         try:
             require(not launch()["research"]["running"], "Fresh worker automatically resumed research")
             require(request("research_paper_start", PAPER)["running"] is True, "Packaged paper did not start")
-            deadline = time.monotonic() + 45
+            deadline = time.monotonic() + 90
             while True:
                 current = status()
                 if current["research"]["phase"] == "Demo complete":
@@ -84,7 +84,7 @@ def check_worker(executable: Path | None) -> None:
                 require(time.monotonic() < deadline, "Packaged demo timed out")
                 time.sleep(.5)
             paper = current["research"]["paper"]
-            require(paper["fill_count"] == 4 and paper["closed_trades"] == 2, "Packaged demo fills are incomplete")
+            require(paper["fill_count"] == 12 and paper["closed_trades"] == 6, "Packaged demo fills are incomplete")
             require(not paper["active"] and paper["pending_count"] == 0 and paper["position_count"] == 0,
                     "Completed demo retained virtual orders or positions")
             journal = check_journal(directory, paper)
@@ -121,7 +121,7 @@ def check_worker(executable: Path | None) -> None:
             recovered = read_journal(directory / "agent-paper.db", session_id=crash_paper["session_id"])
             require(recovered["fill_count"] >= crash_paper["fill_count"], "Crash lost committed paper fills")
             shutdown()
-            print(f"PASS {label}: 4 fills, equity {paper['equity']}; journal/CSV, Stop, restart, crash, exit", flush=True)
+            print(f"PASS {label}: 12 fills, equity {paper['equity']}; journal/CSV, Stop, restart, crash, exit", flush=True)
         finally:
             if process is not None and process.poll() is None:
                 try:

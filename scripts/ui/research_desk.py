@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from grande_alpha.ui.agent_card import AgentCard
-from grande_alpha.ui.agent_desk import ActivityDelegate, PacificAxis
+from grande_alpha.ui.agent_desk import ActivityDelegate, DollarAxis, PacificAxis
 from grande_alpha.ui.themes import color
 
 ROLES = (("NOVA", "STOCKS", "#24b6c4"), ("ORIN", "CRYPTO", "#51b18a"),
@@ -78,6 +78,8 @@ class ResearchDesk(QWidget):
         self._activity_detail: QDialog | None = None
         self._times, self._values = [], []
         self._range = "all"
+        self._live = False
+        self._waiting = ""
         self._desk_width = 1100
         self.cards, self.stages = {}, {}
         layout = QVBoxLayout(self)
@@ -100,7 +102,8 @@ class ResearchDesk(QWidget):
         self.middle.setSpacing(12)
         self.chart_panel, chart_box = panel()
         chart_heading = QHBoxLayout()
-        chart_heading.addWidget(label("VIRTUAL EQUITY", "sectionTitle"), 1)
+        self.chart_title = label("EQUITY HISTORY", "sectionTitle")
+        chart_heading.addWidget(self.chart_title, 1)
         self.range_group = QButtonGroup(self)
         for text, key in (("1H", "1h"), ("1D", "1d"), ("ALL", "all")):
             button = QPushButton(text)
@@ -113,14 +116,14 @@ class ResearchDesk(QWidget):
         chart_box.addLayout(chart_heading)
         self.source = label("Paper · not started", "metricCaption")
         chart_box.addWidget(self.source)
-        self.chart = pg.PlotWidget(axisItems={"bottom": PacificAxis(orientation="bottom")})
+        self.chart = pg.PlotWidget(axisItems={"left": DollarAxis("left"), "bottom": PacificAxis("bottom")})
         self.chart.setMinimumSize(0, 170)
         self.chart.setMaximumHeight(190)
         self.chart.setMouseEnabled(x=False, y=False)
         self.chart.setMenuEnabled(False)
         self.chart.hideButtons()
         self.chart.showGrid(x=False, y=True, alpha=.12)
-        self.chart.getAxis("left").setWidth(65)
+        self.chart.getAxis("left").setWidth(80)
         self.curve = self.chart.plot([], [])
         self.empty_chart = label("Start paper to see virtual equity", "chatEmpty")
         self.empty_chart.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -128,6 +131,11 @@ class ResearchDesk(QWidget):
         chart_box.addWidget(self.empty_chart)
         chart_box.addWidget(self.chart)
         self.chart.hide()
+        self.live_heading, self.live_text = label("", "dialogTitle"), label("", "settingsDescription")
+        for text in (self.live_heading, self.live_text):
+            chart_box.addWidget(text)
+            text.hide()
+        chart_box.addStretch()
         self.activity_panel, activity_box = panel()
         activity_box.addWidget(label("ACTIVITY", "sectionTitle"))
         self.activity = QTableWidget(0, 2)
@@ -148,10 +156,13 @@ class ResearchDesk(QWidget):
         self.activity.itemClicked.connect(self._show_activity_detail)
         self.activity.itemActivated.connect(self._show_activity_detail)
         self.activity.horizontalHeader().setMinimumSectionSize(0)
+        self.activity.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         activity_box.addWidget(self.activity)
+        activity_box.addStretch()
         layout.addLayout(self.middle)
 
-        layout.addWidget(label("YOUR TEAM", "sectionTitle"))
+        self.team_title = label("YOUR TEAM", "sectionTitle")
+        layout.addWidget(self.team_title)
         self.team_grid = QGridLayout()
         self.team_grid.setSpacing(4)
         for name, role, accent in ROLES:
@@ -236,7 +247,7 @@ class ResearchDesk(QWidget):
             if self._activity_detail is dialog:
                 self._activity_detail = None
         dialog.finished.connect(finished)
-        dialog.open()
+        dialog.show()  # Not modal: STOP must stay within reach.
 
     def record_event(self, kind: str, text: str, at: str = "") -> None:
         row = 0
@@ -291,7 +302,7 @@ class ResearchDesk(QWidget):
         prefix = "Last reported · " if not reachable and paper else "Saved · " if paper and not paper.get("active") else ""
         self.source.setText(prefix + source
                             + (" · stale marks" if paper.get("stale_marks") else ""))
-        self.source.setToolTip("Recent marks, up to 160 saved points. Paper results are not real returns. "
+        self.source.setToolTip("The whole session in up to 160 points. Paper results are not real returns. "
                                + str(paper.get("observed_at", "")))
         points = []
         for item in paper.get("equity_history") or []:
@@ -306,14 +317,14 @@ class ResearchDesk(QWidget):
             except (ValueError, TypeError, KeyError, OverflowError):
                 continue
         self._times, self._values = [p[0] for p in points], [p[1] for p in points]
+        self._waiting = "Waiting for first cycle" if paper else "Start paper to see virtual equity"
         self._render_history()
-        self.empty_chart.setText("Waiting for first cycle" if paper else "Start paper to see virtual equity")
         running = reachable and research.get("running") is True
         statuses = desk.get("team_status") or {}
         ai_working = any(str(s).startswith("Analyzing") for s in (desk.get("analysis_status") or {}).values())
         for name, card in self.cards.items():
             stage = str(statuses.get(name, "Idle"))
-            shown = ("Unavailable" if not reachable else
+            shown = ("Unavailable" if not reachable and research else "Not started" if not reachable else
                      "AI unavailable · point here for the reason" if "AI unavailable" in stage else stage)
             if name == "VELA" and running and ai_working:
                 shown = "AI analyzing"
@@ -325,6 +336,19 @@ class ResearchDesk(QWidget):
                 card.stop_motion()
             else:
                 card.set_activity(working, handoff=running and name in handoffs)
+
+    def show_live(self, heading: str = "", text: str = "") -> None:
+        """While a live session runs, what it does takes the place of the paper figures, which would only be dashes."""
+        self._live = bool(heading)
+        for widget in (*self.metric_cards, *self.range_group.buttons(), self.source, self.team_title, *self.cards.values()):
+            widget.setVisible(not self._live)
+        self.chart_title.setText("LIVE SESSION" if self._live else "EQUITY HISTORY")
+        self.live_heading.setText(heading)
+        self.live_text.setText(text)
+        for widget in (self.live_heading, self.live_text):
+            widget.setVisible(self._live)
+        self.activity.setFixedHeight(420 if self._live else 220)
+        self._render_history()
 
     def _set_range(self, selected: str) -> None:
         self._range = selected
@@ -340,8 +364,11 @@ class ResearchDesk(QWidget):
             self.curve.setFillLevel(min(values) - max(.01, (max(values) - min(values)) * .1))
         self.curve.setData(times, values, symbol="o" if len(values) == 1 else None,
                            symbolSize=5, symbolBrush=color("#1ca97a"))
-        self.chart.setVisible(bool(values))
-        self.empty_chart.setVisible(not values)
+        if values:  # A flat line needs no thousandths of a dollar.
+            self.chart.getViewBox().setLimits(minYRange=max(.02, abs(values[-1]) * .001))
+        self.empty_chart.setText(self._waiting)
+        self.chart.setVisible(bool(values) and not self._live)
+        self.empty_chart.setVisible(not values and not self._live)
 
     def apply_theme(self) -> None:
         self.chart.setBackground(color("#ffffff"))

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from html import escape
 from pathlib import Path
 from typing import Any
 
 from grande_alpha.execution.equity_execution import CASH_FUND_YIELD
-from grande_alpha.execution.worker_status import disconnected_worker_status, outdated_worker
+from grande_alpha.execution.worker_ipc import WorkerNotRunning
+from grande_alpha.execution.worker_status import disconnected_worker_status, leftover_text, outdated_worker
 from grande_alpha.ui.research_desk import money
 from grande_alpha.ui.session_components import display_value
 from grande_alpha.ui.session_panels import SIGN_IN_PROMPT
@@ -64,7 +65,7 @@ class SessionStatus:
         except Exception as error:
             if epoch != self._status_epoch:
                 return
-            status = await asyncio.to_thread(disconnected_worker_status, self.data_dir)
+            status = await asyncio.to_thread(disconnected_worker_status, self.data_dir, absent=isinstance(error, WorkerNotRunning))
             if epoch != self._status_epoch:
                 return
             self._apply_disconnected_status(status)
@@ -73,6 +74,10 @@ class SessionStatus:
         finally:
             self._status_in_flight = False
             self._refresh_controls()
+
+    def _idle(self, status: dict[str, Any]) -> bool:
+        """Whether nothing can be running or open, which is calm. After a STOP, only a worker's answer is."""
+        return status.get("control_record") == "missing" or status.get("idle") is True and not self._stop_requested
 
     def _apply_disconnected_status(self, status: dict[str, Any]) -> None:
         was_reachable = self._status.get("worker_reachable") is True
@@ -90,9 +95,11 @@ class SessionStatus:
         age = self._age_text(self._last_status_at)
         previous = f"Last worker response {age}. " if age is not None else ""
         guidance = previous + status["guidance"]
-        first_run = status.get("control_record") == "missing" and self._last_status_at is None
+        first_run = self._last_status_at is None and self._idle(status) and not status.get("held")
         self._set_status_notice("○ Not started yet · open session setup to begin" if first_run else "Worker unavailable · " + (
-            "local stop saved" if status.get("local_stop_recorded") is True else "trading unverified"
+            "an order is unresolved" if status.get("order_unresolved") is True else
+            "a holding is not managed" if status.get("held") else
+            "trading unverified" if status.get("local_stop_recorded") is not True else "local stop saved"
         ), attention=not first_run)
         self.status_notice.setToolTip(guidance)
         self.recovery_detail.setText(guidance)
@@ -101,8 +108,10 @@ class SessionStatus:
         self._update_monitor(self._last_worker_status, str(self._last_worker_status.get("phase", "")))
         self.monitor_summary.setText(previous + status["guidance"])
         self.monitor_cycle.setText("Last reported: " + self.monitor_cycle.text())
-        self.monitor_cycle_time.setText("Unverified — " + self.monitor_cycle_time.text())
+        self.monitor_cycle_time.setText("Unverified — " + told if (told := self.monitor_cycle_time.text()) else "")
         self.monitor_data.setText("Last reported: " + self.monitor_data.text())
+        self._show_live(status.get("local_stop_recorded") is not True and (  # A new window knows it only from the records.
+            self._last_worker_status.get("running") is True or status.get("recorded_running") is True))
         self._apply_responsive_layout(self.width())
         if was_reachable:
             self._log("warning", "Worker is unreachable; trading and broker state are unverified.")
@@ -162,11 +171,9 @@ class SessionStatus:
         else:
             self.account_card.value.setText("Not connected")
         if connected:
-            self.connect_detail.setText(
-                f"Worker connected{f' to {account}' if account else ''}."
-            )
+            self.connect_detail.setText(f"Connected to Robinhood{f' account {account}' if account else ''}.")
         else:
-            self.connect_detail.setText("Worker reachable; no broker connection was reported.")
+            self.connect_detail.setText("Not connected to Robinhood.")
         error = str(status.get("error") or "")
         self._render_research_status(status.get("research"))
         if outdated := outdated_worker(status):
@@ -188,12 +195,18 @@ class SessionStatus:
             self.coverage_card.value.setText("Awaiting first cycle")
             self.coverage_card.setToolTip("The worker has not reported a completed data snapshot.")
         self._update_monitor(status, phase)
+        self._show_live(running)
         if running != was_running or was_offline:
             self._apply_responsive_layout(self.width())
         if was_offline:
             self._log("info", "Worker status is available again. Review the session before another Start.")
-        if phase != previous_phase and previous_phase is not None:
-            self._log("info", f"Worker phase: {phase}")
+        order = (status.get("last_cycle") or {}).get("order")
+        if order and order != self._logged_order:
+            sent = datetime.fromisoformat(order["at"]).astimezone().strftime("%b %d at %I:%M %p")
+            self._log("info", f"Order sent on {sent}: {order['text']}. Check the fill in the Robinhood app.")
+        self._logged_order = order
+        if phase != previous_phase and previous_phase is not None:  # After the order: it went out before a stop.
+            self._log("info", f"Status: {phase}")
         if error and error != previous_error:
             self._show_error(self._session_end(status) or f"Worker reported: {error}")
         refused = self._refused_order(status)
@@ -203,6 +216,10 @@ class SessionStatus:
                                  "if this lasts, look at the account in the Robinhood app.")
         self._refusal_day = day or (self._refusal_day if running else "")
         self._refresh_controls()
+
+    def _show_live(self, live: bool) -> None:
+        self.desk.show_live(*((self.monitor_cycle.text(), "\n\n".join(filter(None, (
+            self.monitor_cycle_time.text(), self.monitor_data.text(), self.monitor_summary.text())))) if live else ()))
 
     def _update_monitor(self, status: dict[str, Any], phase: str) -> None:
         running = status.get("running") is True
@@ -222,21 +239,21 @@ class SessionStatus:
             self.monitor_data.setText("Broker market data not requested")
             return
         if not running:
-            self.monitor_summary.setText(self._session_end(status) or "Start a session to monitor it here.")
+            self.monitor_summary.setText(" ".join(filter(None, (self._session_end(status), leftover_text(status))))
+                                         or ("No session is running. This was its last check." if isinstance(cycle, dict) and cycle
+                                             else "Start a session to monitor it here."))
         elif phase == "Waiting for market":
             self.monitor_summary.setText(
-                "Waiting for the supported market window. The worker stays active but does not "
-                "request a strategy snapshot or submit orders while the market is closed."
+                "The market is closed. GRANDE stays ready, but reads no prices and sends no orders until it opens."
             )
         else:
             self.monitor_summary.setText(
-                "The worker checks current data against the approved allocation and limits. "
-                "Use STOP to block further automatic submissions."
+                "GRANDE compares new prices with the rules and limits you approved. STOP prevents new orders."
             )
 
         if isinstance(cycle, dict) and isinstance(cycle.get("status"), str):
             labels = {
-                "NO_TICKET": "No portfolio change needed",
+                "NO_TICKET": "Nothing to buy or sell",
                 "THESIS_NOT_VALID": "Entry skipped — research condition not met",
                 "BELOW_MINIMUM": "No order — below the minimum size",
                 "RISK_BLOCKED": "Risk controls blocked an order",
@@ -249,6 +266,9 @@ class SessionStatus:
                 "BUSY": "A strategy check is already in progress",
             }
             label = labels.get(cycle["status"], "Strategy check completed")
+            if cycle["status"] in {"NO_TICKET", "HOLDING_WITHOUT_DATA"} and (
+                    status.get("data_coverage") or {}).get("collecting_prices") is True:
+                label = "Collecting 30 minutes of QQQ prices; no TQQQ or SQQQ is bought before that"
             self.monitor_cycle.setText(label)
             cycle_time = self._age_text(cycle.get("at"))
             reasons = "; ".join(str(reason) for reason in cycle.get("reasons") or ())
@@ -265,15 +285,19 @@ class SessionStatus:
                 + ("If Robinhood asks you to approve this order, approve or cancel it in the Robinhood app: until it ends, "
                    "GRANDE sends no other order, not even a sale. If you cancel it, GRANDE sends it again while it is still "
                    "due; press STOP first to prevent that. " if cycle["status"] == "WAITING_ON_ORDER" else "")
+                + ("GRANDE recorded these holdings: " + (", ".join(
+                    f"{quantity:.6f} {symbol}" for symbol, quantity in cycle["holdings"].items() if round(quantity, 6)) or "none")
+                   + ". " if "holdings" in cycle else "")
+                + (f"Last order: {cycle['order']['text']}. " if cycle.get("order") else "")
                 + f"Last check {cycle_time}. "
                 + (
-                    "The broker response is not a fill confirmation."
+                    "Robinhood's answer does not confirm a fill."
                     if cycle.get("submitted") is True
-                    else "No order submission was reported for this check."
+                    else "This check sent no order."
                 )
             )
         else:
-            self.monitor_cycle.setText("No cycle reported yet")
+            self.monitor_cycle.setText("No check yet")
             self.monitor_cycle_time.setText("")
 
         data_time = self._age_text(status.get("last_data_at"))
@@ -281,9 +305,9 @@ class SessionStatus:
         self.monitor_data.setText(
             "This computer's clock is slow, so current quotes cannot be used. Synchronize it now."
             if isinstance(coverage, dict) and coverage.get("clock_slow") is True
-            else "No market snapshot reported yet"
+            else "No prices read yet"
             if data_time is None
-            else f"Latest snapshot {data_time}"
+            else f"Prices read {data_time}"
         )
 
     @staticmethod
@@ -338,8 +362,12 @@ class SessionStatus:
         self.connect_button.setEnabled(can_connect)
         if getattr(self, "_connect_action", None) is not None:
             self._connect_action.setEnabled(can_connect)
-        self.refresh_status_button.setEnabled(not self._status_in_flight and not self._exit_in_flight)
-        self.connect_button.setText("Connecting…" if self._connecting else "Connected" if connected else "Connect Robinhood")
+        self.refresh_status_button.setEnabled(not self._exit_in_flight)  # Not during a check: it would flicker.
+        self.connect_button.setText("Connecting…" if self._connecting else "Connect again" if connected else "Connect Robinhood")
+        if self.connect_button.objectName() != (name := "" if connected else "primary"):
+            self.connect_button.setObjectName(name)
+            self.connect_button.style().unpolish(self.connect_button)
+            self.connect_button.style().polish(self.connect_button)
         if self._connecting and not running:
             self.connect_detail.setText(SIGN_IN_PROMPT)
             self._set_status_notice("○ Connecting · finish signing in to Robinhood in your browser")
@@ -361,7 +389,7 @@ class SessionStatus:
         paper_active = isinstance(paper, dict) and paper.get("active") is True
         self.paper_start_button.setEnabled(self._can_start_paper())
         self.paper_stop_button.setEnabled(paper_active and not self._paper_busy and not transition_busy)
-        self.desk_start_button.setEnabled(not paper_active and not transition_busy)
+        self.desk_start_button.setEnabled(not paper_active and can_connect)
         self.desk_stop_button.setEnabled(self.paper_stop_button.isEnabled())
         # Stop remains visible and actionable even when status probing failed. It never starts a worker.
         self.stop_button.setEnabled(not self._stop_in_flight and not self._exit_in_flight)
@@ -390,18 +418,27 @@ class SessionStatus:
             active = trading or report.get("running") is True
             ended = not active and bool(self._session_end(self._status))
             refused = bool(self._refused_order(self._status))
+            behind = not active and bool(leftover_text(self._status))
+            since = (self._status.get("last_cycle") or {}).get("unread_since")
+            silent = (trading and self._status.get("phase") == "Running" and bool(since)  # Not while the market is closed.
+                      and datetime.fromisoformat(self._status["last_cycle"]["at"]) - datetime.fromisoformat(since)
+                      > timedelta(minutes=5))
             self._set_status_notice(
                 "● Trading · Robinhood refuses an order · check session details" if refused else
+                "● Trading · Robinhood cannot be reached · check session details" if silent else
                 f"● Trading · {self._status.get('phase') or 'Running'}" if trading else
-                f"● {mode} · {report.get('phase') or 'Running'}" if report.get("running") is True else
+                # Between two checks a paper session is "Waiting", which looks like a stop.
+                f"● {mode} · {'Running' if report.get('phase') in {None, '', 'Working', 'Waiting'} else report['phase']}" if report.get("running") is True else
                 "○ Trading ended by itself · check session details" if ended else
+                "○ Trading stopped · an order is unresolved · check session details" if behind and self._status["order_unresolved"] else
+                "○ Trading stopped · a holding is not managed · check session details" if behind else
                 "○ Paper error · check session details" if paper and report.get("phase") == "Error" else
                 "○ Paper ended · Robinhood disconnected, results saved" if paper and report.get("phase") == "Disconnected" else
                 "○ Demo complete · paper saved" if paper.get("source") == "demo" and report.get("phase") == "Demo complete" else
                 "○ Paper stopped · saved" if paper.get("session_id") else
                 "○ Connected · trading stopped" if self._status.get("connected") is True else
                 "○ Worker ready · broker not connected",
-                attention=ended or refused or not active and bool(paper) and report.get("phase") in {"Error", "Disconnected"},
+                attention=ended or refused or silent or behind or not active and bool(paper) and report.get("phase") in {"Error", "Disconnected"},
             )
         if self._status.get("worker_reachable") is False:
             self.research_status.setText("Research and paper status unverified · worker unreachable")

@@ -34,22 +34,24 @@ Keep credentials in Windows Credential Manager, not a JSON file or a Git commit.
 ## Agent desk and paper trading
 
 The Agent desk shows **virtual** equity, paper P&L, simulated fills, closed-trade win rate, a chart
-of recent marks, recent activity and six research modules: NOVA (stocks), ORIN (crypto), VELA
+of the whole session, recent activity and six research modules: NOVA (stocks), ORIN (crypto), VELA
 (analysis), KADE (data checks), RUNE (paper fills) and ZARA (portfolio). **STOP** stays visible while
 the desk scrolls.
 
 **Start paper** opens the Paper setup tab with editable $1,000 starting cash and $100 per entry.
 These defaults apply only to virtual money. With broker quotes, each entry can use at most 40% of the
-starting cash. Press **Start virtual paper** to run the synthetic demo,
+starting cash. Press **Start virtual paper** to run the synthetic demo for a minute,
 or choose broker quotes after Connect. With one eligible account, quote-only paper needs no
 live-session Review or financial approval; it never changes live trading authority. Multiple
 eligible accounts need an explicit account choice in broker setup. **Stop paper** keeps the virtual
-journal.
+journal. Paper trading and a live session cannot run at the same time: Review for a live session stops a
+running paper session and keeps its journal. Paper uses test rules of its own, not the
+[ETF rule](#broker-session) or the rule for stocks, so its results say nothing about a live session.
 
 **Repeat** applies only to the synthetic demo and clears when you switch to broker quotes. Demo
 fills and chart marks use a fixed **Demo time** clock; the journal's session picker shows when the
-run was actually started, and Activity uses the actual run time. A repeated demo reuses the same
-synthetic price path, so its results are a workflow check, not strategy evidence.
+run was actually started, and Activity uses the actual run time. The demo's prices are random numbers, the same in
+every run. No rule can predict them: gains are luck, and the costs of trading add up when the demo repeats.
 
 Select an **Activity** update to read and copy its full message. **Session details** contains full
 status, guidance, data coverage and the control log. **View → Switch light / dark** changes the
@@ -135,19 +137,23 @@ Live sessions work only in an active Robinhood **cash** account that allows Agen
 refuses any other type, including margin and limited margin, because every order would be blocked.
 Money from a sale can be spent again once it settles, normally on the next trading day.
 
-Open **Session → Broker session setup** and follow **Connect account → Set limits → Review → Start**.
+Connecting lets GRANDE read data of all your Robinhood accounts, not only of the one that you choose. It uses
+only the list of accounts and what the chosen account needs, and it can trade only there.
+
+Open **Session → Broker session setup** and follow **Connect → Set limits → Review → Start**.
 Choose your own account, allowed symbols, order and exposure caps, daily loss amount and recovery
-policy; the candidate template leaves financial limits unfilled. You may approve outside market
+policy; a new setup file leaves financial limits unfilled. The orders per day and the daily traded
+amount stop purchases: a sale counts toward them, but is never held back by them. You may approve outside market
 hours, but an order still needs a supported regular session, fresh broker data, broker permission
 and intact risk controls.
 
-**New session** opens a form; no candidate file has to be written by hand. Its clearly labelled
+**New session** opens a form; no setup file has to be written by hand. Its clearly labelled
 example uses $10 per order, $100 total exposure, $200 daily traded amount, a $5 daily loss stop,
 five orders per day and one per minute, with manual loss recovery and a one-hour window. These are
 illustrative settings, not personalized risk advice or a guarantee that losses cannot exceed the
 stop. The stop acts when GRANDE's result falls by that amount from its highest point since the last
 check of the previous trading day, so it can act on a day that is still ahead. Fill your exact
-account and allowed symbols, check the Strategy tab, and save the candidate.
+account and allowed symbols, check the Strategy tab, and save the setup.
 
 The list of allowed symbols is what turns the live rules on. It is empty in a new setup, also after
 **Fill example**, and a setup without symbols cannot be reviewed or started. TQQQ and SQQQ turn on the ETF
@@ -155,27 +161,57 @@ rule, a stock the earnings rule. GRANDE only watches QQQ and never buys it. **ST
 again. `session revoke` in the command line also withdraws the stored approval. It needs GRANDE's background
 worker, so run it before **Stop and exit**, or run `session connect` first. Neither one sells what GRANDE holds.
 
-**Edit setup** reopens a draft or complete candidate and saves a new copy. Unfilled fields remain
-blank; incomplete candidates cannot reach Review or Start. Preparing a file works while disconnected.
+**The ETF rule** compares the price of QQQ with its price two hours earlier, or with the first price of the day or
+since the session last had no prices for more than 15 minutes. GRANDE buys TQQQ when QQQ has risen by at least
+0.3 %, and SQQQ when it has fallen by as much. It keeps the fund until the move has turned around. While the move
+is smaller than 0.3 %, it adds nothing. After two days it sells the fund at the next check in market hours, so a
+fund bought before a weekend can be held for four days. If the move is still at least 0.3 %, it buys the fund again.
+The first 30 minutes of a session, of each trading day, and after such a gap in the prices, only collect prices: no
+fund is bought then, and a sale that follows from the rule waits too. A stock is bought only after 30 minutes of its
+own prices.
+
+**Edit setup** reopens a draft or complete setup and saves a new copy. Unfilled fields remain
+blank; an incomplete setup cannot reach Review or Start. Preparing a file works while disconnected.
 The setup panel displays saved limits; **Edit setup** is the one place to change them. Cancelling
-the editor preserves the loaded candidate and its review. Saving a changed copy clears the review.
+the editor preserves the loaded setup and its review. Saving a changed copy clears the review.
 
 **Single stocks.** GRANDE trades TQQQ and SQQQ by itself, but never picks a stock by itself. It buys an
 allowed stock only after a report in which the company earned much more than analysts expected, and
-only if you enter that report with `data earnings import-event` in the command line. The entry is a file
-that must name the saved estimate and the saved result by their codes. The guides do not explain that
-file, so do not count on GRANDE to buy a stock. The estimate has to be saved before the report comes out:
-a session does that only during market hours, and only with an Alpha Vantage key stored before Start.
+only if you enter that report:
 
-With the example limits, GRANDE buys and keeps a stock only while its price is at least 0.2 % above the
-price after the report in your entry, and the report is at most three days old, weekends included.
-Otherwise a running session sells it, even if the maximum holding time is longer. **Session details**
+1. Store a free [Alpha Vantage](https://www.alphavantage.co/support/#api-key) key once, before Start:
+   `.\grande.ps1 cli data earnings key-set`. It allows 25 requests in 24 hours and each stock needs two a day,
+   so allow at most six stocks; with more, some results can arrive hours late.
+2. Run a session with the stock in its list during market hours on the last trading day before the report comes
+   out. It saves the analysts' estimate and the price. Neither can be added later, and prices are kept for only
+   seven days.
+3. Run it again in the market hours after the report. It saves the result once Alpha Vantage lists it, and
+   asks about once per trading day.
+4. Enter the time at which the company published the report, with its UTC offset (`-05:00` for New York in
+   winter, `-04:00` in summer):
+
+```powershell
+.\grande.ps1 cli data earnings add-report --symbol AAPL --announced-at 2026-10-29T16:30-04:00
+```
+
+The command shows the estimate, the result and the prices before and after the report that it found, or
+says what is missing. The running session uses the entry from its next check. To correct the time, enter the
+report again. If GRANDE finds no result for the new time, the earlier entry stays in use. If it finds the
+result but no estimate or price, the earlier entry is dropped, and a running session sells the stock.
+
+With the example limits, the result must beat the estimate by at least 1 % of the share price, such as $2.50
+for a stock at $250. Few reports do. GRANDE buys the stock only while its price is at least 0.2 % above the
+price after the report in your entry, and the report is at most three days old, weekends included. A running session
+sells it when that rise is gone or the report is older, even if the maximum holding time is longer. **Session details**
 counts the entered reports as events, even those that are too old or too weak to buy on. All stocks
 together can take at most the smaller of the stock and sector fractions, 40 % of the account in a new
-setup, because GRANDE does not know the sectors and treats all stocks as one.
+setup, because GRANDE does not know the sectors and treats all stocks as one. A stock that GRANDE holds keeps its
+place; another one is bought only with what is left. A stock is bought only while its volatility is below 80 % of the
+maximum in the setup, and sold when it is above the maximum.
 
-**Session details** shows the latest strategy check and when the worker last received a market
-snapshot. A broker response is not proof of a fill; check orders, fills, balances and positions
+**Session details** shows the latest strategy check, the last order, what GRANDE recorded as held, and when
+GRANDE last read prices. While a session runs, the desk shows the same in place of the paper figures. The activity log
+names each order; with **Check every** below three seconds it can leave some out. When Robinhood cannot be reached for more than five minutes, the desk shows an amber notice. A broker response is not proof of a fill; check orders, fills, balances and positions
 directly with Robinhood. Desktop Connect and paper startup never recover saved live intent; an
 unresolved running intent needs Stop and a new review.
 
@@ -213,10 +249,12 @@ The approval dialog, or the review in the command line, says what past prices sh
 that the session uses: neither the TQQQ/SQQQ rule nor the rule for stocks had a clear advantage over a
 steady holding of the same average size.
 
-The mixed runner stores one approval for an exact account, candidate, symbol universe, and limits
-until revoked. A candidate with other dates or limits needs a fresh approval. In the desktop, the
-approval dialog says that approving also withdraws the earlier one. In the command line, run
-`session revoke` first. After a crash or restart, only
+An approval holds only for the trading rule it was given for. After an update that changes the rule, as 0.27.0
+does, GRANDE asks for a new review and approval before it trades again.
+
+The mixed runner stores one approval for an exact account, setup, list of symbols, and limits
+until revoked. A setup with other dates or limits needs a fresh approval, and the question for it says
+that approving also withdraws the earlier one. After a crash or restart, only
 `session resume` in the command line continues the saved session. It may use the unchanged approval
 only after checking the durable ledger and account lease; it must not blindly repeat an uncertain
 order. Manual loss-stop recovery requires an explicit acknowledgement. A timed delay makes recovery
@@ -229,7 +267,8 @@ the broker connection, so that the order cannot be sent later; connect again to 
 broker's own order history shows the order never arrived, stop trading, connect the broker and run
 `session resolve-order` to list it (this needs the worker that `session connect` starts), then
 `session resolve-order <ref>` to record it as absent. The command checks broker orders and holdings
-again and refuses if any could be that order. It never cancels or resends anything, and the attempt
+again and refuses if any could be that order. From one day after the attempt, only an open order or changed
+holdings can stand in the way. It never cancels or resends anything, and the attempt
 still counts toward daily limits. The same command helps if Robinhood accepted an order but never lists
 it, from one day after it was sent.
 
@@ -287,7 +326,8 @@ while running intent is unresolved.
 
 The main **STOP** button can write a durable fence to an existing worker record when communication
 fails. **Local stop recorded** confirms that local fence, while worker activity, already-sent
-orders, and holdings remain unverified. A later connection requires a new review before Start.
+orders, and holdings remain unverified. If an order was still open or its outcome unknown, or if GRANDE still holds
+something that no session manages, the desk says so also after a restart. A later connection requires a new review before Start.
 Stop cannot create or repair a missing, corrupt, or incompatible control record; the app reports
 that failure. **Stop and exit** also attempts the fence after a cold disconnected launch
 and distinguishes an unconfirmed stop from a recorded fence.
@@ -327,8 +367,7 @@ are kept in the local inbox; view them with
 `.\grande.ps1 cli records notifications --unread`. They are not sent by email.
 `broker forget` removes the stored Robinhood sign-in once no worker is running; see
 [privacy](../PRIVACY.md) for each service contacted and how to remove its credentials.
-The app is free: it has no checkout, licence check or paid plan. Pro is a roadmap, shown by
-`config plans`; nothing is sold.
+The app is free: it has no checkout, licence check or paid plan.
 
 ## Safety and account responsibilities
 
@@ -362,7 +401,7 @@ source code, not verified live broker behavior.
 | Trade history from GRANDE's live fills or Robinhood CSV exports | Implemented; read-only | Check against a real export, including splits and transfers |
 | Daily trend state and fixed-rule comparison (CLI) | Implemented; research only | Successful real Yahoo download or your own price CSV; no edge demonstrated |
 | Decision log and later scoring (CLI) | Implemented; research only | User-supplied daily stock prices and enough forward decisions |
-| Mixed earnings-stock and TQQQ/SQQQ allocation | Implemented | No reliable advantage found on past prices; you enter each earnings report yourself |
+| Mixed earnings-stock and TQQQ/SQQQ allocation | Implemented | No reliable advantage found on past prices; you enter the time of each earnings report yourself |
 | Mixed background autonomous runner | Implemented in source | Exact provider behavior and deployment acceptance |
 | Named saved settings and backed-up flat-file upgrade | Implemented | Existing users must run the explicit upgrade |
 | Persistent, exact-scope mixed authorization | Implemented in source | Provider-observed account acceptance |

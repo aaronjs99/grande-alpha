@@ -6,7 +6,7 @@ import re
 
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFormLayout, QTableWidget
 
 # Every light color used by the stylesheet or by painted widgets, and its dark equivalent.
 DARK_COLORS = {
@@ -31,6 +31,7 @@ QWidget { color: #27343e; font-family: 'Segoe UI', 'Arial'; font-size: 10pt; }
 QMainWindow, QDialog, QMessageBox, QScrollArea, QWidget#agentCanvas { background: #f1f3f5; }
 QScrollArea { border: none; }
 QLabel { background: transparent; border: none; }
+QLabel:disabled { color: #929da4; }
 QToolTip { background: #ffffff; color: #27343e; border: 1px solid #d4dfe4; }
 
 QMenuBar { background: #ffffff; border-bottom: 1px solid #dce3e7; padding: 2px 5px; }
@@ -75,12 +76,13 @@ QPushButton#stopAgent:disabled { border-color: #e2e7eb; color: #929da4; }
 QPushButton#rangeButton { padding: 3px 8px; min-height: 15px; font-size: 8pt; }
 
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit { background: #f8fafb; border: 1px solid #d4dfe4; border-radius: 4px; padding: 7px; min-height: 20px; }
+QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled { background: #f0f2f4; color: #929da4; }
 QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus, QPlainTextEdit:focus, QTextEdit:focus { border-color: #246b9b; }
 QComboBox::drop-down, QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { border: none; background: transparent; width: 24px; }
 /* Triangles: a wedge that opens from the arrow's tip. */
 QComboBox::down-arrow, QAbstractSpinBox::down-arrow { width: 9px; height: 5px; background: qconicalgradient(cx: 0.5, cy: 1, angle: 0, stop: 0 transparent, stop: 0.175 transparent, stop: 0.18 #5a6a75, stop: 0.32 #5a6a75, stop: 0.325 transparent, stop: 1 transparent); }
 QAbstractSpinBox::up-arrow { width: 9px; height: 5px; background: qconicalgradient(cx: 0.5, cy: 0, angle: 180, stop: 0 transparent, stop: 0.175 transparent, stop: 0.18 #5a6a75, stop: 0.32 #5a6a75, stop: 0.325 transparent, stop: 1 transparent); }
-QComboBox QAbstractItemView { background: #ffffff; selection-background-color: #e0f2eb; selection-color: #17242c; }
+QComboBox QAbstractItemView { background: #ffffff; border: 1px solid #d4dfe4; outline: 0; selection-background-color: #e0f2eb; selection-color: #17242c; }
 QCheckBox { spacing: 8px; border: 1px solid transparent; }
 QCheckBox:focus { border-color: #246b9b; }
 QCheckBox::indicator:unchecked { background: #f8fafb; border: 1px solid #5f6f7a; border-radius: 3px; }
@@ -146,3 +148,19 @@ def fit_screen(window, width, height):
     """Open at this size, or smaller where the screen has no room for it and its title bar."""
     room = window.screen().availableGeometry()
     window.resize(min(width, room.width() - 20), min(height, room.height() - 50))
+
+
+def level_labels(form: QFormLayout, *, beside: bool) -> None:
+    """Centre each label on its field; Qt sets a label that stands beside a taller field too high."""
+    for row in range(form.rowCount()):
+        label, field = (form.itemAt(row, role) for role in (QFormLayout.ItemRole.LabelRole, QFormLayout.ItemRole.FieldRole))
+        if label is not None and field is not None and field.widget() is not None:
+            field.widget().ensurePolished()
+            level = beside and not field.hasHeightForWidth()  # A text that wraps has no height of its own.
+            label.widget().setMinimumHeight(field.sizeHint().height() if level else 0)
+
+
+def fill_width(table: QTableWidget, minimum: int) -> None:
+    """Give the first column whatever the others leave, so that the table ends where its frame does."""
+    rest = sum(table.columnWidth(column) for column in range(1, table.columnCount()))
+    table.setColumnWidth(0, max(minimum, table.viewport().width() - rest))

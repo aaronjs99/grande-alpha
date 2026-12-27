@@ -192,9 +192,12 @@ def assess_quality(
         for session_frames in grouped.values():
             first, last = session_frames[0].start, session_frames[-1].start
             opened, closed = session_bounds(first, market_hours)
-            starts_near_open = first.timestamp() <= opened.timestamp() + tolerance
-            ends_near_close = last.timestamp() >= closed.timestamp() - seconds - tolerance
-            complete_sessions += int(starts_near_open and ends_near_close)
+            late, early = (first - opened).total_seconds(), (closed - last).total_seconds() - seconds
+            edges = 0
+            if session_frames[0].causal_timestamp is None:  # Recorded quotes may start and end a little apart.
+                edges = max(0, round(late / seconds)) + max(0, math.ceil(early / seconds))
+            missing += edges
+            complete_sessions += int(not edges and late <= tolerance and early <= tolerance)
     coverage_pct = complete_sessions / len(grouped) * 100 if grouped else 0.0
     return DataQuality(
         aligned_bars=len(frames),

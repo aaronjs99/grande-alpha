@@ -6,6 +6,7 @@ never relabeled as a pre-report consensus snapshot.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -18,10 +19,13 @@ from pathlib import Path
 
 import httpx
 
+from grande_alpha.domain.policy import EASTERN
 from grande_alpha.execution.equity_execution import symbol_valid
 
 KEYRING_SERVICE = "GRANDE Alpha"
 KEYRING_ACCOUNT = "alpha_vantage_api_key"
+PROVIDER_BASIS = "alpha_vantage_eps_unspecified"  # Alpha Vantage does not name its accounting basis.
+MAX_PRICE_SPREAD_BPS = 20  # The middle of a wider quote is not a price; the example setup has the same limit.
 FAILED_REQUEST_BACKOFF = timedelta(hours=1)
 # A trading cycle waits for the refresh and has 30 seconds in all to read quotes and consider exits.
 REFRESH_SECONDS = 5
@@ -280,7 +284,7 @@ class EarningsObservationStore:
             for period in sorted(periods):
                 try:
                     self.normalize_fact(raw["sha256"], kind=kind, fiscal_period=period,
-                                        basis="alpha_vantage_eps_unspecified", currency="USD")
+                                        basis=PROVIDER_BASIS, currency="USD")
                 except ValueError:
                     continue
                 count += 1
@@ -313,60 +317,6 @@ class EarningsObservationStore:
                             (observation["sha256"], observation["provider"], observation["dataset"],
                              observation["symbol"], when.astimezone(UTC).isoformat(), payload))
 
-    def record_fact(self, fact: dict) -> str:
-        required = {"kind", "symbol", "fiscal_period", "basis", "currency", "value",
-                    "available_at", "source_sha256"}
-        if not isinstance(fact, dict) or set(fact) != required:
-            raise ValueError("Exact normalized earnings fact required")
-        if (fact["kind"] not in {"actual", "consensus"} or not symbol_valid(fact["symbol"])
-                or fact["currency"] != "USD" or not all(
-                    isinstance(fact[key], str) and fact[key].strip()
-                    for key in ("fiscal_period", "basis", "source_sha256"))):
-            raise ValueError("Invalid normalized earnings fact identity")
-        if (isinstance(fact["value"], bool) or not isinstance(fact["value"], (int, float))
-                or not math.isfinite(fact["value"])):
-            raise ValueError("Earnings fact value must be numeric")
-        available = datetime.fromisoformat(fact["available_at"])
-        if available.tzinfo is None or available.utcoffset() is None:
-            raise ValueError("Earnings fact availability must include an offset")
-        source = self.db.execute(
-            "SELECT dataset,symbol,observed_at,payload FROM earnings_observations WHERE sha256=?",
-            (fact["source_sha256"],),
-        ).fetchone()
-        expected = "EARNINGS" if fact["kind"] == "actual" else "EARNINGS_ESTIMATES"
-        if source is None or source["dataset"] != expected:
-            raise ValueError("Earnings fact is not bound to the required raw provider dataset")
-        if source["symbol"] != fact["symbol"]:
-            raise ValueError("Earnings fact symbol does not match its raw provider observation")
-        if available.astimezone(UTC) != datetime.fromisoformat(source["observed_at"]):
-            raise ValueError("Fact availability must equal its recorded provider observation")
-        payload = json.loads(source["payload"])
-        if fact["kind"] == "actual":
-            rows = payload.get("quarterlyEarnings", [])
-            matches = [row for row in rows if isinstance(row, dict)
-                       and row.get("fiscalDateEnding") == fact["fiscal_period"]]
-            field = "reportedEPS"
-        else:
-            rows = payload.get("estimates", [])
-            matches = [row for row in rows if isinstance(row, dict)
-                       and row.get("horizon") == "fiscal quarter"
-                       and row.get("date") == fact["fiscal_period"]]
-            field = "eps_estimate_average"
-        try:
-            provider_value = float(matches[0][field]) if len(matches) == 1 else float("nan")
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("Fact does not match a raw provider quarterly EPS row") from exc
-        if not math.isfinite(provider_value) or provider_value != float(fact["value"]):
-            raise ValueError("Fact does not match a raw provider quarterly EPS row")
-        canonical = json.dumps(fact, sort_keys=True, separators=(",", ":"), allow_nan=False)
-        digest = hashlib.sha256(canonical.encode()).hexdigest()
-        with self.db:
-            self.db.execute("INSERT OR IGNORE INTO earnings_facts VALUES(?,?,?,?,?,?,?,?,?)",
-                            (digest, fact["kind"], fact["symbol"], fact["fiscal_period"],
-                             fact["basis"], fact["currency"], float(fact["value"]),
-                             available.astimezone(UTC).isoformat(), fact["source_sha256"]))
-        return digest
-
     def normalize_fact(self, source_sha256: str, *, kind: str, fiscal_period: str,
                        basis: str, currency: str) -> str:
         source = self.db.execute(
@@ -397,11 +347,15 @@ class EarningsObservationStore:
             value = float(matches[0][field])
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError("Provider quarterly EPS value is missing or invalid") from exc
-        return self.record_fact({"kind": kind, "symbol": source["symbol"],
-                                 "fiscal_period": fiscal_period, "basis": basis,
-                                 "currency": currency, "value": value,
-                                 "available_at": source["observed_at"],
-                                 "source_sha256": source_sha256})
+        if currency != "USD" or not math.isfinite(value):
+            raise ValueError("Provider quarterly EPS value is missing or invalid")
+        fact = {"kind": kind, "symbol": source["symbol"], "fiscal_period": fiscal_period, "basis": basis, "currency": currency,
+                "value": value, "available_at": source["observed_at"], "source_sha256": source_sha256}
+        digest = hashlib.sha256(json.dumps(fact, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO earnings_facts VALUES(:digest,:kind,:symbol,:fiscal_period,:basis,:currency,"
+                            ":value,:available_at,:source_sha256)", fact | {"digest": digest})
+        return digest
 
     def verify_event(self, event: dict) -> bool:
         if not isinstance(event, dict) or not isinstance(event.get("source_id"), str):
@@ -438,8 +392,84 @@ class EarningsObservationStore:
         payload = json.dumps(event, sort_keys=True, separators=(",", ":"), allow_nan=False)
         with self.db:
             self.db.execute("INSERT INTO earnings_events(event_id,symbol,announced_at,payload) "
-                            "VALUES(?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET payload=excluded.payload",
+                            "VALUES(?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET payload=excluded.payload,"
+                            "announced_at=excluded.announced_at",
                             (event["event_id"], event["symbol"], event["announced_at"], payload))
+
+    def _withdraw(self, symbol: str, period: str, announced: datetime, result_at: str, reason: str) -> None:
+        """Refuse a report, and drop an earlier entry of it that has another time or a result corrected since."""
+        with self.db:
+            dropped = self.db.execute(
+                "DELETE FROM earnings_events WHERE event_id=? AND (announced_at<>? "
+                "OR json_extract(payload,'$.actual_available_at')<>?)",
+                (f"{symbol}:{period}", announced.isoformat(), result_at)).rowcount
+        raise ValueError(f"{symbol}: {reason}" + (". The earlier entry of this report no longer counts" if dropped else ""))
+
+    def add_report(self, symbol: str, announced: datetime, prices: Path) -> dict:
+        """Store the owner's report from the estimate, result and prices that live sessions have saved."""
+        if not symbol_valid(symbol) or announced.tzinfo is None or announced.utcoffset() is None:
+            raise ValueError("Give an exact symbol and the announcement time with its UTC offset")
+        announced = announced.astimezone(UTC)
+        published = announced.astimezone(EASTERN).date().isoformat()
+
+        def replies(dataset, comparison):
+            """Saved replies from before or after the announcement, the last seen first: content can return."""
+            return self.db.execute(
+                "SELECT sha256,observed_at,payload,COALESCE((SELECT MAX(checked_at) FROM earnings_response_checks "
+                f"WHERE sha256=replies.sha256 AND checked_at{comparison}?1),observed_at) AS seen "
+                f"FROM earnings_observations AS replies WHERE symbol=?2 AND dataset=?3 AND observed_at{comparison}?1 "
+                "ORDER BY seen DESC", (announced.isoformat(), symbol, dataset)).fetchall()
+
+        results = [(row, item["fiscalDateEnding"], item["reportedEPS"]) for row in replies("EARNINGS", ">=")
+                   for item in json.loads(row["payload"]).get("quarterlyEarnings", [])
+                   if isinstance(item, dict) and item.get("reportedDate") == published
+                   and item.get("reportedEPS") not in (None, "None")]
+        if not results:
+            raise ValueError(f"No result published on {published} has been saved for {symbol} since the announcement. "
+                             "Entries made before stay in use")
+        latest = results[0][1:]  # Alpha Vantage can correct a result. It counts from when it was first saved.
+        result, period, _value = min((found for found in results if found[1:] == latest), key=lambda found: found[0]["observed_at"])
+        facts = [None, self.normalize_fact(result["sha256"], kind="actual", fiscal_period=period, basis=PROVIDER_BASIS, currency="USD")]
+        for estimate in replies("EARNINGS_ESTIMATES", "<"):  # The last reply may lack this quarter.
+            with contextlib.suppress(ValueError):
+                facts[0] = self.normalize_fact(estimate["sha256"], kind="consensus", fiscal_period=period,
+                                               basis=PROVIDER_BASIS, currency="USD")
+                break
+        if facts[0] is None:
+            self._withdraw(symbol, period, announced, result["observed_at"],
+                           "No estimate for that quarter was saved before the announcement")
+        if not prices.is_file():
+            raise ValueError("No live session has saved prices yet")
+        values = [self.db.execute("SELECT value FROM earnings_facts WHERE fact_sha256=?", (fact,)).fetchone()[0]
+                  for fact in facts]
+        with contextlib.closing(sqlite3.connect(f"{prices.resolve().as_uri()}?mode=ro", uri=True)) as history:
+            def price(condition, *times):
+                return history.execute("SELECT quote_at,mid,spread_bps FROM quote_samples WHERE symbol=? AND "
+                                       f"spread_bps<={MAX_PRICE_SPREAD_BPS} AND {condition}", (symbol, *times)).fetchone()
+
+            before = price("quote_at<? ORDER BY quote_at DESC LIMIT 1", announced.isoformat())
+            after = price("quote_at>=? ORDER BY quote_at LIMIT 1", result["observed_at"])
+            latest = price("1 ORDER BY quote_at DESC LIMIT 1")
+        if before is None or after is None or latest[0] <= after[0]:
+            self._withdraw(symbol, period, announced, result["observed_at"],
+                           "A live session must have saved prices with a spread of at most 0.2 % in the week before the "
+                           "announcement and after the result")
+        half = latest[1] * latest[2] / 20_000
+        event = {
+            "event_id": f"{symbol}:{period}", "symbol": symbol, "announced_at": announced.isoformat(),
+            "actual_available_at": result["observed_at"],
+            "consensus_available_at": estimate["observed_at"],
+            "consensus_eps": values[0], "actual_eps": values[1],
+            **dict.fromkeys(("actual_basis", "consensus_basis"), PROVIDER_BASIS),
+            **dict.fromkeys(("actual_period", "consensus_period"), period),
+            **dict.fromkeys(("actual_currency", "consensus_currency", "price_currency"), "USD"),
+            "reference_price": before[1], "reference_at": before[0], "reference_available_at": before[0],
+            "post_price": after[1], "post_at": after[0], "post_available_at": after[0],
+            "bid": latest[1] - half, "ask": latest[1] + half, "quote_at": latest[0], "quote_available_at": latest[0],
+            "source_id": ":".join(("grande-alpha-earnings-v1", *facts)),
+        }
+        self.record_event(event)
+        return event
 
     def events_for_symbols(self, symbols: set[str]) -> list[dict]:
         if not symbols:

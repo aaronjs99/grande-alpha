@@ -35,7 +35,7 @@ from grande_alpha.research.trade_history import (
     save_closed_lots,
     trade_report,
 )
-from grande_alpha.ui.themes import fit_screen
+from grande_alpha.ui.themes import fill_width, fit_screen
 
 INTRODUCTION = (
     "“GRANDE's trades” shows the results and trading costs of GRANDE's own live orders, from the records on this PC.\n\n"
@@ -216,7 +216,10 @@ class TradeHistoryDialog(QDialog):
         report = trade_report(activity, history, self.group.currentData(), self._qqq, costs)
         headers, rows = report_table(report)
         self.table.setColumnCount(len(headers))
-        self.table.setHorizontalHeaderLabels(headers)
+        for column, header in enumerate(headers):
+            item = QTableWidgetItem(header)
+            item.setTextAlignment((Qt.AlignmentFlag.AlignRight if column else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter)
+            self.table.setHorizontalHeaderItem(column, item)
         self.table.setRowCount(len(rows))
         for row, values in enumerate(rows):
             for column, value in enumerate(values):
@@ -231,6 +234,7 @@ class TradeHistoryDialog(QDialog):
         # The first three columns fit the narrowest window; the rest scroll.
         for column, width in zip(range(len(headers)), (100, 90, 125, 115, 115, 100, 120, 115), strict=False):
             self.table.setColumnWidth(column, width)
+        fill_width(self.table, 100)
         self.notes.setPlainText("\n".join(report_notes(report, max_problems=200)))
         self._show_results(bool(rows))
 
@@ -249,6 +253,11 @@ class TradeHistoryDialog(QDialog):
             self.status.setText(f"Exported {count} closed lots to {target.name}")
         except (OSError, ValueError) as error:
             self.status.setText(f"Export was not saved: {str(error)[:1000]}")
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        if self.table.columnCount():
+            fill_width(self.table, 100)
 
     def _cancel_load(self):
         self._epoch += 1

@@ -11,7 +11,7 @@ from pathlib import Path
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings import _number, _time
 from grande_alpha.domain.policy import EASTERN
-from grande_alpha.research.portfolio_replay import replay
+from grande_alpha.research.portfolio_replay import in_regular_hours, replay
 from grande_alpha.strategy.mixed_portfolio import plan
 
 
@@ -41,6 +41,8 @@ def _validate_forward_frame(frame: dict) -> datetime:
         raise ValueError("Unmodeled corporate actions cannot enter forward evidence")
     result = plan(frame["request"])
     observed = _time(result["as_of"], "as_of")
+    if not in_regular_hours(observed):  # The record only grows, and one such frame would stop every report.
+        raise ValueError("Forward frames must be inside scheduled regular trading hours")
     if not isinstance(frame["theses"], dict) or any(type(value) is not bool for value in frame["theses"].values()):
         raise ValueError("Forward theses must be explicit booleans")
     quotes = frame["quotes"]

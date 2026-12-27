@@ -198,6 +198,7 @@ def plan(payload: Any) -> dict[str, Any]:
     seen = set()
     held = {symbol for symbol, amount in existing.items() if amount > RESIDUE_USD}
     wide = set()  # Only the spread fails: no reason to buy, but none to sell either.
+    fading = set()  # Its rise is under the minimum but not gone, or its volatility is over 80 % of the limit: kept, never added to.
     for row in earnings["results"]:
         symbol = row["symbol"]
         if symbol in seen:
@@ -205,32 +206,38 @@ def plan(payload: Any) -> dict[str, Any]:
         seen.add(symbol)
         if symbol in {"TQQQ", "SQQQ"}:
             raise ValueError("Leveraged ETFs cannot also be earnings-stock candidates")
-        only_wide = row["failed_thresholds"] == ["max_spread_bps"] and symbol in held
-        if symbol in exits or (row["status"] != "RESEARCH_CANDIDATE" and not only_wide):
+        failed = set(row["failed_thresholds"])
+        stays = (symbol in held and failed <= {"max_spread_bps", "min_momentum_bps"}
+                 and row["metrics"]["post_announcement_momentum_bps"] > 0)
+        if symbol in exits or (row["status"] != "RESEARCH_CANDIDATE" and not stays):
             exclusions[symbol] = exits.get(symbol, "EARNINGS_SCREEN_FAILED")
             continue
         if symbol not in risk:
             exclusions[symbol] = "MISSING_STOCK_RISK"
             continue
         _, vol, age = risk[symbol]
-        if age > policy.max_risk_age_days or vol > policy.max_daily_volatility:
+        # Bought only at 80 % of the limit, or the noise of the estimate would sell and buy a volatile stock all day.
+        calm = vol <= policy.max_daily_volatility*.8
+        if age > policy.max_risk_age_days or vol > policy.max_daily_volatility or not (calm or symbol in held):
             exclusions[symbol] = "STALE_OR_EXCESSIVE_STOCK_RISK"
             continue
-        metrics = row["metrics"]
-        limits = payload["earnings"]["thresholds"]
-        strength = min(3, metrics["price_scaled_surprise_bps"]/limits["min_surprise_bps"])
-        strength *= min(3, metrics["post_announcement_momentum_bps"]/limits["min_momentum_bps"])
+        # A move since the report or in QQQ decides whether to buy, not how much: each small change of it would be an order.
+        strength = min(3, row["metrics"]["price_scaled_surprise_bps"]/payload["earnings"]["thresholds"]["min_surprise_bps"])
         # A held stock with a wide quote keeps its share, so that the other holdings are not resized.
         scores[symbol] = strength * policy.volatility_floor/max(vol, policy.volatility_floor)
-        if only_wide:
+        if "max_spread_bps" in failed:
             wide.add(symbol)
+        elif failed or not calm:
+            fading.add(symbol)
     etf = {"bull": "TQQQ", "bear": "SQQQ"}.get(market["regime"])
-    etf_score = 0.0
-    if (etf is not None and etf not in exits and confidence >= policy.min_regime_confidence
+    etf_score, strong = 0.0, confidence >= policy.min_regime_confidence
+    # A held fund stays, but never grows, until the move turns around, and so does a stock until its rise is gone.
+    # With one threshold for buying and selling, a price that hovers around it would trade all day.
+    if (etf is not None and etf not in exits and (strong or etf in held)
             and (now-observed).total_seconds() <= policy.max_signal_age_seconds
             and volatility <= policy.max_daily_volatility):
         if spread <= policy.max_spread_bps:
-            etf_score = confidence * policy.volatility_floor/max(volatility, policy.volatility_floor)
+            etf_score = max(.6, policy.min_regime_confidence) * policy.volatility_floor/max(volatility, policy.volatility_floor)
         else:
             wide.add(etf)
     if etf and not etf_score:
@@ -238,20 +245,36 @@ def plan(payload: Any) -> dict[str, Any]:
     # Scores are deterministic heuristics, not probabilities or estimated returns.
     stock_score = sum(scores.values())/len(scores) if scores else 0.0
     total_score = stock_score + etf_score
-    stock_budget = min(policy.max_stock_fraction, policy.max_invested_fraction*stock_score/total_score) if total_score else 0
-    etf_budget = min(policy.max_etf_fraction, policy.max_invested_fraction*etf_score/total_score) if total_score else 0
-    weights, sectors = {}, {}
-    for symbol in sorted(scores, key=lambda s: (-scores[s], s)):
-        sector = risk[symbol][0]
-        weight = min(stock_budget*scores[symbol]/sum(scores.values()), policy.max_single_stock_fraction,
-                     max(0, policy.max_sector_fraction-sectors.get(sector, 0)))
-        weights[symbol] = weight
-        sectors[sector] = sectors.get(sector, 0) + weight
-    if etf_score:
-        weights[etf] = etf_budget
-    gross_proxy = sum(w*(3 if s in {"TQQQ", "SQQQ"} else 1) for s, w in weights.items())
-    scale = min(1, policy.max_gross_leverage_proxy/gross_proxy) if gross_proxy else 1
-    targets = {s: round(capital*w*scale, 8) for s, w in weights.items() if w > 0}
+    # The scores share out only what both limits together leave in dispute, so a purchase shrinks no holding that fits beside it.
+    etf_budget = (min(policy.max_etf_fraction, max(policy.max_invested_fraction*etf_score/total_score,
+                                                   policy.max_invested_fraction - policy.max_stock_fraction)) if etf_score else 0)
+    stock_budget = min(policy.max_stock_fraction, policy.max_invested_fraction - etf_budget)
+    shares = {symbol: stock_budget*score/sum(scores.values()) for symbol, score in scores.items() if symbol not in fading}
+    if etf_score and strong:
+        shares[etf] = etf_budget
+    # Holdings first keep what they have within the limits, and only what is left goes to additions and new positions. Sizes that
+    # follow every candidate would sell a holding for one that is not bought yet, and buy it back when that one fades. The fund
+    # comes last: it takes three times its size of the leverage limit, so a small rise of it would sell part of a stock.
+    ranked = sorted([*scores, *([etf] if etf_score else [])], key=lambda s: (s not in held, s in ETFS, -existing.get(s, 0), -scores.get(s, 0), s))
+    weights, taken = {}, {}
+    for wanted in ({symbol: existing[symbol]/capital for symbol in held}, shares):
+        for symbol in ranked:
+            if symbol not in wanted:
+                continue
+            others = {s: w for s, w in taken.items() if s != symbol}
+            room = [policy.max_invested_fraction - sum(others.values()),
+                    (policy.max_gross_leverage_proxy - sum(w*(3 if s in ETFS else 1) for s, w in others.items()))/(3 if symbol in ETFS else 1)]
+            if symbol in ETFS:
+                room += [policy.max_etf_fraction]
+            else:
+                room += [policy.max_single_stock_fraction, policy.max_stock_fraction - sum(w for s, w in others.items() if s not in ETFS),
+                         policy.max_sector_fraction - sum(w for s, w in others.items() if s not in ETFS and risk[s][0] == risk[symbol][0])]
+            weights[symbol] = max(0, weights.get(symbol, 0), min(wanted[symbol], *room))
+            # A holding a little over its limit is not sold, so it takes more of the limits that it shares.
+            size = existing.get(symbol, 0)/capital
+            taken[symbol] = size if 0 < size - weights[symbol] < policy.rebalance_band_fraction else weights[symbol]
+    gross_proxy = sum(w*(3 if s in ETFS else 1) for s, w in weights.items())
+    targets = {s: round(capital*w, 8) for s, w in weights.items() if w > 0}
     holding_blind = (held & blind) - set(exits)
     kept = holding_blind | (held & wide) - set(exits)
     if market["regime"] == "unavailable" or kept:
@@ -261,7 +284,7 @@ def plan(payload: Any) -> dict[str, Any]:
             exclusions[symbol] = "DATA_UNAVAILABLE"
         targets = {symbol: min(target, existing[symbol]) for symbol, target in targets.items()}
         targets |= {symbol: existing[symbol] for symbol in kept}
-        gross_proxy, scale = sum(v*(3 if s in ETFS else 1) for s, v in targets.items())/capital, 1
+        gross_proxy = sum(v*(3 if s in ETFS else 1) for s, v in targets.items())/capital
     deltas = []
     for symbol in sorted(set(existing) | set(targets)):
         delta = targets.get(symbol, 0)-existing.get(symbol, 0)
@@ -275,10 +298,10 @@ def plan(payload: Any) -> dict[str, Any]:
         "schema_version": 1, "status": "RESEARCH_TARGETS_ONLY", "as_of": now.isoformat(),
         "input_sha256": hashlib.sha256(canonical.encode()).hexdigest(), "policy": asdict(policy),
         "targets_usd": targets, "cash_target_usd": round(capital-sum(targets.values()), 8),
-        "gross_leverage_proxy": gross_proxy*scale, "rebalance_reviews": deltas, "exclusions": exclusions,
+        "gross_leverage_proxy": gross_proxy, "rebalance_reviews": deltas, "exclusions": exclusions,
         "held_without_data": {symbol: blind_minutes.get(symbol, 0.0) for symbol in sorted(holding_blind)},
         "wide_quotes": (["QQQ"] if etf in wide else []) + [
-            row["symbol"] for row in earnings["results"] if row["failed_thresholds"] == ["max_spread_bps"]],
+            row["symbol"] for row in earnings["results"] if row["symbol"] in wide or row["failed_thresholds"] == ["max_spread_bps"]],
         "authority_granted": False, "live_eligible": False, "backtest_performed": False,
         "limitations": ["Heuristic scores are not predicted returns", "No covariance or hedge-offset credit",
                         "Targets are not fills; no unsettled sale proceeds may fund orders",

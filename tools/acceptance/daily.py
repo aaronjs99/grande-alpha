@@ -339,6 +339,10 @@ def check_decisions(directory: Path) -> None:
     loaded, _ = load_session_prices(save_history(directory / "minutes.json", minutes, evening, "1m"), now=evening)
     require(len(loaded["TQQQ"]) == 4 and history[4].start.date() not in loaded["TQQQ"],
             "A session without its closing bar supplied a decision price")
+    hourly = [replace(frame, start=start, **{name: replace(getattr(frame, name), start=start) for name in ("qqq", "tqqq", "sqqq")})
+              for frame in history for start in (frame.start + timedelta(hours=hour) for hour in range(7))]
+    loaded, _ = load_session_prices(save_history(directory / "hours.json", hourly, evening, "60m"), now=evening)
+    require(len(loaded["TQQQ"]) == 5, "Hourly prices, whose last bar is shorter, supplied no decision price")
 
     require(run_cli(directory, "research", "decisions", "record", "--symbol", "tqqq", "--stance", "long")[0] == 0,
             "Recording a decision failed")

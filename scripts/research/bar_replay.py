@@ -5,7 +5,7 @@ import random
 import statistics
 import uuid
 from collections import deque
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from grande_alpha.domain.policy import (
     DecisionPolicy,
@@ -97,11 +97,11 @@ class SandboxReplayEngine:
                 if consecutive_losses >= self.contract.max_consecutive_losses:
                     paused_days.add(session_key(exits[-1].timestamp, self.contract.market_hours))
 
-        def window_allowed(frame: ReplayFrame) -> bool:
-            return bundle.interval == "1d" or self.policy.trading_window_allowed(frame.start)
+        def window_allowed(moment: datetime) -> bool:
+            return bundle.interval == "1d" or self.policy.trading_window_allowed(moment)
 
-        def exit_window_allowed(frame: ReplayFrame) -> bool:
-            return bundle.interval == "1d" or self.policy.exit_window_allowed(frame.start)
+        def exit_window_allowed(moment: datetime) -> bool:
+            return bundle.interval == "1d" or self.policy.exit_window_allowed(moment)
 
         def flatten_at_close(frame: ReplayFrame, index: int) -> None:
             nonlocal cash, unsettled_cash, position, scheduled
@@ -170,7 +170,7 @@ class SandboxReplayEngine:
             if (
                 scheduled
                 and index >= scheduled[0]
-                and (exit_window_allowed(frame) if scheduled_is_exit else window_allowed(frame))
+                and (exit_window_allowed(frame.start) if scheduled_is_exit else window_allowed(frame.start))
             ):
                 targets = [None, scheduled[1]] if scheduled_is_exit and scheduled[1] is not None else [scheduled[1]]
                 for target in targets:
@@ -209,6 +209,9 @@ class SandboxReplayEngine:
                 # The close ends a daily bar, so sell first and let the decision schedule the next open.
                 flatten_at_close(frame, index)
 
+            # A decision is made at the bar's close; a daily bar has no window inside the day.
+            bar_end = frame.start + timedelta(minutes=bar_minutes)
+            decided = frame.start if bundle.interval == "1d" else bar_end
             signal = strategy.on_bar(frame.qqq)
             policy_position = None
             if position is not None:
@@ -216,7 +219,7 @@ class SandboxReplayEngine:
                     position.symbol,
                     position.entry_price,
                     frame.bar_for_alias(position.symbol).close,
-                    held_minutes(position.entry_time, frame.start),
+                    held_minutes(position.entry_time, bar_end),
                 )
             is_decision_due = decision_due(
                 analysis_count=session_bar_counts[day],
@@ -225,9 +228,9 @@ class SandboxReplayEngine:
             )
             if is_decision_due and day not in paused_days:
                 last_decision_counts[day] = session_bar_counts[day]
-                decision = self.policy.decide(signal, frame.start, policy_position)
+                decision = self.policy.decide(signal, decided, policy_position)
                 current = position.symbol if position else None
-                decision_window = exit_window_allowed(frame) if current is not None else window_allowed(frame)
+                decision_window = exit_window_allowed(decided) if current is not None else window_allowed(decided)
                 if decision_window:
                     if position is not None and scheduled is not None and scheduled[1] is None:
                         # Finish a scheduled cash exit before accepting a new direction.
@@ -289,7 +292,7 @@ class SandboxReplayEngine:
             for index in range(1, len(curve))
             if curve[index - 1].equity > 0
         ]
-        annualization = math.sqrt(max(1.0, 252 * session_minutes(self.contract.market_hours) / bar_minutes))
+        annualization = math.sqrt(252 * math.ceil(session_minutes(self.contract.market_hours) / bar_minutes))
         sharpe = self._risk_adjusted(returns, annualization, downside_only=False)
         sortino = self._risk_adjusted(returns, annualization, downside_only=True)
         turnover_dollars = sum(fill.quantity * fill.price for fill in fills)
