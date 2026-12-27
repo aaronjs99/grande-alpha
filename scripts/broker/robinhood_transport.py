@@ -56,6 +56,9 @@ GONE_ANSWER = re.compile(
     r"|unauthori[sz]ed|unauthenticated|(?:sign|log) in again", re.IGNORECASE)
 
 
+UNREACHABLE = "Robinhood cannot be reached. Check your internet connection; it is safe to try again"
+
+
 def _changes_orders(name: str) -> bool:
     return name in PLACEMENT_TOOLS or name.startswith("cancel_")
 
@@ -108,7 +111,10 @@ class RobinhoodTransport:
     `_lost` marks a connection that has ended or is ending.
     `_reopen_contract` is the tool contract a reopened connection must still have. It is None
     once the connection was closed on purpose or refused: then only connect() opens it again.
+    `_not_found_since` belongs to the server, so all connections share it: a resumed session makes a new one at every try.
     """
+
+    _not_found_since: float | None = None
 
     @property
     def _session_open(self) -> bool:
@@ -167,7 +173,7 @@ class RobinhoodTransport:
             except (BrokerError, TimeoutError) as exc:
                 if self._reopen_contract is None:
                     raise  # Refused, for example because it needs a sign-in.
-                raise BrokerReadUnavailable("Robinhood cannot be reached; it is safe to try again") from exc
+                raise BrokerReadUnavailable(UNREACHABLE) from exc
             changed = self.tool_contract_snapshot()["sha256"] != contract
             if changed or self._reopen_contract is None:
                 self._reopen_contract = None
@@ -201,8 +207,12 @@ class RobinhoodTransport:
                 pass
             if isinstance(exc, asyncio.CancelledError):
                 raise
+            while isinstance(exc, BaseExceptionGroup) and (own := exc.subgroup(LocalBrokerError)):
+                exc = own.exceptions[0]  # What GRANDE itself says about the failure must reach the owner.
             if isinstance(exc, (BrokerError, KeyboardInterrupt, SystemExit)):
-                raise
+                raise exc
+            if _is_outage(exc):
+                raise BrokerReadUnavailable(UNREACHABLE) from exc
             # Provider text stays inside BrokerError, which local control never repeats.
             raise BrokerError(_exception_details(exc) or type(exc).__name__) from exc
 
@@ -227,7 +237,8 @@ class RobinhoodTransport:
                     "This non-interactive connection requires cached OAuth credentials"
                 )
             callback.state = parse_qs(urlparse(url).query)["state"][0]
-            await asyncio.to_thread(webbrowser.open, url, 2)
+            if not await asyncio.to_thread(webbrowser.open, url, 2):
+                raise LocalBrokerError("No browser could be opened for the Robinhood sign-in")
 
         async def callback_handler() -> tuple[str, str | None]:
             require_connecting()
@@ -260,7 +271,7 @@ class RobinhoodTransport:
                     callback.start()
                 except OSError as exc:
                     raise LocalBrokerError(
-                        f"The sign-in port {callback.port} on this computer is in use; close the other "
+                        f"The sign-in port {callback.port} on this device is in use; close the other "
                         "GRANDE Alpha window or program that is using it, then connect again"
                     ) from exc
             async with AsyncExitStack() as stack:
@@ -310,7 +321,7 @@ class RobinhoodTransport:
                         callback.stop()  # No later sign-in is accepted; free its port.
                     self._connected = True
                     self._accepting_calls = True
-                    self._not_found_since = None
+                    RobinhoodTransport._not_found_since = None
                     ready.set_result(None)
                 await self._serve_requests(session)
         except BaseException as exc:
@@ -331,9 +342,9 @@ class RobinhoodTransport:
     def _may_be_restarting(self) -> bool:
         """Whether "not found" is recent enough to be a restart rather than a server that has moved."""
         now = time.monotonic()
-        if self._not_found_since is None:
-            self._not_found_since = now
-        return now - self._not_found_since < NOT_FOUND_GRACE_SECONDS
+        if RobinhoodTransport._not_found_since is None:
+            RobinhoodTransport._not_found_since = now
+        return now - RobinhoodTransport._not_found_since < NOT_FOUND_GRACE_SECONDS
 
     async def _serve_requests(self, session: ClientSession) -> None:
         if self._requests is None:

@@ -1,0 +1,189 @@
+package io.github.aaronjs99.grandealpha
+
+import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.database.DatabaseUtils
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
+import android.os.Build
+import android.os.ConditionVariable
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import java.io.File
+import kotlin.concurrent.thread
+
+private const val STOP = "STOP"
+private const val SESSION = 1
+
+/** Keeps the process and the processor awake while a worker lives, and shows the owner that it does. */
+class EngineService : Service() {
+    private val awake by lazy {
+        getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GRANDEAlpha:session")
+            .apply { setReferenceCounted(false) }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    // A session may last all day; the lock ends with the service. ServiceCompat knows which types an Android version has.
+    @SuppressLint("WakelockTimeout", "InlinedApi")
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when {
+            intent?.action == STOP -> stop(startId)
+            workers == 0 -> { // The process ended, and Android started this service again.
+                tellIfInterrupted(this)
+                stopSelf(startId)
+            }
+            else -> {
+                ServiceCompat.startForeground(this, SESSION, session(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                awake.acquire()
+                foreground.open()
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        awake.release()
+        super.onDestroy()
+    }
+
+    private fun stop(startId: Int) {
+        show(this, "Stopping")
+        thread(name = "stop") {
+            try {
+                Engine.answer(this, "stop", "{}")
+            } catch (_: Exception) {
+                val saved = runCatching { Engine.answer(this, "app_stop_fallback", "{}") }.isSuccess
+                alert(this, if (saved) "STOP is saved" else "STOP failed",
+                    "GRANDE's engine did not confirm it. Check your orders in the Robinhood app.")
+            }
+            if (workers == 0) stopSelf(startId)
+        }
+    }
+
+    companion object {
+        private val foreground = ConditionVariable()
+        @Volatile private var workers = 0 // Two for a moment, if a new one starts before the last one's watch has ended.
+        @Volatile private var text = ""
+
+        /** Returns once the service is in the foreground. Fails if Android does not allow it now. */
+        @Synchronized
+        fun serve(context: Context) {
+            if (workers == 0) text = "Starting"
+            foreground.close()
+            workers += 1
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, EngineService::class.java))
+            } catch (refusal: Exception) {
+                workers -= 1
+                throw refusal
+            }
+            foreground.block()
+        }
+
+        @Synchronized
+        fun rest(context: Context) {
+            workers -= 1
+            if (workers == 0) context.stopService(Intent(context, EngineService::class.java))
+        }
+
+        /** After the battery setting "Restricted" is lifted, only this brings a running service back to the foreground. */
+        fun renew(context: Context) {
+            if (workers > 0) context.startService(Intent(context, EngineService::class.java))
+        }
+
+        /** Only the owner continues a session, so this just calls him. It reads the record itself, because starting Python takes long. */
+        fun tellIfInterrupted(context: Context) {
+            if (workers > 0) return
+            val records = File(context.filesDir, "GRANDEAlpha/grande_alpha.db").path
+            val running = try {
+                SQLiteDatabase.openDatabase(records, null, SQLiteDatabase.OPEN_READONLY) { /* The default would delete a damaged file. */ }
+                    .use { DatabaseUtils.longForQuery(it, "SELECT running FROM worker_control WHERE id=1", null) == 1L }
+            } catch (_: SQLiteException) { // No session was ever started here.
+                false
+            }
+            if (running) alert(context, "Live session interrupted",
+                "The app was ended. Nothing is checked, bought or sold until you open GRANDE and continue. Check your orders in the Robinhood app.")
+        }
+
+        /** Android's battery setting "Restricted" takes the service out of the foreground and cuts it off the network. */
+        fun restricted(context: Context): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && context.getSystemService(ActivityManager::class.java).isBackgroundRestricted
+
+        /** Whether the owner sees the session and hears its alarms. Android lets him block or silence each channel on its own. */
+        fun heard(context: Context): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+            Channel.entries.all { context.channel(it).importance >= it.least }
+
+        fun show(context: Context, text: String) {
+            if (workers == 0 || text == this.text) return
+            this.text = text
+            context.notifications.notify(SESSION, session(context))
+        }
+
+        /** A separate notification that makes itself heard. */
+        fun alert(context: Context, title: String, text: String) {
+            val alert = notification(context, Channel.Alerts)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setPublicVersion(notification(context, Channel.Alerts).setContentTitle(title).build()) // No symbol, no amount.
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .build()
+            // Not counted from one: alerts of an earlier process may still be unread.
+            context.notifications.notify(System.currentTimeMillis().toInt(), alert)
+        }
+
+        private fun session(context: Context): Notification {
+            val stop = PendingIntent.getService(context, 0, Intent(context, EngineService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+            return notification(context, Channel.Session)
+                .setContentTitle(text)
+                .setOngoing(true)
+                .setShowWhen(false)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .addAction(0, STOP, stop)
+                .build()
+        }
+
+        /** `least` is what the owner must leave to it: the session has to be shown, the alerts have to sound. */
+        private enum class Channel(val importance: Int, val least: Int) {
+            Session(NotificationManager.IMPORTANCE_LOW, NotificationManager.IMPORTANCE_MIN),
+            Alerts(NotificationManager.IMPORTANCE_HIGH, NotificationManager.IMPORTANCE_DEFAULT)
+        }
+
+        /** Made when first asked for; what the owner has set for it stays. */
+        private fun Context.channel(channel: Channel): NotificationChannel {
+            val id = channel.name.lowercase()
+            notifications.createNotificationChannel(NotificationChannel(id, channel.name, channel.importance))
+            return notifications.getNotificationChannel(id)
+        }
+
+        private fun notification(context: Context, channel: Channel): NotificationCompat.Builder {
+            // The icon's own intent: it brings the app back as the owner left it.
+            val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            return NotificationCompat.Builder(context, context.channel(channel).id)
+                .setSmallIcon(R.drawable.mark)
+                .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
+        }
+
+        private val Context.notifications get() = getSystemService(NotificationManager::class.java)
+    }
+}
+
+/** An update of the app and a restart of the phone end a session without starting the service again. */
+@SuppressLint("UnsafeProtectedBroadcastReceiver") // Not exported, so only Android can call it.
+class AfterRestart : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) = EngineService.tellIfInterrupted(context)
+}

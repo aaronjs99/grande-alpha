@@ -10,10 +10,11 @@ from PySide6.QtWidgets import QFileDialog
 
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.execution.candidate_profile import (
+    SESSION_FIELDS,
     check_candidate_shape,
     validate_candidate,
 )
-from grande_alpha.ui.candidate_editor import SESSION_FIELDS, CandidateEditor
+from grande_alpha.ui.candidate_editor import CandidateEditor
 
 
 class SessionSetup:

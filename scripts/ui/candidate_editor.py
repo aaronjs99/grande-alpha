@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtWidgets import (
@@ -24,35 +24,19 @@ from PySide6.QtWidgets import (
 )
 
 from grande_alpha.data.earnings import _number
-from grande_alpha.domain.loss_recovery import validate_recovery
 from grande_alpha.execution.candidate_profile import (
+    SESSION_FIELDS,
     candidate_template,
+    check_candidate_entries,
     check_candidate_shape,
+    example_candidate,
     save_candidate_document,
-    validate_candidate,
 )
-from grande_alpha.execution.equity_execution import symbol_valid
-from grande_alpha.strategy.mixed_portfolio import ETFS, AllocationPolicy
 from grande_alpha.ui.themes import fit_screen, level_labels
 
 # A field in an accepted 64 KiB candidate must fit without silent truncation.
 MAX_FIELD_CHARS = 65_536
 DRAFT_NOTE = "An unfinished setup is saved as a draft. Complete it before the review."
-
-SESSION_FIELDS = (
-    ("account_number", "Robinhood account number", "text"),
-    ("allowed_symbols", "Allowed stock / ETF symbols", "symbols"),
-    ("starts_at", "Starts at (with time zone)", "time"),
-    ("expires_at", "Expires at (optional)", "time"),
-    ("max_order_usd", "Dollars per order", "number"),
-    ("max_exposure_usd", "Total exposure ($)", "number"),
-    ("max_daily_notional_usd", "Daily traded amount ($), then only sales", "number"),
-    ("max_daily_loss_usd", "Daily loss stop ($)", "number"),
-    ("max_orders", "Orders per day, then only sales", "integer"),
-    ("max_orders_per_minute", "Orders per minute", "integer"),
-    ("max_spread_bps", "Maximum spread (basis points)", "number"),
-    ("max_quote_age_seconds", "Maximum quote age (seconds)", "number"),
-)
 
 POLICY_LABELS = {
     "max_invested_fraction": "Maximum invested fraction",
@@ -251,29 +235,12 @@ class CandidateEditor(QDialog):
 
     def apply_example(self):
         """Visible illustrative values, never an account choice or an approval."""
-        now = datetime.now().astimezone().replace(microsecond=0)
-        values = {
-            "starts_at": now.isoformat(),
-            "expires_at": (now + timedelta(hours=1)).isoformat(),
-            "max_order_usd": "10",
-            "max_exposure_usd": "100",
-            "max_daily_notional_usd": "200",
-            "max_daily_loss_usd": "5",
-            "max_orders": "5",
-            "max_orders_per_minute": "1",
-            "max_spread_bps": "20",
-            "max_quote_age_seconds": "8",
-        }
-        for key, value in values.items():
-            self.inputs[key].setText(value)
-        for key, value in {
-            "min_surprise_bps": "100",
-            "min_momentum_bps": "20",
-            "max_spread_bps": "20",
-            "max_event_age_days": "3",
-            "max_quote_age_seconds": "8",
-        }.items():
-            self.earnings_inputs[key].setText(value)
+        example = example_candidate()
+        for key, value in example["scope"].items():
+            if key in self.inputs and key not in {"account_number", "allowed_symbols"}:
+                self.inputs[key].setText(str(value))
+        for key, value in example["earnings_thresholds"].items():
+            self.earnings_inputs[key].setText(str(value))
         self.recovery_unit.setCurrentText("manual")
         self.recovery_delay.clear()
         self.status.setText(
@@ -290,14 +257,6 @@ class CandidateEditor(QDialog):
                 scope[key] = _numeric(text, label, integer=kind == "integer")
             elif kind == "symbols":
                 scope[key] = [item.upper() for item in re.split(r"[\s,]+", text) if item]
-                if (
-                    len(scope[key]) > 100
-                    or any(not symbol_valid(item) for item in scope[key])
-                    or len(set(scope[key])) != len(scope[key])
-                ):
-                    raise ValueError("Enter up to 100 unique stock / ETF symbols")
-                if scope[key] == ["QQQ"]:
-                    raise ValueError("GRANDE only watches QQQ and never buys it, so nothing would ever be bought")
             elif kind == "time" and text:
                 try:
                     instant = datetime.fromisoformat(text)
@@ -314,18 +273,6 @@ class CandidateEditor(QDialog):
             if scope["loss_recovery_unit"] == "manual"
             else _numeric(self.recovery_delay.text(), "Recovery delay", integer=True)
         )
-        validate_recovery(scope["loss_recovery_delay"], scope["loss_recovery_unit"])
-        if (
-            scope["starts_at"]
-            and scope["expires_at"]
-            and datetime.fromisoformat(scope["expires_at"]) <= datetime.fromisoformat(scope["starts_at"])
-        ):
-            raise ValueError("Expiry must be after the start")
-        if scope["max_order_usd"] is not None and any(
-            scope[key] is not None and scope["max_order_usd"] > scope[key]
-            for key in ("max_exposure_usd", "max_daily_notional_usd")
-        ):
-            raise ValueError("Per-order limit cannot exceed exposure or daily traded amount")
         for group, labels, controls in (
             ("allocation_policy", POLICY_LABELS, self.policy_inputs),
             ("earnings_thresholds", EARNINGS_LABELS, self.earnings_inputs),
@@ -333,28 +280,7 @@ class CandidateEditor(QDialog):
             document[group] = {
                 key: _numeric(control.text(), labels[key]) for key, control in controls.items()
             }
-        if all(value is not None for value in document["allocation_policy"].values()):
-            policy = AllocationPolicy(**document["allocation_policy"])
-            policy.validate()
-            symbols, leverage = set(scope["allowed_symbols"]), policy.max_gross_leverage_proxy
-            etf = min(policy.max_etf_fraction, leverage / 3) if symbols & ETFS else 0
-            stock = (min(policy.max_stock_fraction, policy.max_single_stock_fraction, policy.max_sector_fraction, leverage)
-                     if symbols - ETFS - {"QQQ"} else 0)
-            largest = min(policy.max_invested_fraction, max(etf, stock))
-            if largest and policy.rebalance_band_fraction > largest + 1e-9:
-                raise ValueError("Rebalance band fraction is larger than any position the other limits allow, "
-                                 "so nothing would ever be bought")
-        if (
-            all(
-                value is not None
-                for key, value in scope.items()
-                if key not in {"expires_at", "loss_recovery_delay"}
-            )
-            and scope["allowed_symbols"]
-            and all(value is not None for value in document["earnings_thresholds"].values())
-            and all(value is not None for value in document["allocation_policy"].values())
-        ):
-            validate_candidate(document)
+        check_candidate_entries(document)
         return document
 
     def save_to(self, target: Path, *, overwrite=False):

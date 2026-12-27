@@ -285,6 +285,9 @@ def plan(payload: Any) -> dict[str, Any]:
         targets = {symbol: min(target, existing[symbol]) for symbol, target in targets.items()}
         targets |= {symbol: existing[symbol] for symbol in kept}
         gross_proxy = sum(v*(3 if s in ETFS else 1) for s, v in targets.items())/capital
+    for symbol in held - set(targets) - set(exits):  # The owner's records say why a holding was sold, not only that it was.
+        exits[symbol] = "MOVE_TURNED_AROUND" if symbol in ETFS and symbol != etf else exclusions.get(
+            symbol, "NO_ROOM_IN_LIMITS" if symbol in scores or symbol == etf else "NO_EARNINGS_REPORT")
     deltas = []
     for symbol in sorted(set(existing) | set(targets)):
         delta = targets.get(symbol, 0)-existing.get(symbol, 0)

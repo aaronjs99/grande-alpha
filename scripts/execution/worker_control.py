@@ -58,20 +58,24 @@ class WorkerControlStore:
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, timeout=5, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA busy_timeout=5000")
-        self._db.execute("PRAGMA synchronous=FULL")
-        with self._db:
-            self._db.execute(
-                "CREATE TABLE IF NOT EXISTS worker_control ("
-                "id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL, "
-                "running INTEGER NOT NULL CHECK(running IN (0,1)), account TEXT NOT NULL, "
-                "scope_digest TEXT NOT NULL, candidate_path TEXT NOT NULL, "
-                "authorization_path TEXT NOT NULL, earnings_database TEXT NOT NULL, "
-                "poll_seconds REAL NOT NULL CHECK(poll_seconds>0))"
-            )
-            self._db.execute(
-                "INSERT OR IGNORE INTO worker_control VALUES (1,0,0,'','','','','',5.0)"
-            )
+        try:
+            self._db.execute("PRAGMA busy_timeout=5000")
+            self._db.execute("PRAGMA synchronous=FULL")
+            with self._db:
+                self._db.execute(
+                    "CREATE TABLE IF NOT EXISTS worker_control ("
+                    "id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL, "
+                    "running INTEGER NOT NULL CHECK(running IN (0,1)), account TEXT NOT NULL, "
+                    "scope_digest TEXT NOT NULL, candidate_path TEXT NOT NULL, "
+                    "authorization_path TEXT NOT NULL, earnings_database TEXT NOT NULL, "
+                    "poll_seconds REAL NOT NULL CHECK(poll_seconds>0))"
+                )
+                self._db.execute(
+                    "INSERT OR IGNORE INTO worker_control VALUES (1,0,0,'','','','','',5.0)"
+                )
+        except BaseException:
+            self._db.close()  # Windows replaces or removes no file that is still open.
+            raise
 
     def close(self) -> None:
         self._db.close()

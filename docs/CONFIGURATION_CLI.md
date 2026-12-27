@@ -200,7 +200,8 @@ a crash or restart: they refuse to start the worker until you use `session stop`
 `session resume` shows the saved account and scope, requires a typed phrase in an interactive
 terminal, then starts the worker with recovery. If a worker is already reachable it only reports
 status. Exit `0` means a live session is marked running; follow it with `session status`, because the
-permit, account lease and unresolved orders are still checked after the worker starts.
+permit, account lease and unresolved orders are still checked after the worker starts. While Robinhood cannot
+be reached, the worker waits and tries again until `session stop` or the end of the approved time.
 
 Worker errors show GRANDE Alpha's own guidance, including which broker field it could not use. A
 failure that could quote broker, credential or file text is reported by type only; `worker.log` in

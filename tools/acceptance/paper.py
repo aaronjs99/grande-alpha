@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import csv
 import json
+import shutil
+import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -163,11 +166,15 @@ async def _check_live_session(directory: Path) -> None:
     terms = review_text({"limits": {"max_daily_notional_usd": 200, "other_limit": 1}, "starts_at": "2026-12-28T09:50:23-05:00"})
     require("Daily traded amount ($), then only sales: 200" in terms and "other limit: 1" in terms and "Dec 28, 2026 at 09:50:23 AM, UTC-05:00" in terms,
             f"The review shows raw names: {terms}")
-    # The last check counts, not the clock: between two checks the PC may have slept.
-    for minutes, phase, warned in ((1, "Running", False), (6, "Running", True), (6, "Waiting for market", False)):
-        at = datetime(2026, 11, 4, 17, tzinfo=UTC)
-        window._apply_status({**live, "version": __version__, "phase": phase, "last_cycle": {
-            "status": "READ_UNAVAILABLE", "unread_since": (at - timedelta(minutes=minutes)).isoformat(), "at": at.isoformat()}})
+    # The last check counts, not the clock: between two checks the PC may have slept. A closed market and an earlier day do not count.
+    for hour, later, minutes, phase, warned in (
+            (17, 0, 1, "Running", False), (17, 0, 6, "Running", True), (17, 0, 6, "Waiting for market", False),
+            (17, 0, 6, "Waiting for Robinhood", True), (7, 0, 6, "Waiting for Robinhood", False), (17, 5, 6, "Waiting for Robinhood", False),
+            (17, 22, 6, "Running", False), (15, 0, 900, "Running", True), (14.55, 0, 900, "Running", False)):
+        at = datetime(2026, 11, 4, tzinfo=UTC) + timedelta(hours=hour)
+        with patch("grande_alpha.execution.worker_status.utc_now", return_value=at + timedelta(hours=later)):
+            window._apply_status({**live, "version": __version__, "phase": phase, "last_cycle": {
+                "status": "READ_UNAVAILABLE", "unread_since": (at - timedelta(minutes=minutes)).isoformat(), "at": at.isoformat()}})
         require(("cannot be reached" in window.status_notice.text()) is warned
                 and window.status_notice.property("attention") is warned, f"An outage of {minutes} minutes was shown wrongly: {window.status_notice.text()}")
     shown = []
@@ -211,7 +218,23 @@ def check_journal(directory: Path, paper: dict) -> dict:
     with patch("grande_alpha.configuration.atomic_files.os.replace", side_effect=OSError("Interrupted export")):
         rejected(lambda: save_journal_csv(journal, target, overwrite=True), (OSError,))
     require(target.read_bytes() == original, "Interrupted export destroyed the prior file")
-    return read_journal(path, session_id=paper["session_id"])
+    saved = read_journal(path, session_id=paper["session_id"])
+    empty = directory / "empty.db"
+    empty.touch()
+    require(read_journal(empty)["session"] is None, "A journal that is just being created counts as damaged")
+    # A program that is killed in the middle of a save leaves half of it in the file, and SQLite's note how to undo it.
+    writing, killed = directory / "writing.db", directory / "killed.db"
+    shutil.copy(path, writing)
+    with contextlib.closing(sqlite3.connect(writing)) as db:
+        db.execute("PRAGMA cache_size=1")
+        db.execute("UPDATE paper_fills SET payload='half a save'")
+        db.executemany("INSERT INTO paper_fills VALUES ('x',?,?)", ((number, "x" * 4000) for number in range(50)))
+        shutil.copy(writing, killed)
+        shutil.copy(f"{writing}-journal", f"{killed}-journal")
+        db.rollback()
+    require(killed.stat().st_size > path.stat().st_size, "The interrupted save left nothing behind")
+    require(read_journal(killed, session_id=paper["session_id"])["fills"] == saved["fills"], "A killed save made the saved run unreadable")
+    return saved
 
 
 async def check_paper(directory: Path) -> None:

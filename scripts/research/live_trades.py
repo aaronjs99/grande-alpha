@@ -34,7 +34,7 @@ def live_trades(path: Path) -> tuple[ActivityFile, TradeHistory, dict]:
     """Return the fills as share activity, their matched results and what trading them cost."""
     fills, middles = _records(path)
     if not fills:
-        raise ValueError("GRANDE has not recorded a live trade on this PC")
+        raise ValueError("GRANDE has not recorded a live trade here")
     accounts: dict[str, list[Activity]] = defaultdict(list)
     traded = cost = Decimal(0)
     measured = 0

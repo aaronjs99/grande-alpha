@@ -39,6 +39,8 @@ The checklist covers:
 - The live allocation engine against a synthetic broker: capped build-up and exit, exits past a
   blocked, slow or rate-limited exit, open-order and read-failure waits, uncertain placement, unusable quotes, missing
   data and warm-up limits, clock differences and order resolution.
+- The Android app's answers from first look to sign-out, with a stand-in for Android: setup, approval, paper run, stop,
+  alarms, the day's record and a session that Android ended. The app itself has [its own build](../android/README.md).
 - Quiet paper-only exit while uncertain broker context still warns until acknowledged.
 - Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
   cancelled-save protection, using fake HTTP responses and a fixed clock. Community history needs
@@ -80,8 +82,13 @@ optional dependencies. The wheel must not include credentials, account data, gen
 local databases, or research datasets. A release also needs current documentation
 links, a dependency and secret audit, and a check that all command examples still parse.
 
-The Windows builder stages `scripts/` as a temporary `grande_alpha` package because PyInstaller
-does not resolve the editable package mapping by itself. It creates a short-lived packaging
+`scripts/windows/grande-alpha.spec` says what is packed: `GRANDEAlpha.exe`, the console program
+`grande-alpha-cli.exe` with the commands of `grande.ps1 cli`, and in `_internal/licences` the licence text of every
+package that they contain. A package without one fails the build. Qt has none in its wheels, so
+`assets/licences` holds them: LGPL 3.0, GPL 3.0 and the parts inside Qt 6.12.1. Update `Qt-third-party.txt` with a new
+Qt version. Qt's virtual keyboard is left out because it is offered under the GPL only.
+
+The Windows builder creates a short-lived packaging
 environment using only the declared desktop/runtime dependencies and packaging tools. It checks
 the frozen desktop, then starts the actual packaged worker with a disposable profile and runs
 paper Start → four fills → saved journal/CSV → shutdown → restart without resuming → repeat →

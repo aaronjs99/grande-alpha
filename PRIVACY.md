@@ -10,17 +10,19 @@ Configuration, receipts, research runs, paper fills, market observations, downlo
 
 Credentials are kept outside those files, in the system credential store (Windows Credential Manager): the Robinhood sign-in, optional Alpaca and Alpha Vantage keys, and a token that authenticates the desktop to its local worker. Alpaca and Alpha Vantage keys can come from environment variables instead.
 
-Nothing is pruned automatically. Quotes, records and downloaded history stay until you remove them. Records may be needed for audit or tax purposes, so apply your own retention and backup policy.
+The Android app keeps the same records in its private storage, which other apps cannot read and Android does not back up. The Robinhood sign-in is encrypted there with a key from Android's keystore. Removing the app deletes all of it.
+
+Live sessions delete quotes that are more than seven days old, and on the phone also such entries in the list of checks. Nothing else is pruned automatically: all other records and downloaded history stay until you remove them. Records may be needed for audit or tax purposes, so apply your own retention and backup policy.
 
 ## Data sent to third parties
 
-Opening the desktop or using the synthetic demo or a local file sends nothing. Each service below is contacted only after the action shown.
+Opening the desktop or the Android app, or using the synthetic demo or a local file, sends nothing. Each service below is contacted only after the action shown.
 
 | Service | When | What is sent |
 |---|---|---|
 | Robinhood (`agent.robinhood.com`) | **Connect**, broker commands, and any session or paper run that uses broker quotes | Sign-in, account and market-data requests; orders only from an approved live session. The provider may expose several accounts even though writes are restricted to the Agentic account. |
 | Alpaca (`data.alpaca.markets`) | A history download you permit in **Download history** or with `--source alpaca` | QQQ/TQQQ/SQQQ, interval and date range, with your Alpaca key and secret |
-| Yahoo chart data (`query1.finance.yahoo.com`, unsupported) | Yes to the download in **Trade history → Compare with QQQ**; `research daily download` with `--allow-market-data` and `--acknowledge-community-data`; or `--source remote` or `--source full-daily` with the same options, where the saved `data.remote_market_data_enabled` preference can replace the first | Symbol, interval and date range |
+| Yahoo chart data (`query1.finance.yahoo.com`, unsupported) | Yes to the download in **Trade history → Compare with QQQ**; on the phone **Trades → Download QQQ's prices and compare**; `research daily download` with `--allow-market-data` and `--acknowledge-community-data`; or `--source remote` or `--source full-daily` with the same options, where the saved `data.remote_market_data_enabled` preference can replace the first | Symbol, interval and date range |
 | Alpha Vantage (`www.alphavantage.co`) | `data earnings fetch`, and live mixed sessions when a key is configured | Stock symbol, dataset name and your key |
 | BBC, CNBC, CoinDesk and Federal Reserve feeds | Broker-quote paper with **Include public news headlines**, or the same option through research MCP | An ordinary feed request without symbols or account data |
 | Bluesky public search | Broker-quote paper with **Include unverified public Bluesky posts**, or the same option through research MCP | Up to eight research symbols |
@@ -61,6 +63,7 @@ There is no diagnostic export, and command output and logs are not redacted for 
 - `broker forget` removes the stored Robinhood sign-in from this computer. It refuses while a worker is running, so stop and exit first. It does not revoke access at Robinhood; do that in your Robinhood account.
 - `data earnings key-delete` removes the stored Alpha Vantage key.
 - Remove saved Alpaca keys by deleting `GRANDEAlpha.AlpacaMarketData` in Windows Credential Manager.
+- On the phone, **Sign out** under **Settings and help** removes the stored sign-in, and **Withdraw the approval** on the **Live** page removes the approval. Neither revokes access at Robinhood.
 
 To delete local application data, stop the worker and close the app, back up any records you need, and remove `%LOCALAPPDATA%\GRANDEAlpha`. This does not remove stored credentials, or files you saved elsewhere.
 

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.28.0 - 2026-12-27
+
+**Android**
+
+- GRANDE Alpha now also runs on an Android phone: paper trading, live sessions with TQQQ and SQQQ, the last paper run and
+  the trade history, with the same ETF rule, limits and approval as on the PC. You build the app from this source. It was
+  tested in an emulator with a stand-in broker, not on a real phone and not with Robinhood. Read
+  [what differs](docs/USER_GUIDE.md#on-an-android-phone) before you use it.
+- A notification shows a running session and has its own **STOP**. Others call you when an order was sent, when the loss stop
+  is reached, and when a session ends, stalls or is held back. No live session starts while the app's notifications are off,
+  its alerts are silent or Android's battery setting for GRANDE is Restricted.
+
+**Windows**
+
+- The chart of a paper run is blue. It was green, also when the run had lost money.
+- The paper journal opens again after GRANDE was cut off in the middle of a save. Until the next run it called itself unreadable.
+- The packaged build also contains the command line, as `grande-alpha-cli.exe`, and the licence texts of everything in it.
+  It leaves out Qt parts that GRANDE never uses.
+- The guides name the command that lets PowerShell run the scripts. Without it, a new Windows PC refused the first step.
+
+**Live trading**
+
+- A session continued with `session resume` waits while Robinhood cannot be reached, until **STOP** or the end of its
+  approved time. Before, the first failed connection ended the saved session, which then needed a new review and approval.
+- Every sale of a whole holding now records its reason, also when the move it was bought for has turned around.
+- A session that has ended because the disk is full is shown as ended. The desk and `session status` still called it running.
+- The amber notice that Robinhood cannot be reached counts only market hours of the same day. An outage before the close
+  could show it again at the next opening.
+- Without internet, Connect says that Robinhood cannot be reached instead of asking for a new sign-in. It also says when no
+  browser could be opened for the sign-in. A wrong account number is named as such in the review.
+
 ## 0.27.0 - 2026-12-27
 
 **You must review and approve a live setup again after this update, because the trading rule changed.**

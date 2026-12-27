@@ -19,6 +19,7 @@ development launcher; the command line and desktop entrypoints are `grande-alpha
 | Research agent | `research/agent_runtime.py`, `research/agent_source_analysis.py`, `research/agent_quote_screening.py`, `research/agent_analyst.py`, `research/agent_bridge.py`, `research/agent_mcp.py` | The coordinator delegates source analysis and quote screening; optional AI remains research-only with a separate per-session MCP mailbox |
 | Local worker controls | `execution/session_worker.py`, `execution/worker_control.py`, `execution/worker_ipc.py`, `execution/worker_process.py` | User-started hidden mixed worker and authenticated local controls; installed and provider acceptance remain outstanding |
 | Interfaces | `cli.py`, `interfaces/cli/`, `app.py`, `ui/session_window.py`, `ui/session_panels.py`, `ui/session_setup.py`, `ui/session_status.py`, `ui/session_lifecycle.py`, `ui/themes.py` | CLI prompts and output stay in interface adapters; the desktop composes focused setup, status, panel, and exit components with one light/dark stylesheet |
+| Android | `interfaces/phone.py`, `android/` | The same worker runs in a thread of the app's process. The page has no network access and reaches the worker only through `PhoneApp.answer`; the shell provides the visible service, notifications, the browser for the sign-in and an encrypted store, and names the Android setting under which no live session may run |
 
 Daily research never imports broker or execution code, and the desktop uses it only for the
 comparison with QQQ. `research/daily_prices.py`
@@ -49,8 +50,8 @@ and twelve handoff events across IPC. The complete virtual journal remains in th
 Offline views freeze and mark prior data as last reported. `research/agent_chat.py` and
 `ui/desk_chat.py` provide read-only loopback conversation with no control or order callback.
 
-Desktop and CLI worker startup passes `--no-recovery`; only the CLI's `session resume`, after a typed
-confirmation, starts a worker that may recover saved live intent. Under the process lock, this mode refuses saved
+Desktop and CLI worker startup passes `--no-recovery`; only the CLI's `session resume` and the
+phone app's button for it, after a typed confirmation, start a worker that may recover saved live intent. Under the process lock, this mode refuses saved
 live intent before creating a runtime or IPC server, and skips live recovery entirely. This
 prevents an intent changed after a stale desktop probe from being recovered by a demo click or a
 CLI connect.

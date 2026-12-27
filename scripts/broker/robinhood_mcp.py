@@ -45,7 +45,6 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         self._accepting_calls = False
         self._lost = False
         self._reopen_contract: str | None = None
-        self._not_found_since: float | None = None
         self._lifecycle_lock = asyncio.Lock()
         self._order_history: dict[str, dict[str, BrokerOrder]] = {}
 

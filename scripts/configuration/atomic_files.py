@@ -31,7 +31,11 @@ def write_text_atomic(path: Path, text: str, *, overwrite: bool = False) -> None
         elif os.name == "nt":
             os.rename(temporary, path)  # Windows refuses an existing destination, on every file system
         else:
-            os.link(temporary, path)
+            try:
+                os.link(temporary, path)
+            except PermissionError:  # Android refuses hard links to apps, and FAT drives have none.
+                os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))  # Fails if the name is taken.
+                os.replace(temporary, path)
     except FileExistsError as error:
         raise FileExistsError(f"{path.name} already exists; choose a new file name") from error
     finally:

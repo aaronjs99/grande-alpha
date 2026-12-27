@@ -28,10 +28,11 @@ This community project does not guarantee a response time, embargo period, bount
 
 - Research works without broker authority.
 - Broker reads and real-order capabilities are separate permissions.
-- Desktop and CLI approvals create the same on-disk permit, bound to one account, strategy and
+- Approvals in the desktop, the CLI and the Android app create the same on-disk permit, bound to one account, strategy and
   approved limits. It persists until revoked; a restart also requires durable order reconciliation
   and the account execution lease.
-- Credentials are stored through the Windows credential vault.
+- Credentials are stored through the Windows credential vault, and on Android encrypted with a key that the phone's keystore
+  keeps for this app.
 - Order requests use idempotency references and local audit receipts.
 - Unknown account, quote, order, or provider state fails closed. Research evidence does not itself
   authorize orders.
@@ -42,4 +43,4 @@ This community project does not guarantee a response time, embargo period, bount
 
 GRANDE Alpha is not claimed to be penetration-tested, formally verified, suitable for institutional
 use, or resilient to a compromised host, dependency, broker, market-data source, or network. An
-unsigned build is not a trusted public binary. See [development and release](docs/DEVELOPMENT_RELEASE.md).
+unsigned build is not a trusted public binary, and neither is an Android build signed with a debug key. See [development and release](docs/DEVELOPMENT_RELEASE.md).

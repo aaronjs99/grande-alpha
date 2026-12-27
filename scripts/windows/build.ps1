@@ -20,11 +20,9 @@ if ($PreparedEnvironment -and (-not $PythonExecutable -or -not (Test-Path -Liter
 ) -PathType Leaf))) {
     throw 'PreparedEnvironment requires an explicit virtual-environment Python executable.'
 }
-$IconIco = Join-Path $ProjectRoot 'assets\brand\grande-alpha.ico'
-$IconPng = Join-Path $ProjectRoot 'scripts\assets\app-icon.png'
 $BuildOutput = Join-Path $ProjectRoot 'build\pyinstaller'
 $DistributionOutput = Join-Path $ProjectRoot 'dist'
-$SpecOutput = Join-Path $ProjectRoot 'artifacts\pyinstaller'
+$BuildRecords = Join-Path $ProjectRoot 'artifacts\pyinstaller'
 $Executable = Join-Path $DistributionOutput 'GRANDEAlpha\GRANDEAlpha.exe'
 if (@(Get-Process -Name GRANDEAlpha -ErrorAction SilentlyContinue | Where-Object {
     $_.Path -eq $Executable
@@ -42,7 +40,6 @@ try {
     # Redirects and private indexes from the caller must not escape the build environment.
     foreach ($SettingName in $SavedPipEnvironment.Keys) { Remove-Item -LiteralPath "Env:$SettingName" }
     $env:PIP_CONFIG_FILE = 'NUL'
-    # PyInstaller cannot resolve setuptools' editable scripts/ -> grande_alpha mapping.
     New-Item -ItemType Directory -Path $StageRoot | Out-Null
     if ($PreparedEnvironment) {
         # Release already installed and audited this exact pinned environment.
@@ -63,10 +60,9 @@ try {
         & $BuildPython -I -m pip install --disable-pip-version-check "${ProjectRoot}[desktop]" @BuildRequirements
         if ($LASTEXITCODE -ne 0) { throw 'The declared packaging dependencies could not be installed.' }
     }
-    New-Item -ItemType Directory -Path $BuildOutput, $DistributionOutput, $SpecOutput -Force | Out-Null
-    & $BuildPython -I -m pip freeze --all --exclude grande-alpha | Set-Content -LiteralPath (Join-Path $SpecOutput 'resolved-requirements.txt') -Encoding UTF8
+    New-Item -ItemType Directory -Path $BuildOutput, $DistributionOutput, $BuildRecords -Force | Out-Null
+    & $BuildPython -I -m pip freeze --all --exclude grande-alpha | Set-Content -LiteralPath (Join-Path $BuildRecords 'resolved-requirements.txt') -Encoding UTF8
     if ($LASTEXITCODE -ne 0) { throw 'The resolved packaging dependencies could not be recorded.' }
-    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'scripts') -Destination (Join-Path $StageRoot 'grande_alpha') -Recurse
     $SavedAnalysisPath = $env:PATH
     try {
         # Native dependency lookup must not collect unrelated DLLs from caller PATH
@@ -77,19 +73,8 @@ try {
             (Join-Path $env:WINDIR 'System32'),
             $env:WINDIR
         ) -join [IO.Path]::PathSeparator
-        & $BuildPython -I -m PyInstaller --noconfirm --clean --windowed --name GRANDEAlpha `
-            --workpath $BuildOutput --distpath $DistributionOutput --specpath $SpecOutput `
-            --paths $StageRoot `
-            --icon $IconIco --add-data "${IconPng};grande_alpha/assets" `
-            --collect-all keyring `
-            --collect-submodules grande_alpha `
-            --collect-data rfc3987_syntax `
-            --exclude-module matplotlib `
-            --exclude-module IPython --exclude-module black `
-            --exclude-module nbformat --exclude-module tkinter `
-            --hidden-import mcp.client.auth.oauth2 --hidden-import mcp.client.streamable_http `
-            --hidden-import mcp.shared.auth `
-            (Join-Path $ProjectRoot 'scripts\app.py')
+        & $BuildPython -I -m PyInstaller --noconfirm --clean --workpath $BuildOutput `
+            --distpath $DistributionOutput (Join-Path $PSScriptRoot 'grande-alpha.spec')
         $BuildExitCode = $LASTEXITCODE
     } finally {
         $env:PATH = $SavedAnalysisPath

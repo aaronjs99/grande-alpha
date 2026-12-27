@@ -6,9 +6,6 @@ import asyncio
 import json
 from typing import Any
 
-from grande_alpha.configuration.config import data_dir
-from grande_alpha.execution.process_lock import ProcessLock
-
 
 def add_broker_commands(root_commands) -> None:
     broker = root_commands.add_parser("broker", help="Inspect the broker contract or forget its stored sign-in")
@@ -39,22 +36,9 @@ async def inspect_broker_contract(broker: Any, *, timeout: float = 30.0) -> dict
 
 
 def command_broker_forget(_args: Any) -> int:
-    from grande_alpha.broker.oauth import CredentialTokenStorage
+    from grande_alpha.broker.oauth import forget_sign_in
 
-    lock = ProcessLock(data_dir() / "app.lock")
-    if not lock.acquire():
-        raise RuntimeError("The local worker is running; use session shutdown, then forget the sign-in")
-    # A refresh in another command would save the sign-in again after it was removed.
-    sign_in = ProcessLock(data_dir() / "sign-in.lock")
-    try:
-        if not sign_in.acquire():
-            raise RuntimeError("Another GRANDE Alpha command is renewing the sign-in; try again in a moment")
-        removed = CredentialTokenStorage().clear()
-    finally:
-        sign_in.release()
-        lock.release()
-    print(json.dumps({
-        "stored_sign_in_removed": removed, "provider_access_revoked": False, "orders_cancelled": False,
+    print(json.dumps(forget_sign_in() | {
         "next_step": "Also remove GRANDE Alpha's access in your Robinhood account settings.",
     }, indent=2))
     return 0

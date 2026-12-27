@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from grande_alpha import __version__
+from grande_alpha.domain.clock import utc_now
+from grande_alpha.domain.policy import session_bounds
 from grande_alpha.execution.worker_control import left_behind
 
 
@@ -31,7 +34,7 @@ def outdated_worker(status: dict[str, Any]) -> str:
     if version == __version__:
         return ""
     return (f"The background worker still runs {f'version {version}' if version else 'an earlier version'}, not "
-            f"{__version__}. Close it with Stop and exit in the desktop or `session shutdown`, then connect "
+            f"{__version__}. Close it with Stop and exit in the app or `session shutdown`, then connect "
             "and review again. Open orders and holdings stay at the broker meanwhile.")
 
 
@@ -75,10 +78,10 @@ def _disconnected_status(record: str, intent: tuple[int, bool] | None = None, *,
     if stop_recorded:
         phase = "Local stop recorded"
         guidance = (
-            "Trading was stopped on this computer, but the background worker does not answer, so its activity is "
+            "Trading was stopped on this device, but the background worker does not answer, so its activity is "
             "unverified. Refresh status to retry the worker; verify orders and holdings at the broker."
             if not absent else
-            " ".join(filter(None, ("Trading was stopped on this computer. Connect to continue.", leftover_text(behind),
+            " ".join(filter(None, ("Trading was stopped on this device. Connect to continue.", leftover_text(behind),
                                    "Orders and holdings were not checked since; verify them at the broker.")))
         )
     elif record == "missing":
@@ -90,7 +93,7 @@ def _disconnected_status(record: str, intent: tuple[int, bool] | None = None, *,
     else:
         phase = "Unknown — worker unreachable"
         guidance = (
-            "The worker may still be active. Refresh status to retry, or press STOP in the desktop or "
+            "The worker may still be active. Refresh status to retry, or press STOP in the app or "
             "run `session stop` to record a local stop fence. After a crash, `session resume` continues a saved "
             "session. Verify orders and holdings at the broker."
         )
@@ -130,6 +133,34 @@ def disconnected_worker_status(data_dir: Path, *, absent: bool = False) -> dict[
     except (OSError, sqlite3.Error, RuntimeError) as error:
         return _disconnected_status("unavailable", error=str(error))
     return _disconnected_status("available", intent, absent=absent, behind=behind)
+
+
+def session_end(status: dict[str, Any]) -> str:
+    """Why the last live session ended without Stop; empty for any other state."""
+    if status.get("phase") not in {"Error", "Recovery blocked"} or not status.get("error"):
+        return ""
+    return (f"Trading ended by itself. {status['error']}. Any holdings and open orders stay at the broker and are "
+            "no longer managed; check them there.")
+
+
+def refused_order(status: dict[str, Any]) -> str:
+    """The due orders that Robinhood refused in the last check. The session goes on, so it would look healthy."""
+    cycle = status.get("last_cycle")
+    if status.get("running") is not True or not isinstance(cycle, dict) or cycle.get("status") != "RISK_BLOCKED":
+        return ""
+    return "; ".join(str(reason) for reason in cycle.get("reasons") or () if ": The broker" in str(reason))
+
+
+def broker_silent(status: dict[str, Any]) -> bool:
+    """Whether a running session has had no answer from Robinhood for five minutes of the trading day that is on."""
+    cycle = status.get("last_cycle") or {}
+    since = cycle.get("unread_since")
+    if status.get("running") is not True or status.get("phase") not in {"Running", "Waiting for Robinhood"} or not since:
+        return False
+    now = utc_now()
+    opens_at, closes_at = session_bounds(now, "regular_hours")
+    return (opens_at <= now < closes_at
+            and datetime.fromisoformat(cycle["at"]) - max(opens_at, datetime.fromisoformat(since)) > timedelta(minutes=5))
 
 
 def saved_live_session(data_dir: Path) -> dict[str, Any]:

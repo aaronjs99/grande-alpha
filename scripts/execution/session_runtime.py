@@ -30,7 +30,7 @@ from grande_alpha.execution.equity_execution import without_cash_funds
 from grande_alpha.execution.equity_ledger import EquityLedger, ExecutionLeaseBusy
 from grande_alpha.execution.mixed_engine import mixed_candidate_digest, run_cycles
 from grande_alpha.execution.production import build_production_engine
-from grande_alpha.execution.read_retry import read_with_backoff
+from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
 from grande_alpha.execution.standing import validate_contract
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission, WorkerState
 from grande_alpha.persistence.store import AuditStore
@@ -38,6 +38,7 @@ from grande_alpha.research.worker_research import WorkerResearch
 from grande_alpha.strategy.mixed_portfolio import approval_evidence
 
 CONNECT_CLOSE_SECONDS = 12.0
+CONNECT_AGAIN_SECONDS = 10.0
 # The broker's order list may trail an attempt that did arrive.
 RESOLVE_MINIMUM_AGE = timedelta(minutes=1)
 # An order the broker accepted may only be listed late; a day order can no longer fill after this.
@@ -52,6 +53,11 @@ def _read_candidate(path: str):
         return load_candidate(Path(path))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError("Candidate file could not be read; check its path and that it is valid JSON") from error
+
+
+def _require_time_left(scope) -> None:
+    if scope.expires_at is not None and scope.expires_at <= utc_now():
+        raise RuntimeError("The time window of this setup has ended; choose Edit setup and set a later end")
 
 
 class BrokerSessionRuntime:
@@ -78,6 +84,7 @@ class BrokerSessionRuntime:
         self.research: WorkerResearch | None = None
         self._research_revision = 0
         self._running = False
+        self._waiting = False
         self._connect_lock = asyncio.Lock()
         self._connect_task: asyncio.Task | None = None
         self._closing = False
@@ -100,7 +107,7 @@ class BrokerSessionRuntime:
             if hours is None or not hours[0] <= now.time().replace(tzinfo=None) < hours[1]:
                 return "Waiting for market"
             return "Running"
-        return "Connected" if self.connected else "Idle"
+        return "Waiting for Robinhood" if self._waiting else "Connected" if self.connected else "Idle"
 
     async def connect(self, authenticate: bool = True) -> dict:
         if self._closing:
@@ -170,7 +177,7 @@ class BrokerSessionRuntime:
         accounts = [account for account in await read_with_backoff(self.broker.get_accounts)
                     if account.account_number == account_number]
         if len(accounts) != 1 or accounts[0].agentic_allowed is not True:
-            raise RuntimeError("The exact Agentic account or broker permission was not verified")
+            raise RuntimeError("Robinhood lists no account with this number that allows Agentic trading; check the number")
         if accounts[0].state != "active" or accounts[0].account_type.lower() != "cash":
             raise RuntimeError("Live sessions need an active cash account. Robinhood reports this one as inactive or "
                                "of another type, such as margin, so every order would be blocked")
@@ -178,8 +185,7 @@ class BrokerSessionRuntime:
 
     async def review(self, payload: dict) -> dict:
         scope, policy, thresholds = _read_candidate(payload["candidate_path"])
-        if scope.expires_at is not None and scope.expires_at <= utc_now():
-            raise RuntimeError("The time window of this setup has ended; choose Edit setup and set a later end")
+        _require_time_left(scope)
         if not self.connected:
             await self.connect(True)
         await self._verify_live_account(scope.account_number)
@@ -215,6 +221,7 @@ class BrokerSessionRuntime:
         scope, policy, thresholds = _read_candidate(state.candidate_path)
         if scope.account_number != state.account or mixed_candidate_digest(scope, policy, thresholds) != state.scope_digest:
             raise RuntimeError("The setup, the account or GRANDE's trading rule changed after the review; review and approve again")
+        _require_time_left(scope)
 
     def permit(self, state: WorkerState) -> bool:
         self._check_reviewed_candidate(state)
@@ -498,15 +505,42 @@ class BrokerSessionRuntime:
                     raise RuntimeError("Account lease did not expire during recovery") from None
                 await asyncio.sleep(0.5)
 
+    async def _connect_again(self, state: WorkerState) -> None:
+        """Connect a resumed session and check its account. It waits out an outage as a running one does, until Stop or
+        until its approval or approved time ends."""
+        since = utc_now().isoformat()
+        self._waiting = True
+        try:
+            while True:
+                current = self.control.current()
+                if not current.running or current.generation != state.generation:
+                    raise RuntimeError("The session was stopped before Robinhood could be reached")
+                self.permit(state)
+                try:
+                    await self.connect(False)
+                    await self._verify_live_account(state.account)
+                    return
+                except Exception as error:
+                    if not is_transient_read_error(error):
+                        raise
+                self.last_cycle = {"status": "READ_UNAVAILABLE", "submitted": False, "reasons": [],
+                                   "at": utc_now().isoformat(), "unread_since": since}
+                await asyncio.sleep(CONNECT_AGAIN_SECONDS)
+        finally:
+            self._waiting = False
+
     async def run(self, state: WorkerState, *, recover: bool) -> None:
         if self.control is None:
             raise RuntimeError("The worker runtime requires a durable control store")
         await self.stop_research()
-        if not self.connected:
-            await self.connect(False if recover else True)
+        if recover:
+            await self._connect_again(state)
+        else:
+            if not self.connected:
+                await self.connect()
+            await self._verify_live_account(state.account)
         self.permit(state)
         scope, policy, thresholds = load_candidate(Path(state.candidate_path))
-        await self._verify_live_account(scope.account_number)
         with contextlib.ExitStack() as resources:
             audit = AuditStore(self.data_dir / "grande_alpha.db")
             resources.callback(audit.close)
@@ -554,6 +588,8 @@ class BrokerSessionRuntime:
 
                 def record_cycle(result: dict) -> None:
                     now, before = utc_now().isoformat(), self.last_cycle
+                    # Only an outage of the same trading day goes on. The exchange opens and closes within one UTC day.
+                    unread = before.get("unread_since") if str(before.get("at"))[:10] == now[:10] else None
                     self.last_cycle = {
                         "status": str(result.get("status", "COMPLETED")),
                         "submitted": result.get("submitted") is True,
@@ -563,7 +599,7 @@ class BrokerSessionRuntime:
                         # Kept until the next order, so that a desktop that asks rarely still sees it.
                         "order": engine.last_order,
                         "holdings": ledger.inventory(scope.account_number),
-                        "unread_since": (before.get("unread_since") or now) if result.get("status") == "READ_UNAVAILABLE" else None,
+                        "unread_since": (unread or now) if result.get("status") == "READ_UNAVAILABLE" else None,
                     }
 
                 await run_cycles(

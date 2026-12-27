@@ -27,7 +27,7 @@ HOLDING_BUCKETS = ((0, "Same day"), (5, "1-5 days"), (30, "6-30 days"), (365, "3
 LOT_COLUMNS = ("symbol", "opened", "closed", "days_held", "quantity", "proceeds", "cost", "realized_pnl")
 EXPORT_LIMITATION = ("Use every export of one account from its opening. Shares bought before the first row are only "
                      "noticed when a sale exceeds the recorded shares.")
-LIVE_LIMITATION = ("These are the fills that GRANDE recorded on this PC for its own live orders. It records neither "
+LIVE_LIMITATION = ("These are the fills that GRANDE recorded on this device for its own live orders. It records neither "
                    "share splits nor trades you make yourself, so after either of them these results can differ from what "
                    "you really made or lost.")
 LIMITATIONS = (

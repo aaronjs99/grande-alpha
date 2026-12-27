@@ -1,0 +1,377 @@
+"""The phone app's answers, with Android's part replaced by a made-up shell."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+import threading
+import time
+import webbrowser
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import keyring
+
+from grande_alpha.broker.base import BrokerError
+from grande_alpha.domain.policy import EASTERN
+from grande_alpha.execution.equity_ledger import EquityLedger
+from grande_alpha.execution.mixed_engine import MixedExecutionEngine
+from grande_alpha.execution.worker_control import WorkerControlStore
+from grande_alpha.execution.worker_ipc import failure_text
+from grande_alpha.interfaces.phone import PhoneApp, _Watch, _Worker, after_today
+from grande_alpha.persistence.store import AuditStore
+
+from .common import PAPER, rejected, require
+
+
+class _Shell:
+    """What the Android side offers: a visible service, an encrypted store and the phone's browser."""
+
+    def __init__(self) -> None:
+        self.services, self.shown, self.alerts, self.text, self.secrets, self.pages, self.hindered = 0, [], [], "", {}, [], ""
+
+    def serve(self) -> None:
+        self.services += 1
+
+    def rest(self) -> None:
+        self.services -= 1
+
+    def show(self, text: str) -> None:
+        self.shown.append(text)
+
+    def alert(self, title: str, text: str) -> None:
+        self.alerts.append(title)
+        self.text = text
+
+    def hindrance(self) -> str:
+        return self.hindered
+
+    def browse(self, url: str) -> bool:
+        self.pages.append(url)
+        return True
+
+    def read(self, name: str) -> str | None:
+        return self.secrets.get(name)
+
+    def write(self, name: str, value: str) -> None:
+        self.secrets[name] = value
+
+    def remove(self, name: str) -> bool:
+        return self.secrets.pop(name, None) is not None
+
+
+def _trades(path: Path, account: str, now: datetime) -> None:
+    """Two shares bought and one sold yesterday, and an order of a moment ago whose reply was lost."""
+    ledger = EquityLedger(path)
+    ledger.close()
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO receipts VALUES(NULL,'','mixed_order','','',?)", (json.dumps({"ref": "3", "reasons": ["fixture"]}),))
+        for ref, side, quantity, price, state, at in (
+                ("1", "buy", 2, 80, "terminal", now - timedelta(days=1, hours=2)),
+                ("2", "sell", 1, 90, "terminal", now - timedelta(days=1)), ("3", "buy", None, None, "unknown", now)):
+            ticket = {"symbol": "TQQQ", "side": side, "quantity": quantity, "dollar_amount": 10, "created_at": at.isoformat()}
+            db.execute("INSERT INTO equity_v1_intents VALUES(?,?,?,?,?,?)", (ref, account, "x", json.dumps(ticket), state, ref))
+            db.execute("INSERT INTO equity_v1_dispatch VALUES(?,?,?)", (ref, at.isoformat(), (quantity or 0) * (price or 0) or 10))
+            if quantity:
+                db.execute("INSERT INTO equity_v1_fills VALUES(?,?,?,'TQQQ',?,?,?,0,?)", (account, ref, ref, side, quantity, price, at.isoformat()))
+
+
+def _check_watch(app: PhoneApp, shell: _Shell) -> None:
+    """What the owner reads and hears while the phone is in a pocket: each trouble once, when it has lasted long enough."""
+    start = datetime(2026, 12, 28, 15, tzinfo=UTC)
+    minute = ahead = 0.0  # What has passed, and how far the phone's clock is ahead.
+
+    def now(zone=None):
+        return (start + timedelta(minutes=minute + ahead)).astimezone(zone)
+
+    def moment(minute: float) -> str:
+        return (start + timedelta(minutes=minute)).isoformat()
+
+    def status(at, running=True, phase="Running", error="", slow=False, **cycle):
+        return {"running": running, "phase": phase, "error": error, "connected": True, "research": {}, "account": "TEST-1",
+                "data_coverage": {"clock_slow": slow},
+                "last_cycle": {"at": moment(at), "status": "NO_TICKET", "reasons": [], "order": None, "unread_since": None} | cycle}
+
+    refused = {"status": "RISK_BLOCKED", "reasons": ["TQQQ: The broker refused it"]}
+    order = {"order": {"text": "buy TQQQ, about $10", "at": moment(1)}}
+    lost = {"status": "READ_UNAVAILABLE", "unread_since": moment(350)}  # Ten minutes before the close.
+    with (patch("grande_alpha.interfaces.phone.datetime", wraps=datetime) as moved, patch.object(app.client, "request") as answer,
+          patch("grande_alpha.interfaces.phone._elapsed", lambda: minute * 60),
+          patch("grande_alpha.execution.worker_status.utc_now", lambda: now(UTC))):
+        moved.now.side_effect = now
+        watch = _Watch(app, None)
+        for minute, answered, told, line in (
+                (0, status(0), [], "Real money. Running, last check"), (1, status(1, **order), ["Order sent"], "Running"),
+                (2, status(2, **order), [], "Running"),
+                (3, status(3, **refused), ["Robinhood refuses an order"], "refuses an order"), (3.4, status(3.4, status="HOLDING_WITHOUT_DATA"), [], "refuses"),
+                (3.6, status(3.6), [], "refuses"), (4, status(4, **refused), [], "refuses"),
+                (4.5, status(4.5, order={"text": "sell TQQQ, about $10", "at": moment(4.5)}), ["Order sent"], "Running"),
+                (5, status(5, status="READ_UNAVAILABLE", unread_since=moment(-1)), ["Robinhood cannot be reached"], "cannot be reached"),
+                (6, status(6, slow=True), [], "Running"), (8, status(8, slow=True), ["This phone's clock is slow"], "clock is slow"),
+                (9, status(9, status="WAITING_ON_ORDER"), [], "Running"),
+                (14, status(14, status="WAITING_ON_ORDER"), ["An order waits at Robinhood"], "order waits"),
+                (15, status(15), [], "Running"), (16, status(15), [], "Running"),
+                (23, status(15), ["GRANDE has stopped checking"], "has stopped checking"), (24, status(24), [], "Running"),
+                (25, TimeoutError(), [], "Running"), (26, TimeoutError(), ["GRANDE does not answer"], "does not answer"),
+                (27, TimeoutError(), [], "does not answer"),
+                (27.5, status(27.5, **refused), ["Robinhood refuses an order"], "refuses"), (28, status(28), [], "refuses"),
+                (34.9, status(34.9), [], "Running"),
+                # The market closes at minute 360 and opens at minute 1410. What the last check found is no trouble meanwhile, nor at the opening.
+                (359.8, status(359.8, status="WAITING_ON_ORDER", slow=True), [], "Running"),
+                (366, status(359.8, status="WAITING_ON_ORDER", slow=True, phase="Waiting for market"), [], "Waiting for market"),
+                (367, status(359.9, **lost), [], "Running"), (1411, status(359.9, **lost), [], "Running"),
+                (1412, status(1412, **lost), [], "Running"), (1416, status(1416, **lost), ["Robinhood cannot be reached"], "cannot be reached"),
+                (1500, status(28, phase="Waiting for market"), [], f" on {(start + timedelta(minutes=28)).astimezone():%A}"),
+                (1501, status(1501, running=False, phase="Error", error="Fixture"), ["GRANDE stopped trading"], "Connected"),
+                (1502, {**status(1502), "last_cycle": {}}, [], "Real money. Running"),
+                (1503, status(1503, running=False, phase="Connected"), ["GRANDE stopped trading"], "Connected")):
+            answer.side_effect = [answered]
+            shell.alerts.clear()
+            watch.look()
+            require(shell.alerts == told and line in shell.shown[-1],
+                    f"Minute {minute}: the owner would hear {shell.alerts} instead of {told}, and read {shell.shown[-1]}")
+        # What the engine says for a PC is said for a phone, in the alarm and to the page.
+        account = SimpleNamespace(scope=SimpleNamespace(account_number="TEST-1"), ledger=SimpleNamespace(
+            unresolved=lambda _account: [{"ref": "1", "order_id": None, "state": "unknown"}], bound_order_ids=lambda _account: set()))
+        try:
+            MixedExecutionEngine._require_no_open_order(account, [])
+        except RuntimeError as error:
+            unsettled = error
+        for error, needed in ((unsettled, "Choose Resolve the order on the Today page"), (BrokerError("x"), "sign in again with Connect"),
+                              (KeyError("x"), "(KeyError)")):
+            error = failure_text("live session", error)
+            answer.side_effect = [status(1503), *[status(1503, running=False, phase="Error", error=error)] * 2]
+            watch.look()
+            watch.look()
+            page = json.loads(app.answer("status", "{}"))["error"]
+            require(needed in shell.text and needed in page and "session resolve" not in shell.text + page and "worker.log" not in shell.text + page,
+                    f"A phone's owner reads: {shell.text} {page}")
+        # A failure of Android's part does not end the watch, and what the owner ended himself is no alarm.
+        for ended, told in ((False, ["GRANDE stopped"]), (True, [])):
+            app.ended, shell.services, living = ended, 1, [True, True, False]
+            shell.alerts.clear()
+            watch = _Watch(app, SimpleNamespace(is_alive=lambda living=living: living.pop(0), join=lambda _seconds: None))
+            answer.side_effect = [status(1504), status(1505)]
+            with patch.object(shell, "show", side_effect=[RuntimeError("fixture"), None]):
+                watch.run()
+            require(shell.alerts == told and not shell.services, f"The end was told as {shell.alerts}, with {shell.services} services left on")
+        answer.side_effect = [status(1506, running=False, phase="Connected"), status(1506)]
+        watch.look()
+        require(not shell.alerts, f"The owner pressed STOP and connected again, but was told {shell.alerts}")
+        app.ended, shell.hindered = False, "Restricted"
+        watch.look()
+        require(shell.alerts == ["Android holds GRANDE back"], f"Android's setting was not told: {shell.alerts}")
+        shell.hindered = ""
+        with patch.object(app, "app_day", return_value={"orders": [
+                {"at": moment(at), "side": "sell", "symbol": "TQQQ", "dollars": 10} for at in (1, 1507, 1508)], "loss": None}):
+            watch = _Watch(app, None)
+            watch.known.remove(moment(1508))
+            for at in (1508, 1508, 1499):  # The last one was sent after the phone's clock had been set back.
+                watch.tell_orders({"at": moment(at), "text": "sell"})
+            require(shell.alerts[1:] == ["Order sent"] * 2, f"Two new orders were told as {shell.alerts[1:]}")
+            watch.known = {moment(1)}
+            watch.tell_orders({"at": moment(1508), "text": ""})
+        require(shell.alerts[3:] == ["2 orders sent"], f"Two orders between two looks were told as {shell.alerts[3:]}")
+        # The owner sets a slow clock right between two checks. That is no gap in the checks.
+        shell.alerts.clear()
+        for minute, ahead in ((1510, 0), (1510.5, 0), (1510.6, 10), (1510.9, 10)):
+            answer.side_effect = [status(1510)]
+            watch.look()
+            require(not shell.alerts, f"At minute {minute}, with the clock set forward by {ahead}, the owner would hear {shell.alerts}")
+        ahead = 0
+        # An unused engine exits after half an hour, but not while the page is in use.
+        for used, exits in ((1540, []), (1511, ["shutdown"])):
+            minute = used
+            app.answer("app_setup_read", "{}")
+            minute = 1545
+            answer.reset_mock()
+            answer.side_effect = [status(1506, running=False, phase="Connected"), {}]
+            watch.look()
+            asked = [call.args[0] for call in answer.call_args_list]
+            require(asked == ["status", *exits], f"After a last use at minute {used} the watch asked for {asked} at minute 1545")
+        shell.alerts.clear()
+        with patch.object(app, "app_day", side_effect=sqlite3.DatabaseError("fixture")):
+            watch.tell_orders({"at": moment(1546), "text": "sell"})
+        require(shell.alerts == ["Order sent"], "Damaged records silenced an alarm")
+        # Equal checks make one line; another result or a silence starts a new one. A damaged file is replaced.
+        (app.directory / "phone-checks.db").write_bytes(b"damaged" * 999)
+        require(not ask_day(app)["checks"], "A damaged line of checks was shown")
+        for minutes, result in ((0, "NO_TICKET"), (6, "NO_TICKET"), (7, "RISK_BLOCKED"), (8, "NO_TICKET"), (20, "NO_TICKET")):
+            app.record_check({"at": moment(minutes), "status": result, "reasons": []})
+        minute = 60
+        lines = [(line["status"], line["count"]) for line in ask_day(app)["checks"]]
+        require(lines == [("NO_TICKET", 2), ("RISK_BLOCKED", 1), ("NO_TICKET", 1), ("NO_TICKET", 1)], f"The day's line is wrong: {lines}")
+        minute = 1440
+        require(not ask_day(app)["checks"], "Yesterday's checks were shown as today's")
+
+
+def _check_loss_stop(app: PhoneApp, shell: _Shell, now: datetime) -> None:
+    """The loss stop is told when it is reached, and holds back buying until its day is over and its pause is cleared."""
+    day = now.astimezone(EASTERN).date().isoformat()
+    watch = _Watch(app, None)
+    with contextlib.closing(AuditStore(app.directory / "grande_alpha.db")) as audit:
+        live = {"running": True, "phase": "Running", "account": "TEST-1", "last_cycle": {}}
+        for result, told in ((0, []), (-5, ["Loss stop reached"]), (-5, [])):
+            audit.record_mixed_daily_pnl("TEST-1", day, result, 5, scope_digest="a" * 64, recovery_delay=None, recovery_unit="manual")
+            shell.alerts.clear()
+            watch.find_troubles(live, True)
+            require(shell.alerts == told, f"The loss stop was told as {shell.alerts} instead of {told}")
+        with patch.object(app, "records", side_effect=sqlite3.OperationalError("fixture")):
+            watch.find_troubles(live, True)
+        watch.find_troubles(live, True)
+        _Watch(app, None).find_troubles(live, True)
+        require(not shell.alerts, "A loss stop that the owner knows of was told again")
+        until = (now + timedelta(days=5)).astimezone()
+        told = [after_today({"paused": True, "until": end.isoformat()}) for end in (now, until)]
+        require(shell.text.endswith("until you clear the pause in GRANDE.") and not told[0] and f"until {until:%B} {until.day}, {until:%Y}" in told[1],
+                f"The owner reads a wrong end of the pause: {told}")
+        state = [ask_day(app)["loss"]]
+        with patch("grande_alpha.interfaces.phone.datetime", wraps=datetime) as moved:
+            moved.now.return_value = now + timedelta(days=1)
+            state.append(ask_day(app)["loss"])
+            audit.acknowledge_loss_recovery("TEST-1")
+            state.append(ask_day(app)["loss"])
+        state.append(ask_day(app)["loss"])
+    require([loss and (loss["today"], loss["paused"]) for loss in state] == [(True, True), (False, True), None, (True, False)],
+            f"The loss stop is shown wrongly: {state}")
+
+
+def ask_day(app: PhoneApp) -> dict:
+    return json.loads(app.answer("app_day", "{}"))
+
+
+def check_phone(directory: Path) -> None:
+    shell, before = _Shell(), keyring.get_keyring()
+    app = PhoneApp(directory, shell)
+
+    def ask(operation: str, **payload):
+        return json.loads(app.answer(operation, json.dumps(payload)))
+
+    def refused(operation: str, reason: str, **payload) -> None:
+        try:
+            ask(operation, **payload)
+        except (ValueError, RuntimeError) as error:
+            require(reason in str(error), f"{operation} was refused for another reason: {error}")
+            return
+        raise AssertionError(f"{operation} was accepted, although: {reason}")
+
+    def until(condition, message: str) -> None:
+        deadline = time.monotonic() + 10
+        while not condition():
+            require(time.monotonic() < deadline, message)
+            time.sleep(.02)
+
+    with patch("grande_alpha.interfaces.phone.WATCH_SECONDS", .05), patch.dict("webbrowser._browsers"), patch.object(webbrowser, "_tryorder", None), \
+         patch("grande_alpha.broker.oauth.data_dir", return_value=directory):
+        try:
+            app.prepare()
+            require(webbrowser.open("https://example.com/", 2) and shell.pages == ["https://example.com/"],
+                    "The sign-in page did not go to the phone's browser")
+            keyring.set_password("service", "name", "secret")
+            require(shell.secrets == {"service\nname": "secret"} and keyring.get_password("service", "other") is None,
+                    "The sign-in did not go to Android's store")
+            keyring.delete_password("service", "name")
+            rejected(lambda: keyring.delete_password("service", "name"), (keyring.errors.PasswordDeleteError,))
+
+            rejected(lambda: ask("status"))
+            saved = ask("app_saved_status")
+            require(saved["idle"] and saved["control_record"] == "missing" and not shell.services, "A look at the phone started something")
+            with patch("grande_alpha.interfaces.phone.datetime", wraps=datetime) as moved:
+                for now, closes, opens in (("24T14:00", "24T13:00", "24T09:30"), ("24T18:01", "24T13:00", "28T09:30"),
+                                           ("26T18:00", None, "28T09:30"), ("28T15:00", "28T16:00", "29T09:30")):
+                    moved.now.return_value = datetime.fromisoformat(f"2026-12-{now}:00+00:00")
+                    day = ask_day(app)
+                    require((closes or "None") in str(day["closes_at"]) and opens in day["next_opens_at"], f"{now} UTC is wrong: {day}")
+            _check_watch(app, shell)
+
+            # The form: a draft has gaps, a contradiction is refused, and what was saved comes back.
+            form = ask("app_setup_read")
+            document = form["example"]
+            require(not form["ready"] and document["scope"]["account_number"] is None and not document["scope"]["allowed_symbols"],
+                    "The example chose an account or a symbol")
+            for changes, reason in (({}, "account number: fill in"), ({"account_number": "TEST-1"}, "symbols: fill in"),
+                                    ({"allowed_symbols": ["TQQQ"], "max_orders": 2.5}, "Orders per day, then only sales: enter a positive whole"),
+                                    ({"max_orders": 5, "max_order_usd": 500}, "Per-order limit"),
+                                    ({"max_order_usd": 10, "allowed_symbols": ["QQQ"]}, "only watches QQQ")):
+                document["scope"] |= changes
+                refused("app_setup_save", reason, document=document, poll_seconds=5)
+            document["scope"]["allowed_symbols"] = ["TQQQ", "SQQQ"]
+            refused("app_setup_save", "0.25 to 360", document=document, poll_seconds=1000)
+            ready = ask("app_setup_save", document=document, poll_seconds=7)
+            form = ask("app_setup_read")
+            require(form["ready"] and form["document"] == document and form["poll_seconds"] == 7
+                    and Path(ready["earnings_database"]).is_file(), f"The saved setup did not come back: {form}")
+            app.settings.write_text("")
+            require(ask("app_setup_read")["poll_seconds"] == 5, "A damaged file kept the setup shut")
+
+            # Paper: the worker runs in this process, under the visible service, until it is asked to exit.
+            require(ask("research_paper_start", **PAPER)["paper"]["active"] and shell.services == 1 and app.working(),
+                    "The paper demo did not start the worker")
+            until(lambda: "Paper run with virtual money" in shell.shown, "The notification does not name a paper run")
+            with patch("grande_alpha.execution.worker_process.current_worker_status", side_effect=[OSError(), {}]):
+                app._launch(recover=False)  # As if the worker had been too busy to answer.
+            with (patch("grande_alpha.execution.worker_process.current_worker_status", side_effect=OSError()),
+                  patch("grande_alpha.execution.worker_process.time", SimpleNamespace(monotonic=iter((0, 31)).__next__))):
+                refused("recovery_ack", "engine does not answer")
+            require(shell.services == 1 and [thread.name for thread in threading.enumerate()].count("grande-watch") == 1,
+                    "A second worker was started beside a busy one, so its end would be told as the end of the session")
+            require(ask("status")["research"]["paper"]["active"] and not ask("research_paper_stop")["running"],
+                    "The paper demo did not stop")
+            require(ask("app_paper_journal")["session"]["source"] == "demo", "The paper journal is missing")
+            with patch("grande_alpha.interfaces.phone.EXIT_SECONDS", .1):
+                refused("app_sign_out", "has not ended yet")
+            shell.write("grande-alpha-test", "kept")
+            require(ask("shutdown")["stopped"] and not ask("app_sign_out")["stored_sign_in_removed"] and not app.working(), "The worker did not exit")
+            until(lambda: not shell.services, "Android's visible service stayed on after the worker")
+
+            # A session that Android ended: nothing starts by itself, and going on needs a valid approval.
+            refused("app_resume", "No saved session")
+            path, now = directory / "grande_alpha.db", datetime.now(UTC)
+            _trades(path, "TEST-1", now)
+            with contextlib.closing(WorkerControlStore(path)) as control:
+                control.review(account="TEST-1", scope_digest="a" * 64, poll_seconds=7, **{name: ready[name] for name in (
+                    "candidate_path", "authorization_path", "earnings_database")})
+                control.start("a" * 64)
+            day = ask_day(app)
+            require(day["held"] == [{"symbol": "TQQQ", "quantity": 1, "cost": 80}] and day["used"] == {"orders": 1, "traded": 10}
+                    and [(order["state"], order["dollars"], order["price"], order["reasons"]) for order in day["orders"]]
+                    == [("unknown", 10, None, ["fixture"])] and day["poll_seconds"] == 7 and day["approval"]["expires_at"]
+                    and day["limits"]["max_orders"] == 5 and day["last_order_at"] == now.isoformat() and day["account"] == "TEST-1"
+                    and day["loss"] is None, f"The phone's records are wrong: {day}")
+            _check_loss_stop(app, shell, now)
+            refused("research_paper_start", "End it with STOP, or continue it on the Today page", **PAPER)
+            saved = ask("app_saved_status")
+            require(saved["recorded_running"] and not saved["working"], "The ended session was forgotten")
+            shell.hindered = "Notifications are off"
+            refused("app_resume", "Notifications are off")
+            refused("authorize", "Notifications are off", phrase="AUTHORIZE")
+            shell.hindered = ""
+            require(ask("app_resume")["phase"] == "Recovery blocked" and not app.ended, "A session went on without its approval")
+            require(ask("shutdown")["stopped"] and app.ended, "An end that the owner asked for would be an alarm")
+            until(lambda: not app.working(), "The worker did not exit")
+            ending = _Worker(directory, False)
+            ending.code, ending.run = 0, lambda: time.sleep(.2)
+            ending.start()  # The old engine in its last moment.
+            require(not ask("recovery_ack")["recovery_pause_cleared"] and app.working(), "The loss pause could not be looked at without a connection")
+            ask("shutdown")
+            report = ask("app_trade_report", by="symbol")
+            require(report["totals"]["realized_pnl"] == 10 and report["groups"][0]["group"] == "TQQQ" and report["notes"],
+                    f"The trade report is wrong: {report}")
+            until(lambda: not app.working(), "The worker did not exit")
+            with contextlib.closing(WorkerControlStore(path)) as control:
+                control.start("a" * 64)
+            require(ask("app_stop_fallback")["stopped"] and not ask("app_saved_status")["recorded_running"], "STOP without a worker was lost")
+            broken = directory / "broken"
+            broken.mkdir()
+            (broken / "grande_alpha.db").write_bytes(b"damaged" * 999)
+            try:
+                PhoneApp(broken, shell).answer("recovery_ack", "{}")
+            except RuntimeError as error:
+                require("engine did not start" in str(error) and str(broken) not in str(error), f"A failed start was explained wrongly: {error}")
+        finally:
+            with contextlib.suppress(Exception):
+                ask("shutdown")
+            keyring.set_keyring(before)

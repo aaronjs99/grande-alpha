@@ -21,6 +21,7 @@ from acceptance.common import require
 from acceptance.daily import check_daily_research, check_decisions
 from acceptance.engine import check_engine
 from acceptance.paper import check_paper, check_trades
+from acceptance.phone import check_phone
 from acceptance.records import check_inputs, check_records, check_stop
 from acceptance.research import check_history, check_research
 from acceptance.worker import check_worker
@@ -40,6 +41,7 @@ CHECKS = (
     check_paper,
     check_daily_research,
     check_decisions,
+    check_phone,
 )
 
 

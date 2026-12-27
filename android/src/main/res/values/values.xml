@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app" translatable="false">GRANDE Alpha</string>
+    <string name="no_webview">GRANDE Alpha needs a newer Android System WebView. Update it, or Chrome, and open the app again.</string>
+    <color name="background">#EEF2F5</color>
+    <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/background</item>
+    </style>
+</resources>
