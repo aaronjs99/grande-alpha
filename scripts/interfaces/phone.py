@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -29,7 +30,7 @@ from functools import partial
 from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, unquote_plus, urlencode
 
 import keyring
 import keyring.backend
@@ -457,8 +458,9 @@ class PhoneApp:
 
     def app_signed_in(self, address: str) -> dict:
         """Take the address at which the PC's browser ended to the server that waits for it here, and wait for the connection."""
-        given = parse_qs("".join(address.split()).replace("&amp;", "&").partition("#")[0].rpartition("?")[2])
-        answer = {name: given[name][0] for name in ("code", "error", "state") if name in given}
+        text = "".join(address.split()).replace("&amp;", "&")
+        given = {name: re.search(f"[?&]{name}=([^&#]+)", text) for name in ("code", "error", "state")}
+        answer = {name: unquote_plus(found[1]) for name, found in given.items() if found}
         if "state" not in answer or len(answer) < 2:
             raise ValueError("That is not the whole address")
         if not (link := self.sign_in):

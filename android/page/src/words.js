@@ -28,7 +28,6 @@ const BRIEF = [
   [/^Candidate file could not be read/, "Setup cannot be read"],
   [/^The saved worker control record could not be read/, "Records unreadable"],
   [/local records cannot be written/, "Phone storage is full"],
-  [/^No browser/, "No browser opened"],
   [/^The sign-in port/, "Sign-in blocked by another app"],
   [/^The sign-in could not be saved/, "Sign-in not saved"],
   [/^This phone does not open/, "Open Android's battery settings"],

@@ -77,13 +77,14 @@ async function refresh(again) {
 }
 
 async function read() {
-  const before = status.generation, earlierLink = signIn, traded = () => JSON.stringify([day?.last_order_at, day?.held]), earlier = traded(), past = underway, over = () => { if (past === underway && past !== "stopping") underway = ""; };
+  const before = status.generation, turn = turns, earlierLink = signIn, traded = () => JSON.stringify([day?.last_order_at, day?.held]), earlier = traded(), past = underway, over = () => { if (past === underway && past !== "stopping") underway = ""; };
   try {
     device = await ask("app_device");
     for (const kept in formats) delete formats[kept];  // The time zone may be another one.
     const next = await ask("app_now", { device });
     missed = false;
-    ({ status, android, day, sign_in: signIn } = next);
+    ({ status, android, day } = next);
+    if (turn === turns) signIn = next.sign_in;  // Else it may be the link before the one that is being made.
     if (traded() !== earlier) reports = {};
     if (status.worker_reachable === false ? status.idle : !next.told.live) failed = "";
     over();

@@ -530,9 +530,9 @@ def _check_sign_in(app: PhoneApp, until) -> None:
         for wrong, reason in (("", "not the whole address"), ("https://example.com/?state=STATE-1", "not the whole address"), ("localhost/?code=1", "not the whole address"),
                               ("http://localhost:37654/callback?code=1&state=STATE-0", "an earlier link"), ("\u00e9?code=\u00e9&state=\u00e9", "an earlier link")):
             require(reason in str(bring(wrong).get("error")) and first.is_alive(), f"{wrong!r} was not refused: {outcomes}")
-        # A mail may break the line, write & as &amp; or add words, and a browser an anchor. The answer is the connection's own.
+        # A mail may break the line, write & as &amp; or put words around it, and a browser an anchor. The answer is the connection's own.
         answer = {"connected": True, "accounts": ["A+B/1"]}
-        require(bring("<localhost:37654/callback?code=A%2BB\n%2F1&amp;state=STATE-1>. Sent from my PC #_ ") == answer, "The right address did not end the sign-in")
+        require(bring("Sign-in #2: <localhost:37654/callback?code=A%2BB\n%2F1&amp;state=STATE-1>. Did it work? #_ ") == answer, "The right address did not end the sign-in")
         first.join(5)
         require(outcomes[0] == answer and app.app_now()["sign_in"] == "", f"The sign-in did not end: {outcomes}")
         require("is over" in str(bring("localhost?code=1&state=STATE-1").get("error")), "A finished sign-in took another address")

@@ -363,7 +363,6 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   // anything else waits for that, and another link can be asked for. The first one then ends without a word and leaves the second one alone.
   app = await open("first");
   await app.tab("live");
-  await app.has("#page", "A new sign-in needs a PC");
   await app.page.evaluate(() => {
     const send = GrandeHost.postMessage;
     window.asked = {};
@@ -444,6 +443,30 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   assert.ok(await app.page.evaluate(() => SECONDS.connect) > 900);
   await reply("connect", { ok: false, error: "The sign-in was cancelled on Robinhood's page; connect again" });
   assert.equal(await app.page.getAttribute("#do-connect", "aria-disabled"), null);
+  // An answer that was asked for before a new link says nothing of it. Whoever comes back too late is told so.
+  await open_("https://example.com/fourth");
+  await app.has("h1", "Sign in on a PC");
+  await app.page.evaluate(() => {
+    const answer = GrandeHost.onmessage;
+    GrandeHost.onmessage = event => {
+      const { id } = JSON.parse(event.data);
+      if (window.late || sent.find(request => request.id === id).operation !== "app_now") return answer(event);
+      window.late = () => answer(event);
+    };
+    refresh();
+  });
+  await app.page.waitForFunction(() => window.late);
+  await app.sheet("live/details");
+  assert.equal(await app.page.evaluate(async () => {
+    document.getElementById("do-connect").click();
+    late();
+    changed.app_now = { sign_in: "" };
+    await new Promise(done => setTimeout(done));
+    return signIn;
+  }), "", "The link before is offered again");
+  await app.has("#do-connect", "Connecting");
+  await reply("connect", { ok: false, error: "timed out" });
+  await app.has("#message", "Sign-in took too long");
   await app.page.click(".gear");
   await app.has("h1", "Settings");
   assert.deepEqual(await app.page.evaluate(() => [goal.view.light, goal.view.at]), ["none", -.35]);

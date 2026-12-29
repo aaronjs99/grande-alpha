@@ -137,7 +137,7 @@ function signInOver(text) {
   if (/address/.test(text)) return refuse(text, "address", "live/address");
   form.address = "";
   if (lifted === "address") DO.leave();
-  if (text) refuse(text);
+  if (text) refuse(text === "timed out" ? "Sign-in took too long" : text);
 }
 
 function connected(answer) {

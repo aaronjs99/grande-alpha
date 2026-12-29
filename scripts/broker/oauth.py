@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -250,8 +251,10 @@ class StoredOAuthProvider(OAuthClientProvider):
         try:
             outgoing = await flow.__anext__()
             while True:
-                refreshing = refreshing or outgoing is self._refresh_request
-                outgoing.extensions.setdefault("timeout", httpx.Timeout(30).as_dict())  # The SDK gives its own requests none.
+                renewal = outgoing is self._refresh_request
+                refreshing = refreshing or renewal
+                # The SDK gives its own requests no limit. A renewal given up too early can lose the stored sign-in.
+                outgoing.extensions.setdefault("timeout", httpx.Timeout(30, read=120 if renewal else 30).as_dict())
                 response = yield outgoing
                 outgoing = await flow.asend(response)
         except StopAsyncIteration:
@@ -361,9 +364,10 @@ class OAuthCallbackServer:
     def wait(self, timeout: float = SIGN_IN_SECONDS) -> tuple[str, str | None]:
         if not self._event.wait(timeout):
             raise TimeoutError("Timed out waiting for Robinhood OAuth")
-        if self.data["error"]:
-            raise LocalBrokerError("The sign-in was cancelled on Robinhood's page; connect again" if self.data["error"] == "access_denied"
-                                   else f"Robinhood ended this sign-in with an error ({self.data['error'][:40]}); connect again")
+        if error := self.data["error"]:
+            code = f" ({error})" if re.fullmatch("[a-z_]{1,40}", error) else ""  # Never another text of a provider.
+            raise LocalBrokerError("The sign-in was cancelled on Robinhood's page; connect again" if error == "access_denied"
+                                   else f"Robinhood ended this sign-in with an error{code}; connect again")
         return str(self.data["code"]), self.data["state"]
 
     def stop(self) -> None:
