@@ -799,7 +799,8 @@ async def check_session(window, sent) -> None:
         return await asked[-1]
 
     window._apply_status({**READY, "connected": False, "scope_digest": ""})
-    with patch.object(window, "_request", signing_in), patch.object(window, "_show_error") as told:
+    with (patch.object(window, "_request", signing_in), patch.object(window, "_launcher"), patch.object(window, "_client"),
+          patch.object(window, "_show_error") as told):
         rounds = []
         for number in (1, 2):
             rounds.append(asyncio.create_task(window._connect()))
