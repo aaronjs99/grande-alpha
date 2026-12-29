@@ -217,8 +217,10 @@ def command_worker_control(args) -> int:
         _show_status(status)
         return 0
     if operation == "connect":
+        from grande_alpha.broker.oauth import SIGN_IN_SECONDS
+
         _show(_client(launch=True).request("connect", {"authenticate": bool(args.authenticate)},
-                                          timeout_seconds=300))
+                                          timeout_seconds=SIGN_IN_SECONDS))
         return 0
     if operation == "review":
         _show(_client(launch=True).request("review", _review_payload(args), timeout_seconds=300))

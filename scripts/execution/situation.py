@@ -609,7 +609,7 @@ def situation(status: dict[str, Any], last: dict[str, Any] | None = None, day: d
         found = Situation("ready", mark, *market(now))
     found = replace(found, left=held != {} or status.get("order_unresolved") is True)
     if moment:
-        words, line = {"connecting": ("Sign in", error or "in your browser, within five minutes"), "stopping": ("Stopping", ""),
+        words, line = {"connecting": ("Sign in", error or "in your browser"), "stopping": ("Stopping", ""),
                        "closing": ("Stopping", "then GRANDE closes")}[moment]
         if held:
             line = f"{line}. {shares(held)} held" if line else f"{shares(held)} held"

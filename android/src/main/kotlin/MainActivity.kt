@@ -38,7 +38,6 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 
 private const val ORIGIN = "https://${WebViewAssetLoader.DEFAULT_DOMAIN}"
 private const val PAGE = "$ORIGIN/assets/index.html"
@@ -47,7 +46,6 @@ private const val PAGE = "$ORIGIN/assets/index.html"
 class MainActivity : ComponentActivity() {
     private var web: WebView? = null
     private var covered = Insets.NONE
-    @Volatile private var signingIn = false
 
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -83,7 +81,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        signingIn = false
         EngineService.renew(this)
         tellDevice()
     }
@@ -111,14 +108,8 @@ class MainActivity : ComponentActivity() {
         webViewClient = Client()
         WebViewCompat.addWebMessageListener(this, "GrandeHost", setOf(ORIGIN)) { _, message, _, isMainFrame, reply ->
             if (isMainFrame) requests.execute {
-                val request = JSONObject(message.data!!)
-                val signIn = request.opt("operation") == "connect"
-                if (signIn) signIns.incrementAndGet()
-                val answer = answer(request)
-                runOnUiThread {
-                    if (signIn && signIns.decrementAndGet() == 0) returnFromBrowser() // Else a newer one stands in the browser.
-                    reply.postMessage(answer)
-                }
+                val answer = answer(JSONObject(message.data!!))
+                runOnUiThread { reply.postMessage(answer) }
             }
         }
         loadUrl(PAGE)
@@ -172,6 +163,7 @@ class MainActivity : ComponentActivity() {
         "app_battery_settings" -> JSONObject().also { openBatterySettings() }
         "app_bars" -> JSONObject().also { runOnUiThread { darkenIcons(payload.getString("icons") == "dark") } }
         "app_notification_settings" -> JSONObject().also { runOnUiThread(::askForNotifications) }
+        "app_send_link" -> JSONObject().also { sendLink(payload.getString("link")) }
         "app_licences" -> JSONObject().put("text", assets.open("licences.txt").reader().use { it.readText() })
         else -> JSONTokener(Engine.answer(this, operation, payload.toString())).nextValue()
     }
@@ -245,36 +237,18 @@ class MainActivity : ComponentActivity() {
     private fun openNotificationSettings() =
         open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
 
-    // ---- The sign-in in the browser ----
+    // ---- The sign-in on a PC ----
 
-    /** A browser tab on top of the page, so that closing it leads back here. The browser is named, because another app may claim the link. */
-    private fun openSignIn(url: String): Boolean {
-        val anyPage = Intent(Intent.ACTION_VIEW, "https://".toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
-        val browser = packageManager.resolveActivity(anyPage, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
-        val tab = Intent(Intent.ACTION_VIEW, url.toUri())
-            .putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
-        signingIn = open(tab.setPackage(browser)) || open(tab.setPackage(null)) // Several browsers and no default: Android asks which one.
-        return signingIn
-    }
-
-    /** The page shows how the sign-in ended. Where Android does not allow the return, a notification offers it. */
-    private fun returnFromBrowser() {
-        if (!signingIn) return
-        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-        window.decorView.postDelayed({
-            if (signingIn) EngineService.alert(this, "Sign-in finished", "Tap to return.")
-        }, 2000)
-    }
+    /** Android's own list of ways to send something: a mail, a nearby PC, a copy. */
+    private fun sendLink(link: String) = check(open(Intent.createChooser(
+        Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "Robinhood sign-in for GRANDE Alpha").putExtra(Intent.EXTRA_TEXT, link),
+        null))) { "This phone has nothing to send the link with" }
 
     companion object {
         private val requests = Executors.newCachedThreadPool()
-        private val signIns = AtomicInteger()
         private var current = WeakReference<MainActivity>(null)
 
         /** The page, if it is on the screen. */
         val visible get() = current.get()?.takeIf { it.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
-
-        /** Android opens nothing for an app in the background. */
-        fun browse(url: String): Boolean = visible?.openSignIn(url) ?: false
     }
 }

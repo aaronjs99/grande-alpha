@@ -305,6 +305,9 @@ async def check_transport(directory: Path) -> None:
                     time.sleep(refresh_delay)
                     if refresh_status != 200 or form["refresh_token"] != [refreshable]:
                         return self.reply({"error": "invalid_grant"}, max(refresh_status, 400))
+                elif form["code"] != ["CODE"]:
+                    grants.pop()
+                    return self.reply({"error": "invalid_grant"}, 400)
                 accepted = f"ACCESS-{len(grants)}"
                 if grant != "refresh_token":
                     refreshable = "REFRESH"
@@ -355,6 +358,12 @@ async def check_transport(directory: Path) -> None:
     browser, port_held = [], []
     callback = SimpleNamespace(start=lambda: port_held.append(True), stop=port_held.clear,
                                wait=lambda _timeout: ("CODE", callback.state))
+    def ended(reason: str) -> oauth.OAuthCallbackServer:
+        page = oauth.OAuthCallbackServer(0)
+        page.data["error"] = reason
+        page._event.set()
+        return page
+
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.handle_error = lambda *_args: None  # The timed-out request below drops its connection.
     threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
@@ -386,6 +395,16 @@ async def check_transport(directory: Path) -> None:
                     await local_broker(True).connect()
                 except LocalBrokerError as error:
                     require("No browser" in str(error), f"A sign-in without a browser was explained wrongly: {error}")
+            for wait, words in ((lambda _timeout: ("LATE", callback.state), "did not accept this sign-in"),
+                                (ended("access_denied").wait, "cancelled on Robinhood's page"), (ended("server_error").wait, "with an error (server_error)")):
+                with patch.object(callback, "wait", wait):
+                    try:
+                        await local_broker(True).connect()
+                    except LocalBrokerError as error:
+                        require(words in str(error), f"A failed sign-in was explained wrongly: {error}")
+                    else:
+                        raise AssertionError("A failed sign-in connected")
+            browser.clear()
             await connected(interactive=True)
             accepted = ""
             await asyncio.sleep(.6)

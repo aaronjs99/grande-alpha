@@ -14,8 +14,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import keyring
-from mcp.client.auth import OAuthClientProvider, TokenStorage
+from mcp.client.auth import OAuthClientProvider, OAuthTokenError, TokenStorage
 from mcp.shared.auth import (
     OAuthClientInformationFull,
     OAuthMetadata,
@@ -36,6 +37,8 @@ CHUNK_CHARACTERS = 900
 # Refresh slightly early, so a token cannot lapse between the local check and the provider's.
 EXPIRY_MARGIN_SECONDS = 60.0
 SIGN_IN_LOCK_SECONDS = 20.0
+SIGN_IN_SECONDS = 900  # The way of a phone's sign-in to a PC and back takes its time.
+CALLBACK_PORT = 37654
 
 
 class CredentialTokenStorage(TokenStorage):
@@ -248,6 +251,7 @@ class StoredOAuthProvider(OAuthClientProvider):
             outgoing = await flow.__anext__()
             while True:
                 refreshing = refreshing or outgoing is self._refresh_request
+                outgoing.extensions.setdefault("timeout", httpx.Timeout(30).as_dict())  # The SDK gives its own requests none.
                 response = yield outgoing
                 outgoing = await flow.asend(response)
         except StopAsyncIteration:
@@ -269,6 +273,8 @@ class StoredOAuthProvider(OAuthClientProvider):
         await self._lock_sign_in()
         try:
             await super()._handle_token_response(response)
+        except OAuthTokenError as exc:
+            raise LocalBrokerError("Robinhood did not accept this sign-in. It may have waited too long; connect again") from exc
         finally:
             self._shared.release()
 
@@ -305,7 +311,7 @@ class StoredOAuthProvider(OAuthClientProvider):
 
 
 class OAuthCallbackServer:
-    def __init__(self, port: int = 37654) -> None:
+    def __init__(self, port: int = CALLBACK_PORT) -> None:
         self.port = port
         self.state: str | None = None  # The open sign-in's. Nothing else can answer it.
         self.data: dict[str, Any] = {"code": None, "state": None, "error": None}
@@ -352,11 +358,12 @@ class OAuthCallbackServer:
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
-    def wait(self, timeout: float = 300.0) -> tuple[str, str | None]:
+    def wait(self, timeout: float = SIGN_IN_SECONDS) -> tuple[str, str | None]:
         if not self._event.wait(timeout):
             raise TimeoutError("Timed out waiting for Robinhood OAuth")
         if self.data["error"]:
-            raise RuntimeError(f"Robinhood OAuth failed: {self.data['error']}")
+            raise LocalBrokerError("The sign-in was cancelled on Robinhood's page; connect again" if self.data["error"] == "access_denied"
+                                   else f"Robinhood ended this sign-in with an error ({self.data['error'][:40]}); connect again")
         return str(self.data["code"]), self.data["state"]
 
     def stop(self) -> None:

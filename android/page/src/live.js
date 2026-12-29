@@ -56,8 +56,15 @@ const facts = ({ allowed_symbols, starts_at, expires_at, limits }, risks) => {
 const endsPaper = () => paperOn() && h`<p>This ends the play money run</p>`;
 
 // ---------- 1: the night before ----------
-const connecting = note => screen({ title: "Real money", lines: [busy === "connect" ? "Sign in within five minutes" : "Nothing trades yet", note],
-  foot: h`${lossLine()}${endsPaper()}<p>GRANDE can read all your accounts</p>`, acts: [button("connect", busy !== "connect" ? "Connect Robinhood" : away ? "Sign in again" : "Connecting", { kind: "slip" })] });
+const connecting = note => signIn ? signingIn(note) : screen({ title: "Real money", lines: ["Nothing trades yet", note],
+  foot: h`${lossLine()}${endsPaper()}<p>A new sign-in needs a PC. GRANDE can read all your accounts</p>`, acts: [button("connect", busy === "connect" ? "Connecting" : "Connect Robinhood", { kind: "slip" })] });
+/** Robinhood refuses the page of the sign-in on a phone. So its link goes to a PC, and the address at which that ends comes back. */
+const signingIn = note => {
+  const sent = signIn === sentLink, send = button("sendLink", sent ? "Send again" : "Send link", { kind: sent ? "link" : "slip" }), paste = link("live/address", "Paste", sent ? "slip" : "link");
+  return screen({ title: "Sign in on a PC", lines: ["Robinhood refuses phones", note], foot: h`<p>${sent ? "The last page cannot open. Bring back its whole address" : "Open the link there and sign in"}</p>`, acts: sent ? [paste, send] : [send, paste] });
+};
+const addressSheet = () => ["Address", h`${input("address", "Of the last page on the PC", form.address || "", "It begins with localhost:37654", h`inputmode="url" autocapitalize="none" spellcheck="false" enterkeyhint="done"`)}
+  ${row(button("signedIn", busy === "signedIn" ? "Connecting" : "Finish", { kind: "slip", off: !form.address }))}`];
 
 // ---------- 2: the note grows while limits are filled in ----------
 const local = at => new Date(at - new Date(at).getTimezoneOffset() * MINUTE).toISOString().slice(0, 16);
@@ -170,6 +177,8 @@ const approving = note => screen({ ...terms(review.limits, plainRule(review.stra
 function liveSheet() {
   const scope = setup?.document.scope, given = live() ? day?.limits && { limits: day.limits, ...day.approval } : review || setup?.ready && { ...scope, limits: scope, loss_recovery: { unit: scope.loss_recovery_unit, delay: scope.loss_recovery_delay } };
   const recovery = given?.loss_recovery, policy = !live() && (review || setup?.document)?.allocation_policy, rule = setup && (review?.strategy || savedRule("f")), poll = (live() ? day : setup)?.poll_seconds;
+  if (signIn && !status.connected) return ["Sign in on a PC", h`<p>Open the link in your PC's browser and sign in. Decline margin if Robinhood offers it: GRANDE needs a cash account.</p>
+    <p>The last page cannot open. Send its whole address to this phone and paste it. You have 15 minutes in all.</p><p>The address works once, and only here. Then GRANDE runs without the PC.</p>${row(button("connect", "New link"))}`];
   return [given ? "Terms" : "Real money", h`${spelled(day?.loss ? [{ ...day.loss, key: "loss", text: `. ${day.loss.text}` }] : [], () => day.loss.paused && clearPause())}
     ${lines(given ? [["Account", (review?.account_masked || status.account_masked || scope?.account_number)?.slice(-4)], ["Funds", given.allowed_symbols?.join(" and ")], ["Rule", plainRule(review?.strategy_label) || ruleNow()],
       ["Starts", given.starts_at && until(ms(given.starts_at))], ...agreed(given.limits, given), ["Buys again", recovery && (recovery.unit === "manual" ? "when you clear the pause" : `after ${recovery.delay} ${recovery.unit}`)], ["Checks", poll && `every ${count(poll, "second")}`],
@@ -180,7 +189,7 @@ function liveSheet() {
     ${given && h`${rule && more("strategy", "Settings of the rule", ruleLines(rule))}
       ${policy && more("policy", "Allocation limits", lines(Object.entries(POLICY).map(([name, label]) => [label, `${policy[name]}`])))}`}
     ${more("full", "In full", h`${given && lines([["Spread", `up to ${given.limits.max_spread_bps / 100}%`], ["Quote age", `up to ${count(given.limits.max_quote_age_seconds, "second")}`], ["Orders a minute", `${given.limits.max_orders_per_minute}`]])}
-      ${!given && h`<p>The sign-in opens in the browser. GRANDE needs an active cash account that allows Agentic trading and that nobody else uses.</p>`}
+      ${!given && h`<p>GRANDE needs an active cash account that allows Agentic trading and that nobody else uses.</p>`}
       ${!live() && !review && h`<p>The review asks Robinhood and shows every limit; it sends no order.</p>`}
       <p>${RISK}</p><p>STOP blocks new orders. Sent orders can still fill. Neither STOP nor the end of the approval sells anything.</p><p>${ONE_DEVICE}</p>
       ${review && h`<p>Code of these terms, which the page adds to your word:</p><p class="code">${review.scope_digest.match(/.{8}/g).join(" ")}</p>`}`)}

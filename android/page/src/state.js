@@ -1,6 +1,7 @@
 // ---------- State: what Python has judged, ready to show, and the little that only the page can know ----------
 let known, told;  // What Python says of this moment (interfaces/phone_view.py); `told` with what only the page knows.
 let status = {}, day, android = [], device = {}, setup, journal, licences;
+let signIn = "", sentLink;  // The link that waits for a PC, because Robinhood refuses its sign-in page on a phone, and the one that was sent.
 let accounts = [], review, editing, unresolved, busy, message;
 let reports = {};  // Of the trades, by month, symbol and year. Another page and another trade make them old.
 let failed;  // Why STOP could not be confirmed.
@@ -76,13 +77,13 @@ async function refresh(again) {
 }
 
 async function read() {
-  const before = status.generation, traded = () => JSON.stringify([day?.last_order_at, day?.held]), earlier = traded(), past = underway, over = () => { if (past === underway && past !== "stopping") underway = ""; };
+  const before = status.generation, earlierLink = signIn, traded = () => JSON.stringify([day?.last_order_at, day?.held]), earlier = traded(), past = underway, over = () => { if (past === underway && past !== "stopping") underway = ""; };
   try {
     device = await ask("app_device");
     for (const kept in formats) delete formats[kept];  // The time zone may be another one.
     const next = await ask("app_now", { device });
     missed = false;
-    ({ status, android, day } = next);
+    ({ status, android, day, sign_in: signIn } = next);
     if (traded() !== earlier) reports = {};
     if (status.worker_reachable === false ? status.idle : !next.told.live) failed = "";
     over();
@@ -101,6 +102,7 @@ async function read() {
     if (!live() && !busy) say(CHANGED);
   }
   draw();
+  if (signIn && !earlierLink && shown === "live" && !lifted) next();  // The button that had the focus is gone.
   readFiles();
 }
 

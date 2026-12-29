@@ -1,6 +1,6 @@
 // ---------- The one way to data: the Android shell, which passes most requests on to Python ----------
 const waiting = new Map();
-const SECONDS = { app_device: 8, app_now: 8, stop: 10, app_stop_fallback: 10, connect: 330, review: 330, start: 330, resolve_order: 120, app_resume: 90, app_trade_report: 120 };
+const SECONDS = { app_device: 8, app_now: 8, stop: 10, app_stop_fallback: 10, connect: 930, app_signed_in: 330, review: 330, start: 330, resolve_order: 120, app_resume: 90, app_trade_report: 120 };
 
 if (window.GrandeHost) GrandeHost.onmessage = ({ data }) => {
   const reply = JSON.parse(data), request = waiting.get(String(reply.id));

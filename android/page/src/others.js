@@ -45,7 +45,7 @@ const SETTINGS = {
   risk: ["Risk", () => h`<p>${RISK}</p><p>${EDGE}</p>`],
   account: ["Your account", () => h`<p>Leave the account to GRANDE. Other holdings, your own sales, reinvested dividends or a stock split end its session at the first check. SGOV and BIL may stay.</p>
     <p>It trades again when Robinhood holds the number of shares that GRANDE recorded.</p>`],
-  signout: ["Sign out", () => h`<p>Signing out closes the engine and removes the Robinhood sign-in from this phone. Your approval stays; withdraw it under Live.</p>
+  signout: ["Sign out", () => h`<p>Signing out closes the engine and removes the Robinhood sign-in from this phone. A new one needs a PC. Your approval stays; withdraw it under Live.</p>
     ${!told.free ? h`<p>Press STOP first.</p>` : row(button("signOut", "Sign out", { kind: "slip" }))}`],
   exit: ["Exit", () => h`<p>This stops trading and ends the engine. ${KEEPS}</p>${row(button("shutdown", "Stop and exit", { kind: "slip" }))}`],
   about: ["About", () => h`<p>GRANDE Alpha ${device.version}. Experimental, no investment advice.</p>

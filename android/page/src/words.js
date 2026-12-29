@@ -16,6 +16,8 @@ const BRIEF = [
   [/engine did not start/, "Engine did not start"],
   [/Try again in a (minute|moment)/, "Try again in a $1"],
   [/^The Robinhood sign-in (ended|was removed)/, "Sign in again"],
+  [/^Robinhood (did not accept|ended) this sign-in/, "Robinhood refused the sign-in"],
+  [/^The sign-in was cancelled/, "Sign-in cancelled"],
   [/^The live session is ending/, "Try again in a moment"],
   [/^Broker connection|cannot be reached/, "Robinhood cannot be reached"],
   [/changed (after|since) (the )?review|^The saved approval is for/, CHANGED],
@@ -30,7 +32,7 @@ const BRIEF = [
   [/^The sign-in port/, "Sign-in blocked by another app"],
   [/^The sign-in could not be saved/, "Sign-in not saved"],
   [/^This phone does not open/, "Open Android's battery settings"],
-  [/did not answer in time/, "No answer in time"],
+  [/did not answer in time|^timed out$|deadline expired/, "No answer in time"],
   [/^This page cannot reach/, "Close and open the app"],
 ];
 function brief(text) {

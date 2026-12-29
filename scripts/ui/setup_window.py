@@ -411,7 +411,7 @@ class SetupWindow(PictureWindow):
         if status.get("running") is True:
             return 3, told.words, told.line, None
         if owner._busy == "connect":
-            return 0, "Sign in", "in your browser, within five minutes", owner.connect_button
+            return 0, "Sign in", "in your browser", owner.connect_button
         if status.get("connected") is not True and not owner._can_connect():
             if status.get("absent") is True and status.get("recorded_running") is True:
                 return 0, "Press STOP first", "Then connect and approve again", None

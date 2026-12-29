@@ -10,7 +10,7 @@ Configuration, receipts, research runs, paper fills, market observations, downlo
 
 Credentials are kept outside those files, in the system credential store (Windows Credential Manager): the Robinhood sign-in, optional Alpaca and Alpha Vantage keys, and a token that authenticates the desktop to its local worker. Alpaca and Alpha Vantage keys can come from environment variables instead.
 
-The Android app keeps the same records in its private storage, which other apps cannot read and Android does not back up. The Robinhood sign-in is encrypted there with a key from Android's keystore. Removing the app deletes all of it.
+The Android app keeps the same records in its private storage, which other apps cannot read and Android does not back up. The Robinhood sign-in is encrypted there with a key from Android's keystore. Removing the app deletes all of it. To sign in, you send Robinhood's link to a PC and the address of the last page back, by mail or another way you choose. Whoever carries them can read them, but the code in that address works once and only on that phone.
 
 Live sessions delete quotes that are more than seven days old, and on the phone also such entries in the list of checks. Nothing else is pruned automatically: all other records and downloaded history stay until you remove them. Records may be needed for audit or tax purposes, so apply your own retention and backup policy.
 

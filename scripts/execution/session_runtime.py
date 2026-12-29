@@ -13,6 +13,7 @@ from pathlib import Path
 
 from grande_alpha.broker import RobinhoodMCPBroker
 from grande_alpha.broker.base import BrokerError, order_is_terminal
+from grande_alpha.broker.oauth import SIGN_IN_SECONDS
 from grande_alpha.configuration.config import data_dir
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings_feed import AlphaVantageEarningsClient, EarningsObservationStore, load_api_key
@@ -209,7 +210,7 @@ class BrokerSessionRuntime:
         self.broker = self._broker_factory(authenticate)
         self._broker_unavailable = True
         try:
-            async with asyncio.timeout(300 if authenticate else 30):
+            async with asyncio.timeout(SIGN_IN_SECONDS if authenticate else 30):
                 await self.broker.connect()
             self._contract_validator(self.broker)
             accounts = await self._accounts()

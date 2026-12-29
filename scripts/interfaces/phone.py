@@ -4,8 +4,11 @@ The Android shell passes each request of its page to `PhoneApp.answer`. Names th
 here: `app_now` with what the worker says and what that means, the others from this phone's files. Every other name goes to
 the worker unchanged, over the same local channel that the desktop uses. The shell itself answers what only Android knows,
 such as battery and notification settings. In return it offers `serve`, `show`, `alert` and `rest` for Android's visible
-service and its notifications, `hindrance` for a setting of Android that no live session may run under, `browse` for the
-sign-in page, and `read`, `write` and `remove` for the encrypted store.
+service and its notifications, `hindrance` for a setting of Android that no live session may run under, and `read`, `write`
+and `remove` for the encrypted store.
+
+Robinhood refuses its sign-in page on a phone and asks for the browser of a PC. So the owner sends the link there, signs in, and
+brings back the address at which that browser ends. Only this phone can use it, once: the secret that belongs to it never leaves.
 """
 
 from __future__ import annotations
@@ -18,17 +21,22 @@ import threading
 import time
 import webbrowser
 from collections.abc import Iterator
+from concurrent.futures import Future
 from contextlib import closing, contextmanager, suppress
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from functools import partial
+from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlencode
 
 import keyring
 import keyring.backend
 import keyring.errors
 
-from grande_alpha.broker.oauth import forget_sign_in
+from grande_alpha.broker.base import LocalBrokerError
+from grande_alpha.broker.oauth import CALLBACK_PORT, SIGN_IN_SECONDS, forget_sign_in
 from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings_feed import EarningsObservationStore
@@ -74,7 +82,7 @@ LATE = 10  # Seconds. One late answer of the engine is no trouble yet.
 # and missing prices are a trouble only after five.
 ALARMS = {"approve": 5, "open": 4, "sell": 0, "loss": 0, "checks": 0, "broker": 0, "prices": 0, "clock": 2, "refused": 0}
 IDLE_EXIT = 1800  # Seconds. A connection that nobody uses should not keep the phone awake.
-SECONDS = {"status": 3, "stop": 8, "connect": 300, "review": 300, "resolve_order": 90}
+SECONDS = {"status": 3, "stop": 8, "connect": SIGN_IN_SECONDS, "review": 300, "resolve_order": 90}
 def _elapsed() -> float:
     """Seconds on a clock that nobody can set and that, where the system has one, also counts sleep."""
     return time.clock_gettime(time.CLOCK_BOOTTIME) if hasattr(time, "CLOCK_BOOTTIME") else time.monotonic()
@@ -100,15 +108,18 @@ class PhoneKeyring(keyring.backend.KeyringBackend):
             raise keyring.errors.PasswordDeleteError("No such record")
 
 
-class PhoneBrowser(webbrowser.BaseBrowser):
-    """Open the sign-in page in the phone's own browser."""
+class PCBrowser(webbrowser.BaseBrowser):
+    """Keep the link of the sign-in for the page, which lets the owner send it to a PC."""
 
-    def __init__(self, shell: Any) -> None:
+    def __init__(self, app: PhoneApp) -> None:
         super().__init__()
-        self.shell = shell
+        self.app = app
 
     def open(self, url: str, new: int = 0, autoraise: bool = True) -> bool:
-        return bool(self.shell.browse(url))
+        if self.app.connecting.done():  # A review or a start has lost its connection, and nobody would bring its address back.
+            raise LocalBrokerError("The Robinhood sign-in ended; connect again")
+        self.app.sign_in = url
+        return True
 
 
 class _Worker(threading.Thread):
@@ -292,6 +303,9 @@ class PhoneApp:
         self.used = _elapsed()  # The last request of the page, or the last moment of a run.
         self.ended = False  # The owner has ended trading himself, so its end is no alarm.
         self.stopped = False  # STOP was saved here, but no engine has confirmed it yet.
+        self.sign_in = ""  # The link of the sign-in that waits for a PC.
+        self.connecting: Future = Future()  # What becomes of the newest connection.
+        self.connecting.cancel()
         self.last: dict = {}  # The engine's last answer, and when it came.
         self.seen: datetime | None = None
         self._answered, self._check, self._checked = 0.0, "", 0.0
@@ -303,7 +317,7 @@ class PhoneApp:
         self.directory.mkdir(parents=True, exist_ok=True)
         keep_log(self.directory)
         keyring.set_keyring(PhoneKeyring(self.shell))
-        webbrowser.register("android", None, PhoneBrowser(self.shell), preferred=True)
+        webbrowser.register("pc", None, PCBrowser(self), preferred=True)
 
     def answer(self, operation: str, payload: str) -> str:
         """The page's one entrance: JSON in, JSON out. A failure's text is shown to the owner."""
@@ -332,12 +346,24 @@ class PhoneApp:
         if operation == "stop":
             beside.start()
         try:
-            answer = client.request(operation, payload, timeout_seconds=SECONDS.get(operation, 30))
+            ask = partial(self._connect, client) if operation == "connect" else client.request
+            answer = ask(operation, payload, timeout_seconds=SECONDS.get(operation, 30))
         finally:
             beside.cancel()
         if operation == "shutdown":
             self.last, self.stopped, self._quiet = {}, False, True
         return answer
+
+    def _connect(self, client: LocalControlClient, *request: Any, **options: Any) -> dict:
+        """A newer connection takes over from one that still waits for its sign-in."""
+        self.sign_in, self.connecting = "", (mine := Future())
+        try:
+            mine.set_result(client.request(*request, **options))
+        except Exception as error:
+            mine.set_exception(error)
+        if self.connecting is mine:
+            self.sign_in = ""
+        return mine.result()
 
     def look(self) -> dict:
         """Ask the engine what it does, and note when it answered and when it last checked."""
@@ -427,7 +453,24 @@ class PhoneApp:
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:  # What the engine does is told also without them.
             day = blank_day() | {"unread": _reason(error) or type(error).__name__}
         return view(status, self.last, day, device or {}, now=utc_now(), stopped=self.stopped and self.working(), seen=self.seen,
-                    unchecked=self.unchecked() if status["running"] else 0)
+                    unchecked=self.unchecked() if status["running"] else 0) | {"sign_in": self.sign_in}
+
+    def app_signed_in(self, address: str) -> dict:
+        """Take the address at which the PC's browser ended to the server that waits for it here, and wait for the connection."""
+        given = parse_qs("".join(address.split()).replace("&amp;", "&").partition("#")[0].rpartition("?")[2])
+        answer = {name: given[name][0] for name in ("code", "error", "state") if name in given}
+        if "state" not in answer or len(answer) < 2:
+            raise ValueError("That is not the whole address")
+        if not (link := self.sign_in):
+            raise RuntimeError("This sign-in is over; connect again")
+        state = parse_qs(link.partition("?")[2])["state"][0]
+        if answer["state"].startswith(state):  # A mail or a chat may have put something behind it.
+            answer["state"] = state
+        with closing(HTTPConnection("127.0.0.1", CALLBACK_PORT, timeout=10)) as waiting:
+            waiting.request("GET", f"/callback?{urlencode(answer)}")
+            if waiting.getresponse().status == 404:
+                raise ValueError("That address is cut short or from an earlier link")
+        return self.connecting.result()
 
     def app_stop_fallback(self) -> dict:
         saved = stop_existing_worker(self.directory)

@@ -1,8 +1,7 @@
 // ---------- Actions ----------
 const NEVER_WAITS = new Set(["close", "shutdown"]);
-/** One thing at a time. A sign-in waits in the browser and holds nothing up; another one can begin as soon as its page was there. */
-const waits = action => busy && !NEVER_WAITS.has(action) && (busy !== "connect" || action === "connect" && !away);
-let away;  // Since the last action began, something has covered this page.
+/** One thing at a time. A sign-in waits for a PC and holds nothing up; another one can begin as soon as its link is there. */
+const waits = action => busy && !NEVER_WAITS.has(action) && (busy !== "connect" || action === "connect" && !signIn);
 let stops = 0, turns = 0;
 const go = to => { location.hash = to; };
 /** The next screen of the same page. */
@@ -12,7 +11,6 @@ const next = () => { draw(); const title = document.querySelector("#page h1"); s
 async function run(name, job, refused = refuse) {
   if (waits(name)) return;
   busy = name;
-  away = false;
   const turn = ++turns, current = () => turn === turns && busy === name;
   fault = undefined;
   say("");
@@ -45,9 +43,16 @@ const DO = {
   }),
 
   connect: () => run("connect", async () => {
-    accounts = (await ask("connect")).accounts.filter(account => account.agentic_allowed);
-    if (!accounts.length) throw Error("No account allows Agentic trading");
-  }, text => refuse(text === "timed out" ? "Sign-in took too long" : text)),
+    signIn = form.address = "";
+    if (lifted) DO.leave(); else draw();
+    connected(await ask("connect"));
+  }, signInOver),
+  sendLink: () => ask("app_send_link", { link: signIn }).then(() => { sentLink = signIn; say(""); draw(); }, error => refuse(error.message)),
+  signedIn: () => run("signedIn", async () => {
+    connected(await ask("app_signed_in", { address: form.address }));
+    await refresh(true);
+    signInOver();
+  }, signInOver),
   async example() {
     const { example } = await ask("app_setup_read");
     for (const [key, value] of Object.entries(example.scope)) if (value !== null && key !== "allowed_symbols") form[`f-${key}`] = /_at$/.test(key) ? local(ms(value)) : String(value);
@@ -127,12 +132,25 @@ const DO = {
   shutdown: () => end("shutdown", ({ warning }) => [`Trading is stopped and the engine is closed. ${sentence(warning) || ""}`, `Closed. ${/remain/.test(warning) ? "Something is still held." : /^No open/.test(warning || "No open") ? "" : "Check Robinhood."}`]),
 };
 
+/** Only a wrong address can be corrected. Else what was pasted is of no more use, and the owner stays on the page where he is by now. */
+function signInOver(text) {
+  if (/address/.test(text)) return refuse(text, "address", "live/address");
+  form.address = "";
+  if (lifted === "address") DO.leave();
+  if (text) refuse(text);
+}
+
+function connected(answer) {
+  accounts = answer.accounts.filter(account => account.agentic_allowed);
+  if (!accounts.length) throw Error("No account allows Agentic trading");
+}
+
 /** The engine has accepted a start, but no status tells of it yet. */
 function started() { underway = "started"; judge(known); }
 
 /** STOP or exit, whatever else is going on. Without an answer the phone's own record blocks new orders, and Today says so. */
 async function end(operation, words, page) {
-  if (busy === "connect") busy = "";  // The sign-in may still end in the browser; the page does not wait for it.
+  if (busy === "connect" && (signIn || operation === "shutdown")) busy = "";  // The sign-in may still end; the page does not wait for it.
   const { starting } = device, real = atWork(), answer = ask(operation);  // It goes out before anything is drawn.
   let text, saved;
   stops++;
@@ -177,7 +195,7 @@ function stop() {
 
 // ---------- Drawing ----------
 const PAGES = { today, paper: paperPage, trades: tradesPage, live: livePage, settings: settingsPage };
-const SHEETS = { today: { details: todaySheet, resume: resumeSheet, order: orderSheet }, paper: { details: paperSheet, rule: () => ["Rule", ruleSheet("paper")] }, trades: { details: tradesSheet }, live: { details: liveSheet, ...drawn(FORMS) }, settings: drawn(SETTINGS) };
+const SHEETS = { today: { details: todaySheet, resume: resumeSheet, order: orderSheet }, paper: { details: paperSheet, rule: () => ["Rule", ruleSheet("paper")] }, trades: { details: tradesSheet }, live: { details: liveSheet, address: addressSheet, ...drawn(FORMS) }, settings: drawn(SETTINGS) };
 /** A name and what draws it, as a sheet. */
 function drawn(list) { return Object.fromEntries(Object.entries(list).map(([id, [name, inside]]) => [id, () => [name, inside()]])); }
 let shown, lifted, moved, icons = "light";
@@ -185,7 +203,7 @@ let shown, lifted, moved, icons = "light";
 /** The page and its open sheet, from the address, so that Back closes a sheet. */
 function route() {
   const [page, sheet] = location.hash.slice(1).split("/"), known = PAGES[page] ? page : "today";
-  return [known, SHEETS[known][sheet] && (known !== "live" || sheet === "details" || setup && day) ? sheet : ""];
+  return [known, SHEETS[known][sheet] && (known !== "live" || !(sheet in FORMS) || setup && day) ? sheet : ""];
 }
 
 /** What cannot be drawn is replaced, and holds nothing else up, least of all STOP. */
@@ -266,10 +284,7 @@ addEventListener("resize", () => {
   clearTimeout(resized);
   resized = setTimeout(draw, 120);
 });
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) away = true;
-  refresh();
-});
+document.addEventListener("visibilitychange", () => refresh());
 matchMedia("(prefers-color-scheme:dark)").onchange = draw;
 document.fonts.load("1em Office").finally(() => refresh());
 setInterval(() => document.hidden || refresh(), 2e3);
