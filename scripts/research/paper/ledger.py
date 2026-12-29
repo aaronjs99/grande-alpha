@@ -56,18 +56,26 @@ def demo_time(cycle: int) -> datetime:
     return day + timedelta(seconds=30 * frame)
 
 
-_demo_marks: dict[str, tuple[int, float]] = {}
+_demo_marks: dict[tuple[str, int], tuple[int, float]] = {}
+
+
+def demo_price(walk: str, step: int, start: float, move: float, times: int = 1) -> float:
+    """Random steps, the same in every demo: no rule can predict them, so gains are luck and costs add up.
+
+    A fund makes `times` the move of the walk in every step.
+    """
+    previous, price = _demo_marks.get((walk, times), (0, start))
+    if step < previous:
+        previous, price = 0, start
+    for i in range(previous + 1, step + 1):
+        price *= 1 + times * math.expm1(random.Random(f"{walk} {i}").gauss(0, move))
+    _demo_marks[walk, times] = step, price
+    return price
 
 
 def demo_market(market: AssetClass, cycle: int) -> tuple[list[Instrument], dict[str, Quote]]:
-    """The same random prices in every demo: no rule can predict them, so gains are luck and costs add up."""
-    symbol = "DEMO-STOCK" if market == AssetClass.EQUITY else "DEMO-USD"
-    previous, price = _demo_marks.get(symbol, (0, 0))
-    if not price or cycle < previous:
-        previous, price = 0, 100.0 if market == AssetClass.EQUITY else 200.0
-    for i in range(previous + 1, cycle + 1):
-        price *= math.exp(random.Random(f"a {symbol} {i}").gauss(0, DEMO_STEP))
-    _demo_marks[symbol] = cycle, price
+    symbol, start = ("DEMO-STOCK", 100.0) if market == AssetClass.EQUITY else ("DEMO-USD", 200.0)
+    price = demo_price(f"a {symbol}", cycle, start, DEMO_STEP)
     quote = Quote(symbol, price * 0.9999, price * 1.0001, price, demo_time(cycle))
     return [Instrument(market, symbol, source="synthetic_demo")], {symbol: quote}
 

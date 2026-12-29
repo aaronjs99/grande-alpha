@@ -6,20 +6,6 @@ MARKET_HOURS = ("regular_hours", "extended_hours", "all_day_hours")
 ORDER_TYPES = ("market", "limit")
 TIME_IN_FORCE = ("gfd", "gtc")
 
-MARKET_HOURS_LABELS = {
-    "regular_hours": "Regular market (9:30 AM–4:00 PM ET)",
-    "extended_hours": "Extended market (7:00 AM–8:00 PM ET)",
-    "all_day_hours": "24 Hour Market (8:00 PM–8:00 PM ET)",
-}
-ORDER_TYPE_LABELS = {
-    "market": "Market order",
-    "limit": "Marketable limit order",
-}
-TIME_IN_FORCE_LABELS = {
-    "gfd": "Good for day (GFD)",
-    "gtc": "Good till canceled (GTC, up to 90 days)",
-}
-
 
 @dataclass(frozen=True)
 class ExecutionProfile:
@@ -41,17 +27,6 @@ class ExecutionProfile:
             raise ValueError("Extended and 24 Hour Market sessions require limit orders")
         if self.order_type == "market" and self.time_in_force != "gfd":
             raise ValueError("Market orders must be good for day")
-
-    @property
-    def whole_shares_required(self) -> bool:
-        return self.order_type == "limit" or self.market_hours != "regular_hours"
-
-    @property
-    def label(self) -> str:
-        return (
-            f"{MARKET_HOURS_LABELS[self.market_hours]} · "
-            f"{ORDER_TYPE_LABELS[self.order_type]} · {TIME_IN_FORCE_LABELS[self.time_in_force]}"
-        )
 
 
 def execution_profile(source: object) -> ExecutionProfile:

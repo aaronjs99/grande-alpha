@@ -41,10 +41,9 @@ from grande_alpha.strategy.stream import start_session
 class SandboxReplayEngine:
     """Deterministic virtual execution with no broker or order-submission dependency."""
 
-    def __init__(self, config: SandboxConfig, *, reset_each_session: bool = True) -> None:
+    def __init__(self, config: SandboxConfig) -> None:
         config.validate()
         self.config = config
-        self.reset_each_session = reset_each_session
         self.contract = contract_from_config(config)
         self._rng = random.Random(self.contract.random_seed)
         self.policy = DecisionPolicy(
@@ -124,7 +123,6 @@ class SandboxReplayEngine:
                     previous_range_bps,
                     previous_volume,
                     use_close=True,
-                    bypass_execution_failures=False,
                 )
                 fills.extend(new_fills)
                 events.extend(new_events)
@@ -132,19 +130,23 @@ class SandboxReplayEngine:
                 scheduled = None
 
         previous_session: str | None = None
+        restarts, ever_ready = 0, False
         bar_step = timedelta(minutes=bar_minutes)
         max_gap = MAX_GAP if self.config.quote_rule else bar_step
         for index, frame in enumerate(bundle.frames):
             day = session_key(frame.start, self.contract.market_hours)
-            if (index and self.reset_each_session and day == previous_session
+            if (index and day == previous_session
                     and frame.start - bundle.frames[index - 1].start > max_gap
                     and bundle.interval != "1d"):
-                strategy.reset()
+                strategy.on_gap(bundle.frames[index - 1].start + bar_step)
+                restarts += 1
                 if scheduled and scheduled[1] is not None:
-                    scheduled = None
+                    # The sale of the other fund stays due. Only the purchase needs a new signal.
+                    held_other = position is not None and position.symbol != scheduled[1]
+                    scheduled = (scheduled[0], None, scheduled[2]) if held_other else None
             if previous_session is not None and day != previous_session:
                 consecutive_losses = 0
-                if self.reset_each_session and bundle.interval != "1d":
+                if bundle.interval != "1d":
                     start_session(strategy, bundle.frames[index - 1].start, frame.start, bar_step)
                     for values in recent_returns.values():
                         values.clear()
@@ -223,6 +225,7 @@ class SandboxReplayEngine:
             bar_end = frame.start + timedelta(minutes=bar_minutes)
             decided = frame.start if bundle.interval == "1d" else bar_end
             signal = strategy.on_bar(frame.qqq)
+            ever_ready |= signal.ready
             policy_position = None
             if position is not None:
                 policy_position = PolicyPosition(
@@ -316,6 +319,10 @@ class SandboxReplayEngine:
         warnings = ["Historical replay is not evidence of future profitability"]
         if not closed_pnl:
             warnings.insert(0, "No complete virtual round trips occurred with these settings")
+        if not ever_ready:
+            warnings.insert(0, f"The rule was never ready in these prices: {signal.reason}")
+        if restarts:
+            warnings.append(f"Gaps in the prices restarted the rule: {restarts}")
         if ending_position:
             warnings.append(f"Replay ended holding {ending_position}; final P/L includes unrealized value")
         if bundle.quality and bundle.quality.missing_intervals:

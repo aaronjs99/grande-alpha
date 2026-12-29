@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What stands there until the page has painted: the same mark at the same place as on Android's launch screen. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android" android:opacity="opaque">
+    <item android:drawable="@color/night" />
+    <item android:drawable="@drawable/launch" android:width="288dp" android:height="288dp" android:gravity="center" />
+</layer-list>

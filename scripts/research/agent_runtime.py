@@ -23,6 +23,8 @@ from grande_alpha.research.agent_analyst import (
     OllamaAnalyst,
 )
 from grande_alpha.research.agent_models import (
+    MAX_PAPER_EXPOSURE_PCT,
+    MAX_PAPER_POSITIONS,
     AgentSettings,
     AgentSnapshot,
     AssetClass,
@@ -83,7 +85,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         self._paper_scan_after: dict[AssetClass, str] = {}
         self._session_id = ""
         self._generation = 0
-        self.settings = AgentSettings(paper_strategy="adaptive")
+        self.settings = AgentSettings()
         self.paper = paper or PaperLedger()
         self.paper_source: str | None = None
         self.etf_stream: QuoteStream | None = None
@@ -105,7 +107,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
 
     @property
     def adaptive_paper(self) -> bool:
-        return self.continuous_paper and self.etf_stream is None and self.settings.paper_strategy == "adaptive"
+        return self.continuous_paper and self.etf_stream is None
 
     def _now(self) -> datetime:
         if self._demo_clock is not None:
@@ -142,9 +144,8 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 raise ValueError("ETF rules use prices only. Turn off news, social and local AI")
             if source == "broker_quotes":
                 strategy.check_poll(settings.interval_seconds)
-        if ((strategy or source == "broker_quotes" and settings.paper_strategy == "adaptive")
-                and allocation * 100 > capital * settings.paper_max_exposure_pct):
-            raise ValueError(f"Each buy can use at most {settings.paper_max_exposure_pct}% of the starting cash")
+        if (strategy or source == "broker_quotes") and allocation * 100 > capital * MAX_PAPER_EXPOSURE_PCT:
+            raise ValueError(f"Each buy can use at most {MAX_PAPER_EXPOSURE_PCT}% of the starting cash")
         if type(loop_demo) is not bool or (loop_demo and source != "demo"):
             raise ValueError("Repeat is available only for the offline demo")
         self._start(settings, source, initial_cash, trade_cash, loop_demo, strategy=strategy)
@@ -162,21 +163,19 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
         stream = QuoteStream(strategy) if strategy else None
         if source:
             continuous = source == "broker_quotes"
-            adaptive = continuous and settings.paper_strategy == "adaptive" and not strategy
             news = continuous and settings.news_enabled
             ai = continuous and settings.local_ai_enabled
             metadata = {
-                "policy": ADAPTIVE_POLICY if adaptive else NEWS_POLICY if news else "price-only",
-                "paper_strategy": settings.paper_strategy if continuous else "legacy",
-                "ai_role": ("advisory" if adaptive else "decision") if ai else "off",
-                "news_role": ("context and headline-risk checks" if adaptive else "two-publisher entry filter")
-                             if news else "off",
+                "policy": ADAPTIVE_POLICY if continuous else "price-only",
+                "paper_strategy": "adaptive" if continuous else "legacy",
+                "ai_role": "advisory" if ai else "off",
+                "news_role": "context and headline-risk checks" if news else "off",
                 "model": settings.local_ai_model if ai else "rules",
                 "social_context": continuous and settings.social_enabled,
                 "quote_interval_seconds": settings.interval_seconds,
-                "sampling_policy": PAPER_SAMPLING_POLICY if adaptive else "rotating-quotes-v1",
-                "paper_max_positions": settings.paper_max_positions,
-                "paper_max_exposure_pct": settings.paper_max_exposure_pct,
+                "sampling_policy": PAPER_SAMPLING_POLICY if continuous else "rotating-quotes-v1",
+                "paper_max_positions": MAX_PAPER_POSITIONS,
+                "paper_max_exposure_pct": MAX_PAPER_EXPOSURE_PCT,
                 "continuous": continuous,
             }
             if strategy:
@@ -454,7 +453,7 @@ class AgentRuntime(AgentSourceAnalysis, AgentQuoteScreening):
                 item = replace(item, buy_allowed=item.buy_allowed and supported, source_context=context,
                                action="hold" if item.action == "buy" and not supported else item.action, reason=reason)
             result.append(item)
-        return limit_entries(result, self.paper.state, self.settings) if self.adaptive_paper or self.etf_stream else result
+        return limit_entries(result, self.paper.state) if self.adaptive_paper or self.etf_stream else result
 
     def _consume_paper(self, decisions, settings):
         # _recheck has applied the current limits to this batch.

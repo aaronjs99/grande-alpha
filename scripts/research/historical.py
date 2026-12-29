@@ -126,16 +126,6 @@ def dataset_hash(frames: list[ReplayFrame]) -> str:
                 f"{bar.symbol}|{bar.open:.8f}|{bar.high:.8f}|{bar.low:.8f}|"
                 f"{bar.close:.8f}|{bar.volume:.4f}".encode()
             )
-        if frame.has_exact_runtime_observation:
-            assert frame.causal_timestamp is not None
-            digest.update(f"|causal|{frame.causal_timestamp.isoformat()}".encode())
-            digest.update(f"|stream|{frame.stream_id}".encode())
-            for quote in frame.runtime_quotes().values():
-                digest.update(
-                    f"|{quote.symbol}|{quote.bid:.8f}|{quote.ask:.8f}|{quote.last:.8f}|"
-                    f"{quote.timestamp.isoformat()}|{quote.bid_timestamp.isoformat()}|"
-                    f"{quote.ask_timestamp.isoformat()}".encode()
-                )
     return digest.hexdigest()
 
 
@@ -193,9 +183,7 @@ def assess_quality(
             first, last = session_frames[0].start, session_frames[-1].start
             opened, closed = session_bounds(first, market_hours)
             late, early = (first - opened).total_seconds(), (closed - last).total_seconds() - seconds
-            edges = 0
-            if session_frames[0].causal_timestamp is None:  # Recorded quotes may start and end a little apart.
-                edges = max(0, round(late / seconds)) + max(0, math.ceil(early / seconds))
+            edges = max(0, round(late / seconds)) + max(0, math.ceil(early / seconds))
             missing += edges
             complete_sessions += int(not edges and late <= tolerance and early <= tolerance)
     coverage_pct = complete_sessions / len(grouped) * 100 if grouped else 0.0

@@ -5,9 +5,8 @@ from datetime import datetime
 from typing import Any
 
 from grande_alpha.configuration.value_checks import require_finite_fields, require_integer_fields
-from grande_alpha.domain.market_models import Bar, Signal
 from grande_alpha.execution.candidate_execution import contract_from_config
-from grande_alpha.strategy.base import DEFAULT_COST_BPS, StrategyConfig, StrategyParameters
+from grande_alpha.strategy.base import StrategyConfig, StrategyParameters
 from grande_alpha.strategy.registry import STRATEGIES, StrategyProfile, strategy_profile
 
 INTERVAL_MINUTES = {"5s": 5 / 60, "1m": 1, "5m": 5, "15m": 15, "60m": 60, "1d": 390}
@@ -39,8 +38,8 @@ class SandboxConfig(StrategyParameters):
     limit_offset_bps: float = 10.0
     settlement_model: str = "cash_t1"
     random_seed: int = 7007
-    # An explicit null in an old experiment still derives the hurdle from that experiment's costs.
-    signal_cost_bps: float | None = DEFAULT_COST_BPS
+    # The cost that a move must beat for the rule Strong trends. Empty: what this run itself charges.
+    signal_cost_bps: float | None = None
     # Number of completed analysis bars between policy action selections.
     # Keep 1 for legacy experiments; use the live value when seeking an exact certificate match.
     decision_stride: int = 1
@@ -89,9 +88,10 @@ class SandboxConfig(StrategyParameters):
 
     def with_profile(self, profile: StrategyProfile, interval: str) -> SandboxConfig:
         seconds = interval_minutes(interval) * 60
-        if (self.market_hours != "regular_hours" or interval not in {"1m", "5m", "60s", "300s"}
-                or profile.interval_seconds not in (0, seconds)):
-            raise ValueError("Match the profile to regular-session 1m or 5m data. Quote rules use sampled closes")
+        if self.market_hours != "regular_hours" or interval not in {"1m", "5m", "60s", "300s"}:
+            raise ValueError("A saved rule needs regular-hours prices in bars of 1 or 5 minutes")
+        if profile.interval_seconds not in (0, seconds):
+            raise ValueError(f"The rule is {profile.label}, but the prices are {interval} bars: choose a rule and a file with the same bars")
         # Replace the entire rule. Only the execution/risk controls survive a swap.
         params = asdict(profile.config)
         params["signal_cost_bps"] = params.pop("round_trip_cost_bps")
@@ -187,7 +187,6 @@ class SandboxResult:
     daily_pnl: dict[str, float] = field(default_factory=dict)
     daily_returns: list[float] = field(default_factory=list)
     final_unsettled_cash: float = 0.0
-    runtime_observation_replay: bool = False
 
     def metrics(self) -> dict[str, Any]:
         return {
@@ -214,19 +213,5 @@ class SandboxResult:
             "daily_pnl": self.daily_pnl,
             "daily_returns": self.daily_returns,
             "final_unsettled_cash": self.final_unsettled_cash,
-            "runtime_observation_replay": self.runtime_observation_replay,
             "warnings": self.warnings,
         }
-
-
-@dataclass(frozen=True)
-class RuntimeObservationReplayResult:
-    """Clock trace from the causal quote path used by virtual runtime execution."""
-
-    bars: tuple[Bar, ...]
-    signals: tuple[Signal, ...]
-    causal_timestamps: tuple[datetime, ...]
-    fills: tuple[Any, ...]
-    final_state: Any
-    equity_curve: tuple[EquityPoint, ...] = ()
-    session_states: tuple[Any, ...] = ()

@@ -32,8 +32,8 @@ class MarketHistory:
                 raise ValueError("Quote history must be chronological")
             if at == self.latest:
                 return
-        # A string of wide quotes cannot bridge a gap between usable prices.
-        if self.points and at - self.points[-1][0] > MAX_GAP:
+        # Wide quotes show that the market was watched: only a time without any quote is a gap.
+        if self.latest is not None and at - self.latest > MAX_GAP:
             self.points.clear()
         self.latest = at
         if spread <= limit:
@@ -48,35 +48,34 @@ class MarketHistory:
     def collecting(self, now: datetime) -> bool:
         return bool(self.points) and now - self.points[-1][0] <= MAX_GAP
 
+    @property
+    def ready(self) -> bool:
+        return len(self.points) >= MIN_SAMPLES and self.points[-1][0] - self.points[0][0] >= MIN_SPAN
+
     def volatility(self, floor: float) -> float | None:
-        if len(self.points) < MIN_SAMPLES:
+        if not self.ready:
             return None
         span = self.points[-1][0] - self.points[0][0]
-        if span < MIN_SPAN:
-            return None
         squared = sum(math.log(right / left) ** 2 for (_, left), (_, right) in pairwise(self.points))
         return max(floor, math.sqrt(squared * 390 / (span.total_seconds() / 60)))
 
 
 def market_input(stream: QuoteStream, history: MarketHistory, quote: Quote | None, now: datetime,
                  policy) -> tuple[dict, Signal | None]:
-    """Compute direction and risk independently. Fresh books cannot refresh an old bar."""
+    """Compute direction and risk independently. The quote must be fresh, also when the signal is a completed bar's."""
     history.trim(now)
-    vol = history.volatility(policy.volatility_floor)
-    signal = None
-    observed = now
+    vol = history.volatility(policy.volatility_floor) if quote is not None else None
+    signal, observed = None, now
     if quote is not None:
-        at = quote.latest_book_timestamp or quote.timestamp
-        observed = at
-        if at <= now and at == history.latest and (now - at).total_seconds() <= policy.max_signal_age_seconds:
+        observed = at = quote.latest_book_timestamp or quote.timestamp
+        if at <= now and (now - at).total_seconds() <= policy.max_signal_age_seconds:
             if stream.window_rule is not None:
                 signal = stream.window_rule.on_window(history.points, quote, at)
-            elif quote.spread_bps <= policy.max_spread_bps:
-                signal = stream.observe(at, quote.mid)
-                if signal and stream.available_at:
-                    observed = stream.available_at
-                    if (now - observed).total_seconds() > policy.max_signal_age_seconds:
-                        signal = None
+            elif at == history.latest and history.points:
+                priced_at, mid = history.points[-1]
+                signal = stream.observe(at, mid, priced_at)
+            else:
+                signal = stream.standing(at)
     direction, confidence = market_direction(signal if vol is not None else None)
     return {
         "observed_at": observed.astimezone(UTC).isoformat(),

@@ -14,6 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from grande_alpha import __version__
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.research.agent_models import AssetClass, Instrument
 
@@ -176,7 +177,7 @@ class ResearchSources:
             if self._cache_key == key and self._refreshed_at and 0 <= (self._clock() - self._refreshed_at).total_seconds() < REFRESH_SECONDS:
                 return
             async with httpx.AsyncClient(timeout=6, trust_env=False, follow_redirects=False,
-                                         headers={"User-Agent": "GRANDEAlphaResearch/0.16 RSS reader"}) as client:
+                                         headers={"User-Agent": f"GRANDE-Alpha/{__version__} RSS reader"}) as client:
                 async def fetch(feed: Feed | None):
                     name = feed.name if feed else "Bluesky · unverified"
                     try:

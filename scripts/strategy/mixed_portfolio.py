@@ -11,14 +11,14 @@ from typing import Any
 
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings import _number, _time, screen
+from grande_alpha.data.earnings import template as earnings_template
 from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
 from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, StrategyProfile, parse_strategy
 from grande_alpha.strategy.stream import FUNDS
 
 ETFS = frozenset(FUNDS.values())
-# Shown before each live approval; see PROFIT_RESEARCH and STOCK_RESEARCH, 2026-12-26, in docs/historical.
-ETF_EVIDENCE = "Ten years of prices showed no clear advantage of the TQQQ/SQQQ rule over a steady holding of the same average size."
+# Shown before each live approval of stocks; see STOCK_RESEARCH, 2026-12-26, in docs/historical.
 STOCK_EVIDENCE = ("GRANDE buys a stock only after you enter its earnings report. A test on seven years of reports, "
                   "with far fewer price checks than GRANDE makes, showed no clear advantage of that rule over an "
                   "index fund.")
@@ -27,8 +27,8 @@ RESIDUE_USD = .01
 # Longest a position is held without usable market data, in regular-session minutes.
 # Not policy fields: those are part of the approved candidate digest.
 MAX_BLIND_HOLD_MINUTES = 45
-# The same clock's limit while price history is being collected again, and the hard limit
-# in every case: 45 minutes, a 30-minute warm-up, and slack for the slowest poll interval.
+# The same clock's limit while prices are being collected or the rule is warming up, and the hard limit in every case:
+# 45 minutes, a 30-minute warm-up, and slack for the slowest poll interval. A broker session refuses a rule that wakes up later.
 MAX_WARMING_HOLD_MINUTES = 90
 
 
@@ -55,19 +55,20 @@ def symbols_without_data(payload: dict[str, Any]) -> set[str]:
 def approval_evidence(symbols, strategy: StrategyProfile = DEFAULT_LIVE_STRATEGY) -> str:
     """What past prices say about the rules that may trade these symbols."""
     symbols = set(symbols)
-    evidence = ETF_EVIDENCE if strategy == DEFAULT_LIVE_STRATEGY else (
-        "Cash closes ETF positions and keeps the ETF allocation in cash. The separate stock rule still applies."
-        if strategy.name == "cash" else
-        "This ETF strategy and its settings are experimental. No live trading advantage has been established."
-    )
-    parts = [evidence] if symbols & ETFS else []
+    parts = [strategy.evidence] if symbols & ETFS else []
     parts += [STOCK_EVIDENCE] if symbols - ETFS - {"QQQ"} else []
     return " ".join([*parts, "Every order costs money. Use only money you can afford to lose."])
 
 
-def blind_hold_limit(payload: dict[str, Any], symbol: str) -> int:
-    """Session minutes that a holding may be kept without usable data."""
-    return MAX_WARMING_HOLD_MINUTES if symbol in payload.get("warming_up", ()) else MAX_BLIND_HOLD_MINUTES
+def blind_hold_limit(payload: dict[str, Any], symbol: str, minutes: float) -> int:
+    """For the owner to read: the session minutes without usable data after which a holding is sold, if nothing changes.
+
+    Without a good QQQ price now nothing is collected, so the longer limit ends before it is reached. It is still the
+    only one left for a holding that has outlived the shorter one.
+    """
+    priced = symbol not in ETFS or payload["market"]["spread_bps"] <= payload["policy"]["max_spread_bps"]
+    longer = symbol in payload.get("warming_up", ()) and (priced or minutes >= MAX_BLIND_HOLD_MINUTES)
+    return MAX_WARMING_HOLD_MINUTES if longer else MAX_BLIND_HOLD_MINUTES
 
 
 @dataclass(frozen=True)
@@ -99,8 +100,6 @@ class AllocationPolicy:
 
 
 def template() -> dict[str, Any]:
-    from grande_alpha.data.earnings import template as earnings_template
-
     return {
         "capital_usd": None,
         "policy": asdict(AllocationPolicy()),
@@ -123,8 +122,7 @@ def plan(payload: Any) -> dict[str, Any]:
         "capital_usd", "policy", "earnings", "market", "stock_risk", "holdings",
     }:
         raise ValueError("Exact mixed-portfolio request schema is required")
-    if "strategy" in payload:
-        parse_strategy(payload["strategy"])
+    strategy = parse_strategy(payload["strategy"]) if "strategy" in payload else DEFAULT_LIVE_STRATEGY
     capital = _number(payload["capital_usd"], "capital_usd", positive=True)
     raw_policy = payload["policy"]
     if not isinstance(raw_policy, dict) or set(raw_policy) != {f.name for f in fields(AllocationPolicy)}:
@@ -199,7 +197,8 @@ def plan(payload: Any) -> dict[str, Any]:
             continue
         if not row["thesis_valid"] or age >= horizon:
             exits[symbol] = "THESIS_INVALID" if not row["thesis_valid"] else "HOLDING_HORIZON_REACHED"
-        elif symbol in blind and blind_minutes.get(symbol, 0) >= blind_hold_limit(payload, symbol):
+        elif symbol in blind and blind_minutes.get(symbol, 0) >= (
+                MAX_WARMING_HOLD_MINUTES if symbol in warming else MAX_BLIND_HOLD_MINUTES):
             exits[symbol] = "DATA_UNAVAILABLE"
     if sum(existing.values()) > capital + 1e-8:
         raise ValueError("Holdings exceed supplied total portfolio capital")
@@ -294,8 +293,11 @@ def plan(payload: Any) -> dict[str, Any]:
         targets = {symbol: min(target, existing[symbol]) for symbol, target in targets.items()}
         targets |= {symbol: existing[symbol] for symbol in kept}
         gross_proxy = sum(v*(3 if s in ETFS else 1) for s, v in targets.items())/capital
+    # Only a bar rule can ask for cash. The rolling rule always follows one side, and a neutral regime with a strength is a
+    # move whose fund is not approved.
+    turned = "RULE_WANTS_CASH" if strategy.interval_seconds and market["regime"] == "neutral" and not confidence else "MOVE_TURNED_AROUND"
     for symbol in held - set(targets) - set(exits):  # The owner's records say why a holding was sold, not only that it was.
-        exits[symbol] = "MOVE_TURNED_AROUND" if symbol in ETFS and symbol != etf else exclusions.get(
+        exits[symbol] = turned if symbol in ETFS and symbol != etf else exclusions.get(
             symbol, "NO_ROOM_IN_LIMITS" if symbol in scores or symbol == etf else "NO_EARNINGS_REPORT")
     deltas = []
     for symbol in sorted(set(existing) | set(targets)):

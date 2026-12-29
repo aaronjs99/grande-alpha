@@ -53,7 +53,6 @@ class SandboxExecutionModel:
         previous_range_bps: dict[str, float],
         previous_volume: dict[str, float | None],
         use_close: bool = False,
-        bypass_execution_failures: bool = False,
     ) -> tuple[
         float,
         float,
@@ -72,7 +71,6 @@ class SandboxExecutionModel:
                 position,
                 reason,
                 use_close,
-                bypass_execution_failures,
                 previous_range_bps[position.symbol],
                 previous_volume[position.symbol],
             )
@@ -96,7 +94,6 @@ class SandboxExecutionModel:
                 recent_returns[target],
                 previous_range_bps[target],
                 previous_volume[target],
-                use_close,
             )
             events.append(event)
             if fill:
@@ -120,7 +117,6 @@ class SandboxExecutionModel:
         position: _VirtualPosition,
         reason: str,
         use_close: bool,
-        bypass: bool,
         prior_range_bps: float,
         prior_volume: float | None,
     ) -> tuple[
@@ -131,7 +127,7 @@ class SandboxExecutionModel:
         ExecutionEvent,
         bool,
     ]:
-        if not bypass and self.rng.random() < self.contract.rejection_rate_pct / 100.0:
+        if self.rng.random() < self.contract.rejection_rate_pct / 100.0:
             return (
                 cash,
                 unsettled_cash,
@@ -145,13 +141,14 @@ class SandboxExecutionModel:
         bar = frame.bar_for_alias(position.symbol)
         requested = position.quantity
         available_volume = bar.volume if use_close and bar.volume > 0 else prior_volume
-        quantity = self._fillable_quantity(available_volume, requested, bypass)
-        if self.contract.whole_shares_required and not bypass:
+        quantity = fillable_quantity(self.contract, requested_quantity=requested, available_volume=available_volume)
+        if self.contract.whole_shares_required:
             quantity = float(math.floor(quantity + 1e-9))
         raw = bar.close if use_close else bar.open
-        spread = self._dynamic_spread_bps(bar, prior_range_bps, use_close)
+        spread = effective_spread_bps(
+            self.contract, range_bps=observed_range_bps(bar.open, bar.high, bar.low) if use_close else prior_range_bps)
         price = self._execution_price(raw, "sell", spread)
-        if self.contract.order_type == "limit" and not bypass:
+        if self.contract.order_type == "limit":
             modeled_bid = raw * (1 - spread / 20_000)
             limit_price = modeled_bid * (1 - self.contract.limit_offset_bps / 10_000)
             if price < limit_price:
@@ -230,12 +227,10 @@ class SandboxExecutionModel:
         recent_returns: deque[float],
         prior_range_bps: float,
         prior_volume: float | None,
-        use_close: bool,
     ) -> tuple[float, _VirtualPosition | None, SandboxFill | None, ExecutionEvent]:
-        bar = frame.bar_for_alias(target)
-        raw = bar.close if use_close else bar.open
+        raw = frame.bar_for_alias(target).open
         equity = cash + unsettled_cash
-        spread = self._dynamic_spread_bps(bar, prior_range_bps, use_close)
+        spread = effective_spread_bps(self.contract, range_bps=prior_range_bps)
         price = self._execution_price(raw, "buy", spread)
         realized = annualized_volatility(
             tuple(recent_returns),
@@ -248,7 +243,7 @@ class SandboxExecutionModel:
             settled_cash=cash,
             price=price,
             realized_volatility=realized,
-            available_volume=(bar.volume if use_close and bar.volume > 0 else prior_volume),
+            available_volume=prior_volume,
         )
         requested = sizing.requested_quantity
         if self.contract.order_type == "limit":
@@ -304,27 +299,6 @@ class SandboxExecutionModel:
             position,
             fill,
             ExecutionEvent(frame.start, target, "buy", status, requested, quantity, reason),
-        )
-
-    def _fillable_quantity(
-        self,
-        available_volume: float | None,
-        requested: float,
-        bypass: bool,
-    ) -> float:
-        if bypass:
-            return requested
-        return fillable_quantity(
-            self.contract,
-            requested_quantity=requested,
-            available_volume=available_volume,
-        )
-
-    def _dynamic_spread_bps(self, bar, prior_range_bps: float, use_close: bool) -> float:
-        range_bps = observed_range_bps(bar.open, bar.high, bar.low) if use_close else prior_range_bps
-        return effective_spread_bps(
-            self.contract,
-            range_bps=range_bps,
         )
 
     def _execution_price(self, price: float, side: str, spread_bps: float) -> float:

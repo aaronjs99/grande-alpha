@@ -38,8 +38,8 @@ def check_worker(executable: Path | None) -> None:
         answer = subprocess.run([executable.with_name("grande-alpha-cli.exe"), "--version"], capture_output=True, text=True, timeout=60)
         require(__version__ in answer.stdout, f"The packaged command line does not start: {answer.stderr}")
         packed = {path.name for path in executable.with_name("_internal").rglob("*")}
-        require({"GPL-3.0.txt", "LGPL-3.0.txt", "Qt-third-party.txt"} <= packed and "Qt6VirtualKeyboard.dll" not in packed,
-                "The package lacks licence texts, or holds a part that is offered under the GPL only")
+        require({"GPL-3.0.txt", "LGPL-3.0.txt", "Qt-third-party.txt", "OFL.txt", "light.ttf"} <= packed and "Qt6VirtualKeyboard.dll" not in packed,
+                "The package lacks licence texts or the typeface, or holds a part that is offered under the GPL only")
     command = [str(executable)] if executable is not None else [sys.executable, "-m", "grande_alpha.app"]
     label = "packaged paper" if executable is not None else "source worker paper"
     with tempfile.TemporaryDirectory(prefix="ga-packaged-paper-") as scratch:

@@ -48,12 +48,12 @@ Keep the key: Android accepts an update only with the same one. An app signed wi
 uninstalled first, which deletes its sign-in, setup and records. Do that only while GRANDE holds nothing: a new installation does not
 know what the old one bought and cannot trade that account until it is sold.
 
-## Try it with paper money
+## Try it with play money
 
     adb install -r build/outputs/apk/debug/grande-alpha-debug.apk
 
-Open **Paper** and keep **Synthetic demo**. Choose **Stocks + crypto** or an ETF rule.
-**Settings** edits that rule for this run. The broker setup has a separate strategy
-selection and review. Profile files and historical comparison are available on the PC.
-The browser demo uses a stand-in engine. Run the Python acceptance checks to exercise
-the signal calculations.
+Open **Paper** and press **Start**: made-up prices, play money. The line below the number names the rule; tap it to choose
+another one. The broker setup under **Live** has a rule of its own. Rule files and the comparison with past prices are on the PC.
+
+The browser demo, `page/dist/demo/index.html`, lists the same rules, but a stand-in moves its numbers. Only the Python checks
+exercise what a rule calculates.

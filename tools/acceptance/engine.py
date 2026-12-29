@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from grande_alpha.execution.session_runtime import BrokerSessionRuntime
 from grande_alpha.execution.session_worker import SessionWorker
-from grande_alpha.execution.worker_control import WorkerControlStore
+from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission
 from grande_alpha.persistence.store import AuditStore
 
 from .common import rejected, require
@@ -104,27 +104,33 @@ class _EngineFixture:
     """The real ledger, engine and quote service driven by a synthetic broker and clock."""
 
     def __init__(self, directory: Path, clock: list, *, symbols=("TQQQ", "SQQQ"), events=(), strategy=None, **limits) -> None:
-        from grande_alpha.data.earnings import LIMITS
-        from grande_alpha.data.live_data import LiveDataService
         from grande_alpha.execution.equity_execution import EquityScope
         from grande_alpha.execution.equity_ledger import EquityLedger
-        from grande_alpha.execution.mixed_engine import MixedExecutionEngine
-        from grande_alpha.strategy.mixed_portfolio import AllocationPolicy
 
         directory.mkdir()
-        self.clock, self.broker = clock, _EngineBroker(clock)
+        self.directory, self.clock, self.broker = directory, clock, _EngineBroker(clock)
         clock[0] = datetime(2026, 11, 4, 16, 0, tzinfo=UTC)  # Wednesday, 11:00 Eastern
-        scope = EquityScope(**{
+        self.scope = EquityScope(**{
             "account_number": "FIXTURE-1234", "allowed_symbols": symbols, "starts_at": clock[0] - timedelta(days=9),
             "expires_at": None, "max_order_usd": 500.0, "max_exposure_usd": 900.0, "max_daily_notional_usd": 9000.0,
             "max_daily_loss_usd": 500.0, "max_orders": 90, "max_quote_age_seconds": 8.0, "max_spread_bps": 20.0,
             "max_orders_per_minute": 90, **limits})
-        thresholds = dict.fromkeys(LIMITS, 10)
         self.audit = AuditStore(directory / "grande_alpha.db")
         self.ledger = EquityLedger(self.audit)
         self.earnings = SimpleNamespace(events_for_symbols=lambda _symbols: list(events))
+        self.start(strategy)
+
+    def start(self, strategy=None) -> None:
+        """A new approved session on the same account and records."""
+        from grande_alpha.data.earnings import LIMITS
+        from grande_alpha.data.live_data import LiveDataService
+        from grande_alpha.execution.mixed_engine import MixedExecutionEngine
+        from grande_alpha.strategy.mixed_portfolio import AllocationPolicy
+
+        scope, thresholds = self.scope, dict.fromkeys(LIMITS, 10)
         options = {"strategy": strategy} if strategy else {}
-        self.source = LiveDataService(directory / "market.db", self.broker, self.earnings, scope, AllocationPolicy(), thresholds, **options)
+        self.source = LiveDataService(self.directory / "market.db", self.broker, self.earnings, scope, AllocationPolicy(), thresholds,
+                                      blind_minutes=lambda: self.ledger.blind_minutes(scope.account_number), **options)
         self.engine = MixedExecutionEngine(self.broker, self.ledger, self.audit, scope, AllocationPolicy(), thresholds,
                                            eligibility=self.broker.eligibility, authorization_gate=lambda _digest: True, **options)
         self.engine.arm()
@@ -166,6 +172,49 @@ class _EngineFixture:
         return [row for row in self.audit.recent_receipts() if row["category"] == category]
 
 
+async def _engine_guards(directory: Path, clock: list) -> None:
+    """The limits of the plan, each at its edge, and an approval revoked while its session runs."""
+    from grande_alpha.broker.permissions import VerifiedBrokerEligibility
+    from grande_alpha.execution import authorization
+    from grande_alpha.execution.production import build_production_engine
+    from grande_alpha.strategy.mixed_portfolio import plan
+
+    desk = _EngineFixture(directory / "guards", clock, max_order_usd=100.0, max_exposure_usd=300.0, max_daily_notional_usd=500.0,
+                          max_orders=2, max_orders_per_minute=1)
+    desk.trend(.006)
+    request = (await desk.source.snapshot())["request"] | {"capital_usd": 1000.0}
+
+    def fund(*, spread=1.0, volatility=.01, age=None):
+        """The plan for a rise of QQQ: TQQQ is bought, or kept if it is held for so long already."""
+        opened = datetime.fromisoformat(request["earnings"]["as_of"]) - (age or timedelta(0))
+        held = [{"symbol": "TQQQ", "market_value": 200.0, "opened_at": opened.isoformat(), "thesis_valid": True}] if age else []
+        return plan(request | {"market": request["market"] | {"spread_bps": spread, "daily_volatility": volatility}, "holdings": held})["exclusions"].values()
+
+    try:
+        for reason, value, last, beyond in (
+                ("ETF_SIGNAL_UNQUALIFIED", "spread", 20.0, 20.01),
+                ("ETF_SIGNAL_UNQUALIFIED", "volatility", .1, .1001),
+                ("HOLDING_HORIZON_REACHED", "age", timedelta(days=2) - timedelta(microseconds=1), timedelta(days=2))):
+            require(not (told := fund(**{value: last})), f"{value} = {last} is still allowed, but was refused: {told}")
+            require(set(told := fund(**{value: beyond})) == {reason}, f"{value} = {beyond} must be refused with {reason}, and only that: {told}")
+
+        # A running session reads its approval again at every check. A clock that ran fast at approval blocks neither it nor a revocation.
+        permit = directory / "guards" / "permit.json"
+        authorization.create_authorization(permit, "FIXTURE-1234", desk.engine.digest(), now=datetime.now(UTC) + timedelta(hours=5))
+        real = build_production_engine(desk.broker, desk.ledger, desk.audit, desk.scope, desk.engine.policy, desk.engine.thresholds,
+                                       authorization_permit=permit, earnings_store=MagicMock(), strategy=desk.engine.strategy)
+        require(isinstance(real.eligibility, VerifiedBrokerEligibility), "The worker's engine asks Robinhood for no order review")
+        desk.engine.authorization_gate = WorkerPermission(SimpleNamespace(may_submit=lambda *_args: True), 1, real.authorization_gate)
+        await desk.cycle("RESPONSE_RECORDED", "An approved session did not buy")
+        authorization.revoke_authorization(permit)
+        desk.advance(minutes=2)
+        desk.trend(-.006)
+        told = await desk.stops("A session went on after its approval was revoked on disk")
+        require("revoked" in told and len(desk.broker.orders) == 1, f"A session ended by a revocation says {told}")
+    finally:
+        desk.close()
+
+
 async def _engine_position(directory: Path, clock: list) -> None:
     """Build to target in capped orders, exit in capped orders, then reverse."""
     from dataclasses import replace
@@ -184,6 +233,8 @@ async def _engine_position(directory: Path, clock: list) -> None:
         await desk.cycle("RESPONSE_RECORDED", "A capped order did not build toward the target")
         await desk.cycle("NO_TICKET", "The position did not settle at its target")
         require(199 < broker.positions["TQQQ"] * 80 < 200.01, "Build-up missed the policy target")
+        require(desk.ledger.holding_open_times("FIXTURE-1234")["TQQQ"] == broker.orders[0].executions[0].timestamp.isoformat(),
+                "An addition restarted the holding limit")
         broker.prices["TQQQ"] = (86.99, 87.01)
         drifted = await desk.engine._snapshot()
         intent = EquityOrderIntent("00000000-0000-4000-8000-000000000000", "SQQQ", "buy", "fixture", dollar_amount=1.0)
@@ -204,6 +255,8 @@ async def _engine_position(directory: Path, clock: list) -> None:
         half_spreads = sum(quantity * (.01 if order.symbol == "TQQQ" else .005) for order, quantity in filled)
         gain = sum(quantity * order.average_price * (1 if order.side == "sell" else -1)
                    for order, quantity in filled if order.symbol == "TQQQ")
+        result = desk.ledger.mark_to_market_pnl("FIXTURE-1234", await broker.get_quotes(["SQQQ"]))["total_usd"]
+        require(abs(result - gain + filled[-1][1] * .01) < .006, f"The daily loss stop sees a result of {result}, not {gain}")
         require(costs["measured_fills"] == len(broker.orders) == 6 and abs(float(costs["cost"]) - half_spreads) < 1e-6
                 and abs(float(report["totals"]["realized_pnl"]) - gain) < .006 and [item.symbol for item in history.open] == ["SQQQ"]
                 and any(note.startswith("Trading cost: $0.0") for note in report_notes(report)),
@@ -441,7 +494,7 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
         require(desk.ledger.inventory("FIXTURE-1234") == bought, "A late execution was recorded wrongly")
     finally:
         desk.close()
-    desk = _EngineFixture(directory / "resold", clock)
+    desk = _EngineFixture(directory / "resold", clock, max_orders=1)  # A used-up day holds back no sale.
     try:
         for change in (.006, 0):
             desk.trend(change)
@@ -592,15 +645,19 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
         await desk.cycle("NO_TICKET", "The entry did not settle")
         desk.advance(minutes=20)
         for minute in range(30):
-            desk.broker.prices["QQQ"] = (600 + minute / 5, 600.02 + minute / 5)
-            await desk.cycle("HOLDING_WITHOUT_DATA", "A holding was sold while its history was warming up")
+            desk.broker.prices["QQQ"] = (600 + minute / 5, (610 if minute == 9 else 600.02) + minute / 5)
+            result = await desk.cycle("HOLDING_WITHOUT_DATA", "A holding was sold while its history was warming up")
+            require(result["reasons"][0].endswith(f"of {45 if minute == 9 else 90} minutes"), f"Without a price now nothing warms up: {result}")
             desk.advance(seconds=60)
         await desk.cycle("NO_TICKET", "The warm-up did not finish")
         desk.advance(minutes=44)
-        for _ in range(5):
-            result = await desk.cycle("HOLDING_WITHOUT_DATA", "A holding was sold while its history was warming up")
+        price = desk.broker.prices["QQQ"]
+        told = []
+        for turn in range(5):
+            desk.broker.prices["QQQ"] = (590, 620) if turn == 2 else price  # Past 45 minutes, one wide quote sells nothing.
+            told += (await desk.cycle("HOLDING_WITHOUT_DATA", "A holding was sold while its history was warming up"))["reasons"]
             desk.advance(minutes=10)
-        require(result["reasons"] == ["TQQQ: 84 of 90 minutes"], f"Wrong warm-up limit: {result}")
+        require(told == [f"TQQQ: {minutes} of 90 minutes" for minutes in (44, 54, 64, 74, 84)], f"Wrong warm-up limit: {told}")
         desk.broker.unquoted = {"QQQ"}
         result = await desk.cycle("RESPONSE_RECORDED", "A warm-up held a position past its limit")
         require(result["reasons"] == ["DATA_UNAVAILABLE"], f"Wrong exit after a warm-up: {result}")
@@ -731,12 +788,17 @@ async def _engine_missing_data(directory: Path, clock: list) -> None:
                 desk.earnings.events_for_symbols = lambda _symbols: []
             if name in {"refused", "limited"}:
                 await desk.cycle("RESPONSE_RECORDED", "The exit that the broker refuses was not sent")
+            if name == "halted":
+                broker.halted.add("TQQQ")
+                await desk.cycle("RISK_BLOCKED", "Two halted holdings were not held back")
+                broker.halted.remove("TQQQ")  # It goes first now, and the check does not get to the stock.
             if name in {"slow", "limited"}:
                 desk.advance(seconds=30)
                 await desk.cycle("RISK_BLOCKED", f"A {name} exit was not held back")
                 desk.advance(seconds=30)
             await desk.cycle("RESPONSE_RECORDED", f"A {name} stock blocked another exit")
             require((broker.orders[-1].symbol, broker.orders[-1].side) == ("TQQQ", "sell"), "The wrong holding was sold")
+            require("TQQQ" not in desk.engine.unsold and (name != "halted" or desk.engine.unsold["AAPL"]), f"What cannot be sold is told as {desk.engine.unsold}")
             if status is None:
                 continue
             result = await desk.cycle(status, f"A {name} stock was not reported")
@@ -797,13 +859,6 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
     runtime = BrokerSessionRuntime(directory / "unknown", control=control)
     worker = SessionWorker(control, runtime)
     try:
-        # A ticket reserved but never dispatched is released when the lease is retaken.
-        stale = EquityOrderIntent("00000000-0000-4000-8000-000000000001", "TQQQ", "buy", "fixture",
-                                  dollar_amount=10.0, created_at=clock[0])
-        desk.ledger.reserve("FIXTURE-1234", "fixture", stale)
-        desk.engine.stop()
-        desk.engine.arm()
-        require(not desk.ledger.unresolved("FIXTURE-1234"), "A never-sent ticket kept the account blocked")
         desk.trend(.006)
         broker.place_error = BrokerError("Order placement timed out; outcome is unknown")
         require("buy TQQQ, about $200" in (told := await desk.stops("A placement timeout was treated as a wait")),
@@ -874,6 +929,19 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
         await desk.cycle("RESPONSE_RECORDED", "A resolved order, or a computer clock ahead of the broker, blocked trading")
         await desk.cycle("NO_TICKET", "An order with our reference was not reconciled")
         require(len(desk.receipts("mixed_clock_skew")) == 1, "The clock difference was not reported exactly once")
+        # A restart releases a ticket that never went out. One that may have gone out bars every order until it is settled.
+        for sent in (False, True):
+            ticket = EquityOrderIntent(f"00000000-0000-4000-8000-00000000000{sent:d}", "TQQQ", "buy", "fixture",
+                                       dollar_amount=10.0, created_at=clock[0])
+            desk.ledger.reserve("FIXTURE-1234", "fixture", ticket)
+            if sent:
+                desk.ledger.mark_submitting(ticket.ref_id, submitted_at=clock[0], notional=10.0)
+            desk.engine.stop()
+            desk.engine.arm()
+            require(bool(desk.ledger.unresolved("FIXTURE-1234")) is sent,
+                    f"A restart {'released a ticket that may be at the broker' if sent else 'kept a ticket that was never sent'}")
+        desk.trend(-.006)
+        await desk.stops("An order went out beside one that may be at the broker")
     finally:
         await runtime.close()
         control.close()
@@ -903,6 +971,16 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
             require(("DAILY_LOSS_STOP" in str(blocked["reasons"])) is (name == "loss"), f"A {name} quote was named wrongly: {blocked}")
             desk.broker.prices["TQQQ"], desk.broker.lags["TQQQ"] = usable, .02
             await desk.cycle(after, f"The daily loss stop misread a {name} quote")
+            if name == "loss":  # The stop of the day outlives a cleared pause, and an open pause outlives the day.
+                desk.audit.acknowledge_loss_recovery("FIXTURE-1234", observed_at=clock[0])
+                await desk.cycle("RISK_BLOCKED", "Clearing the pause ended the stop of the same day")
+                with desk.audit.transaction() as db:
+                    db.execute("UPDATE loss_recovery SET cleared_at=NULL")
+                desk.advance(days=1)
+                desk.trend(.006)
+                await desk.cycle("RISK_BLOCKED", "The pause after a loss stop ended with its day")
+                desk.audit.acknowledge_loss_recovery("FIXTURE-1234", observed_at=clock[0])
+                await desk.cycle("RESPONSE_RECORDED", "Buying stayed off after the pause was cleared")
         finally:
             desk.close()
 
@@ -921,6 +999,7 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
             clock[0] += timedelta(seconds=35)
             if len(statuses) == 3:
                 desk.ledger.acquire_lease("FIXTURE-1234", "another engine", now=clock[0])
+                statuses.append("taken over")
 
         statuses = []
         desk.advance(seconds=9)
@@ -928,7 +1007,7 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
             await run_cycles(desk.engine, desk.source.snapshot, poll_seconds=.05, max_cycles=9, cycle_reporter=sleep)
         except ExecutionLeaseBusy:
             pass
-        require(len(statuses) == 3 and len(desk.broker.orders) == 1, f"Sleep ended a session or shared its account: {statuses}")
+        require(len(statuses) == 4 and len(desk.broker.orders) == 1, f"Sleep ended a session or shared its account: {statuses}")
     finally:
         desk.close()
 
@@ -1003,11 +1082,12 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         desk.close()
 
     control = WorkerControlStore(directory / "runner.db")
-    ending = asyncio.Event()
+    # A check that hangs while the owner presses STOP can end with an error, and is no session that ended by itself.
+    ending, ends = asyncio.Event(), [asyncio.CancelledError(), asyncio.CancelledError(), ValueError("fixture")]
 
     async def run(_state, *, recover):
         await ending.wait()
-        raise asyncio.CancelledError
+        raise ends.pop()
 
     async def nothing():
         return None
@@ -1015,7 +1095,7 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
     worker = SessionWorker(control, SimpleNamespace(run=run, stop_research=nothing, close=nothing, last_cycle={"status": "RISK_BLOCKED"}))
     try:
         fields = dict.fromkeys(("account", "scope_digest", "candidate_path", "authorization_path", "earnings_database"), "x")
-        for user_stops, phase in ((True, "Stopped"), (False, "Error")):
+        for user_stops, phase in ((True, "Stopped"), (True, "Stopped"), (False, "Error")):
             control.review(**fields, poll_seconds=5)
             worker._launch(control.start("x"), recover=False)
             require(not worker.status()["last_cycle"], "A new session showed the last check of an earlier one")
@@ -1057,19 +1137,22 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         draft = example_candidate()
         draft["scope"].update(account_number="FIXTURE-1234", allowed_symbols=["TQQQ"],
                               starts_at=clock[0].isoformat(), expires_at=None)
-        draft["strategy"] = strategy_profile("ema_momentum", fast_ema=7).as_dict()
+        draft["strategy"] = strategy_profile("opening_breakout", breakout_buffer_bps=4).as_dict()
         candidate = directory / "runner.json"
         candidate.write_text(json.dumps(draft), encoding="utf-8")
         digest = mixed_candidate_digest(*validate_candidate(draft))
         control.review(account="FIXTURE-1234", candidate_path=str(candidate), scope_digest=digest, poll_seconds=5,
                        authorization_path=str(directory / "unused.json"), earnings_database=str(directory / "unused.db"))
-        engine = SimpleNamespace(spare_cash=None, last_order=None, arm=lambda: None, authorization_gate=None)
-        with patch.multiple("grande_alpha.execution.session_runtime", run_cycles=one_check, LiveDataService=MagicMock(),
-                            EquityLedger=MagicMock(return_value=SimpleNamespace(inventory=lambda _account: {"TQQQ": 1.5}, close=lambda: None)),
+        engine, service = SimpleNamespace(spare_cash=None, last_order=None, arm=lambda: None, authorization_gate=None), MagicMock()
+        with patch.multiple("grande_alpha.execution.session_runtime", run_cycles=one_check, LiveDataService=service,
+                            EquityLedger=MagicMock(return_value=SimpleNamespace(inventory=lambda _account: {"TQQQ": 1.5}, close=lambda: None,
+                                                                                blind_minutes=lambda _account: {"TQQQ": 12})),
                             EarningsObservationStore=MagicMock(), load_api_key=MagicMock(side_effect=RuntimeError),
                             build_production_engine=lambda *_args, **_options: engine), \
              patch.multiple(runtime, connect=AsyncMock(), permit=MagicMock(), _verify_live_account=AsyncMock()):
             await runtime.run(control.current(), recover=False)
+        require(service.call_args.kwargs["blind_minutes"]() == {"TQQQ": 12}, "A session cannot say when it will sell a fund without a signal")
+        require(isinstance(engine.authorization_gate, WorkerPermission), "A session does not look at the record of STOP")
         require(runtime.last_cycle["spare_cash"] == 850, "The worker did not report the cash that the limits leave idle")
         require("unanswered" in runtime.last_cycle["order"], "An order that was on its way when the session ended was not named")
     finally:
@@ -1077,7 +1160,59 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         control.close()
 
 
+def _engine_limits() -> None:
+    """The last gate before an order, whatever the plan asked for: at its exact limits a purchase passes, and beyond each one it does not."""
+    from dataclasses import replace
+
+    from grande_alpha.domain.account_models import Account, Portfolio, Position
+    from grande_alpha.domain.market_models import Quote
+    from grande_alpha.execution.equity_execution import EquityOrderIntent, EquityScope, assess_ticket
+
+    noon, soon, fresh = datetime(2026, 11, 4, 17, tzinfo=UTC), timedelta(milliseconds=1), timedelta(seconds=8)
+    opens, closes, long_ago = noon - timedelta(hours=2, minutes=30), noon + timedelta(hours=4), fresh + soon
+    account, held = Account("TEST-1", "", "cash", True, "active"), Position("TQQQ", 2.0, 1.0)
+    scope = EquityScope("TEST-1", ("TQQQ", "SQQQ"), opens - timedelta(hours=1), noon + timedelta(days=9), max_order_usd=100.0, max_exposure_usd=300.0,
+                        max_daily_notional_usd=250.0, max_daily_loss_usd=50.0, max_orders=5, max_quote_age_seconds=8.0, max_spread_bps=2.1)
+    buy = EquityOrderIntent("00000000-0000-4000-8000-000000000000", "TQQQ", "buy", "fixture", dollar_amount=100.0)
+    sell = replace(buy, side="sell", dollar_amount=None, quantity=1.0)
+
+    def refused(ticket=buy, at=noon, age=timedelta(0), bid=99.98, limits=scope, **changes) -> list[str]:
+        quotes = {symbol: Quote(symbol, bid, 100.0, bid, at - age, at - age, at - age) for symbol in ("TQQQ", "SQQQ", "AAPL")}
+        return assess_ticket(replace(ticket, created_at=changes.pop("created_at", at)), limits, **{
+            "account": account, "portfolio": Portfolio(1000.0, 100.0, 100.0), "positions": [held], "quotes": quotes, "now": at, "reconciled_at": at,
+            "tradable": True, "fractional": True, "daily_notional": 150.0, "daily_orders": 4, "orders_last_minute": 1,
+            "daily_loss_latched": False} | changes)["reasons"]
+
+    for reason, *cases in (
+            ("", {"limits": replace(scope, starts_at=noon)}, {"at": opens}, {"at": closes - soon},
+             {"age": fresh, "created_at": noon - fresh, "reconciled_at": noon - fresh},
+             # A sale passes when buying is over for the day.
+             {"ticket": sell, "daily_notional": 250.0, "daily_orders": 5, "daily_loss_latched": True, "portfolio": Portfolio(200.0, 0.0, 0.0)}),
+            ("SCOPE_EXPIRED_OR_NOT_STARTED", {"limits": replace(scope, starts_at=noon + soon)},
+             {"limits": replace(scope, starts_at=noon - soon, expires_at=noon)}),
+            ("TICKET_NOT_FRESH", {"created_at": noon - long_ago}), ("ACCOUNT_NOT_FRESH", {"reconciled_at": noon - long_ago}),
+            ("ACCOUNT_OR_CURRENCY_MISMATCH", *({"account": replace(account, **{name: value})} for name, value in (
+                ("account_number", "TEST-2"), ("agentic_allowed", False), ("state", "closed"), ("account_type", "margin"))),
+             {"portfolio": Portfolio(1000.0, 100.0, 100.0, "EUR")}),
+            ("SYMBOL_OUTSIDE_SCOPE", {"ticket": sell, "limits": replace(scope, allowed_symbols=("SQQQ",))}),
+            ("REGULAR_SESSION_CLOSED", {"at": opens - soon}, {"at": closes}, {"at": datetime(2026, 11, 7, 17, tzinfo=UTC)}),
+            ("INSTRUMENT_NOT_TRADABLE", {"tradable": False}), ("FRACTIONAL_ELIGIBILITY_MISSING", {"fractional": False}),
+            ("QUOTE_NOT_EXECUTABLE", {"age": long_ago}, {"age": -soon}, {"bid": 99.97}),
+            ("ORDER_OR_DAILY_CAP", {"limits": replace(scope, max_order_usd=99.99)}, {"daily_notional": 150.01}, {"daily_orders": 5}),
+            ("ORDER_RATE_LIMIT", {"orders_last_minute": 2}, {"ticket": sell, "orders_last_minute": 2}),
+            ("DAILY_LOSS_STOP", {"daily_loss_latched": True}), ("PORTFOLIO_EXPOSURE_CAP", {"limits": replace(scope, max_exposure_usd=299.99)}),
+            ("INSUFFICIENT_SETTLED_BUYING_POWER", {"portfolio": Portfolio(1000.0, 99.99, 100.0)}, {"portfolio": Portfolio(1000.0, 100.0, 99.99)}),
+            ("UNMANAGED_INVENTORY", {"positions": [Position("AAPL", .1, .1)]}),
+            ("OPPOSING_LEVERAGED_POSITION", {"positions": [Position("SQQQ", 1.0, 1.0)]}),
+            ("SELL_NOT_BACKED_BY_INVENTORY", {"ticket": replace(sell, quantity=1.000001), "limits": replace(scope, max_order_usd=200.0)},
+             {"ticket": sell, "positions": []})):
+        for changes in cases:
+            found = refused(**changes)
+            require(set(found) == ({reason} if reason else set()), f"With {changes} an order was judged {found} instead of {reason or 'allowed'}")
+
+
 async def check_engine(directory: Path) -> None:
+    _engine_limits()
     clock = [datetime(2026, 11, 4, 16, 0, tzinfo=UTC)]
 
     async def immediate(_seconds):
@@ -1088,6 +1223,6 @@ async def check_engine(directory: Path) -> None:
         for name in modules:
             patches.enter_context(patch(f"grande_alpha.{name}.utc_now", new=lambda: clock[0]))
         patches.enter_context(patch("grande_alpha.execution.read_retry.asyncio", new=SimpleNamespace(sleep=immediate)))
-        for scenario in (_engine_position, _engine_open_order, _engine_reads, _engine_missing_data, _engine_unknown_order,
+        for scenario in (_engine_guards, _engine_position, _engine_open_order, _engine_reads, _engine_missing_data, _engine_unknown_order,
                          _engine_interruptions):
             await scenario(directory, clock)

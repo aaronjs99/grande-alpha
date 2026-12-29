@@ -265,8 +265,5 @@ class OrderIntent:
 
 @dataclass(frozen=True)
 class OrderReview:
-    intent: OrderIntent
-    market_data_disclosure: str | None
     checks: dict[str, Any]
     quote: Quote
-    raw: dict[str, Any]

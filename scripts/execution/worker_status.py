@@ -13,9 +13,16 @@ from pathlib import Path
 from typing import Any
 
 from grande_alpha import __version__
-from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.policy import session_bounds
 from grande_alpha.execution.worker_control import left_behind
+
+# How long nothing can be read or sold before that is a trouble. A missed check is none, and neither is the pause of five
+# minutes that the exchange makes in a fund after a sudden move.
+OUTAGE = timedelta(minutes=5)
+
+
+class NeverRun(RuntimeError):
+    """No worker was ever started here, so there is nothing that STOP could end."""
 
 
 def leftover_text(status: dict[str, Any]) -> str:
@@ -100,6 +107,7 @@ def _disconnected_status(record: str, intent: tuple[int, bool] | None = None, *,
     return {
         "worker_reachable": False,
         "status_source": "read_only_local_control",
+        "absent": absent,  # No worker process exists, so nothing watches; else one may only be silent.
         "connected": None,
         "running": None,
         "phase": phase,
@@ -151,16 +159,15 @@ def refused_order(status: dict[str, Any]) -> str:
     return "; ".join(str(reason) for reason in cycle.get("reasons") or () if ": The broker" in str(reason))
 
 
-def broker_silent(status: dict[str, Any]) -> bool:
-    """Whether a running session has had no answer from Robinhood for five minutes of the trading day that is on."""
+def broker_silent(status: dict[str, Any], now: datetime) -> bool:
+    """Whether a running session has had no answer from Robinhood for so long, within the trading day that is on."""
     cycle = status.get("last_cycle") or {}
     since = cycle.get("unread_since")
     if status.get("running") is not True or status.get("phase") not in {"Running", "Waiting for Robinhood"} or not since:
         return False
-    now = utc_now()
     opens_at, closes_at = session_bounds(now, "regular_hours")
     return (opens_at <= now < closes_at
-            and datetime.fromisoformat(cycle["at"]) - max(opens_at, datetime.fromisoformat(since)) > timedelta(minutes=5))
+            and datetime.fromisoformat(cycle["at"]) - max(opens_at, datetime.fromisoformat(since)) > OUTAGE)
 
 
 def saved_live_session(data_dir: Path) -> dict[str, Any]:
@@ -197,5 +204,7 @@ def stop_existing_worker(data_dir: Path) -> dict[str, Any]:
             "status_source": "durable_local_stop",
             "stopped": True,
         }
+    except FileNotFoundError as error:
+        raise NeverRun("Nothing was running, because no worker was ever started here") from error
     except (OSError, sqlite3.Error, RuntimeError) as error:
         raise RuntimeError(f"Local stop fence could not be recorded: {error}") from error

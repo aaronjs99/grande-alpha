@@ -68,7 +68,7 @@ def main() -> int:
             format="%(asctime)s %(levelname)s %(name)s %(message)s",
         )
     except OSError as exc:  # The shortcut starts Python without a console, so only a window can say this.
-        QMessageBox.critical(None, "GRANDE Alpha failed to start", f"The data folder cannot be written: {exc}")
+        QMessageBox.critical(None, "GRANDE Alpha cannot start", f"The data folder cannot be written: {exc}")
         return 1
     app.setApplicationName("GRANDE Alpha")
     app.setApplicationDisplayName("GRANDE Alpha")
@@ -84,10 +84,7 @@ def main() -> int:
     instance_lock = ProcessLock(runtime_data_dir / "desktop.lock")
     if not instance_lock.acquire(timeout_seconds=0.1):
         logging.warning("A second GRANDE Alpha instance was rejected")
-        QMessageBox.information(
-            None, "GRANDE Alpha",
-            "GRANDE Alpha is already open. Check the taskbar or the system tray icon.",
-        )
+        QMessageBox.information(None, "GRANDE Alpha", "Already open, see the taskbar or the tray")
         return 2
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
@@ -100,7 +97,7 @@ def main() -> int:
         return 0
     except Exception as exc:
         logging.exception("Fatal startup error")
-        QMessageBox.critical(None, "GRANDE Alpha failed to start", str(exc))
+        QMessageBox.critical(None, "GRANDE Alpha cannot start", str(exc))
         return 1
     finally:
         instance_lock.release()

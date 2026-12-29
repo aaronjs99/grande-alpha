@@ -1,4 +1,4 @@
-"""Inspect saved virtual fills without starting a worker or connecting a broker."""
+"""Inspect the saved fills of play money without starting a worker or connecting a broker."""
 
 from __future__ import annotations
 
@@ -6,117 +6,80 @@ import asyncio
 from copy import deepcopy
 from datetime import datetime
 from decimal import Decimal
-from pathlib import Path
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QComboBox,
-    QDialog,
-    QFileDialog,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QMessageBox,
     QPushButton,
-    QSizePolicy,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
 )
 
+from grande_alpha.domain.policy import EASTERN
+from grande_alpha.execution.situation import (
+    DEMO_DAYS,
+    DEMO_MINUTES,
+    clock,
+    dollars,
+    rule_name,
+)
 from grande_alpha.research.paper.journal import read_journal, save_journal_csv
 from grande_alpha.strategy.registry import parse_strategy
-from grande_alpha.ui.agent_desk import PACIFIC
-from grande_alpha.ui.research_desk import money
+from grande_alpha.ui.file_window import ask_file, not_saved
+from grande_alpha.ui.picture_window import PictureWindow, ReadTable, quiet, words
+from grande_alpha.ui.research_desk import moments, trading_days
 from grande_alpha.ui.strategy_picker import save_profile
 from grande_alpha.ui.themes import fit_screen
 
 
-def _display_fill(column: int, value: str) -> str:
-    """Keep sub-cent prices and fractional quantities legible. CSV retains raw values."""
-    if column < 4:
-        return value
-    number = Decimal(value)
-    if number and abs(number) < Decimal("0.01"):
-        return f"{number:.4g}" if column == 4 else f"{'-' if number < 0 else ''}${abs(number):.4g}"
-    if column == 4:
-        return f"{number:,.8f}".rstrip('0').rstrip('.')
-    if column == 5 and number < 1:
-        return f"${number:.6f}".rstrip('0').rstrip('.')
-    return money(number, signed=column == 6)
-
-
-def _label(text=''):
-    label = QLabel(text)
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    label.setWordWrap(True)
-    label.setMinimumWidth(0)
-    label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-    return label
-
-
-class PaperJournalDialog(QDialog):
-    def __init__(self, owner, *, loader=None):
-        super().__init__(owner)
-        self.owner, self._loader = owner, loader or read_journal
+class PaperJournalDialog(PictureWindow):
+    def __init__(self, owner):
+        super().__init__(owner, 'Paper')
         self._path = owner.data_dir / 'agent-paper.db'
-        self._snapshot = None
-        self._profile = None
+        self._snapshot = self._profile = None
         self._task = None
         self._epoch = 0
         self._closed = False
-        self.setWindowTitle('GRANDE · Paper journal')
         self.setMinimumSize(350, 440)
-        fit_screen(self, 920, 590)
-        box = QVBoxLayout(self)
-        row = QHBoxLayout()
-        self.sessions = QComboBox()
+        fit_screen(self, 920, 640)
+        self.sessions = QComboBox(self)
         self.sessions.setAccessibleName('Saved paper session')
-        self.sessions.setMinimumContentsLength(10)
-        self.sessions.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.sessions.activated.connect(self._selected)
-        row.addWidget(self.sessions, 1)
-        self.refresh_button = QPushButton('Refresh')
-        self.refresh_button.clicked.connect(self.refresh)
-        row.addWidget(self.refresh_button)
-        box.addLayout(row)
-        self.summary = _label()
-        summary_row = QHBoxLayout()
-        summary_row.addWidget(self.summary, 1)
-        self.save_rule = QPushButton("Save rule…")
-        self.save_rule.clicked.connect(lambda: save_profile(self, self._profile) if self._profile else None)
-        summary_row.addWidget(self.save_rule)
-        box.addLayout(summary_row)
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(('Fill', 'Time', 'Instrument', 'Side', 'Quantity', 'Price', 'Realized P/L'))
-        self.table.setAccessibleName('Saved virtual fills, newest first')
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setTabKeyNavigation(False)  # Tab leaves the table; the arrow keys move inside it.
-        self.table.setWordWrap(False)
-        self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        for index, width in enumerate((50, 170, 150, 65, 110, 115, 120)):
-            self.table.setColumnWidth(index, width)
-        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        box.addWidget(self.table, 1)
-        self.status = _label('No journal loaded')
-        box.addWidget(self.status)
-        footer = QHBoxLayout()
-        self.older_button = QPushButton('Older fills')
+        self.start_label = words(self, 'eyebrow')
+        self.table = ReadTable('Saved trades with play money, newest first', narrow=(0, 2, 3, 6))
+        self.status = quiet()
+        self.sheet.box.addWidget(self.table, 1)
+        self.sheet.box.addWidget(self.status)
+        self.older_button = QPushButton('Older')
         self.older_button.clicked.connect(self._older)
-        footer.addWidget(self.older_button)
-        self.export_button = QPushButton('Export page…')
+        self.export_button = QPushButton('Export…')
         self.export_button.clicked.connect(self._export)
-        footer.addWidget(self.export_button)
-        footer.addStretch()
-        close = QPushButton('Close')
-        close.clicked.connect(self.reject)
-        footer.addWidget(close)
-        box.addLayout(footer)
+        self.rule_button = QPushButton('Save rule…')
+        self.rule_button.clicked.connect(self._save_rule)
+        self.set_actions(self.details_button, self.older_button, self.export_button, self.rule_button)
+        self._say('Paper', 'Reading the saved runs')
         self._set_busy(False)
+
+    def _say(self, large, line, view=None):
+        """The words and the picture; without a run there is only the empty print."""
+        self.large.setText(large)
+        self.line.setText(line)
+        self.show_view({'kind': 'print', 'light': 'point', 'at': 0} | (view or {}), f'{self.mark.text()} {large}. {line}')
+        self.show_details(not self.sheet.isHidden() and self._snapshot is not None)
+
+    def show_details(self, shown):
+        super().show_details(shown)
+        self.older_button.setVisible(shown and self._older_page() is not None)
+        self.export_button.setVisible(shown and bool(self._snapshot and self._snapshot['fills']))
+        self.rule_button.setVisible(shown and self._profile is not None)
+        self.start_label.setVisible(not shown and bool(self.start_label.text()))
+        self._place()
+
+    def _place(self):
+        self.start_label.adjustSize()
+        self._view['name'] = self.start_label.width()
+        super()._place()
+        self.sessions.adjustSize()
+        self.sessions.move(self.width() - self.edge - self.sessions.width(), 12)
+        self.sessions.raise_()
+        self.start_label.move(*(round(at) for at in self.scene.place()['start']))
 
     def showEvent(self, event):  # noqa: N802 - Qt API
         super().showEvent(event)
@@ -129,9 +92,12 @@ class PaperJournalDialog(QDialog):
     def _selected(self, _index):
         self.refresh()
 
+    def _older_page(self):
+        return self._snapshot and self._snapshot['next_before']
+
     def _older(self):
-        if self._snapshot is not None and self._snapshot['next_before'] is not None:
-            self._reload(self._snapshot['session']['session_id'], self._snapshot['next_before'])
+        if (before := self._older_page()) is not None:
+            self._reload(self._snapshot['session']['session_id'], before)
 
     def _reload(self, session_id, before):
         if self._task is not None and not self._task.done():
@@ -141,112 +107,115 @@ class PaperJournalDialog(QDialog):
 
     async def _load(self, session_id, before, epoch):
         self._set_busy(True)
-        self.status.setText('Reading saved virtual records…')
         try:
-            result = await asyncio.to_thread(self._loader, self._path, session_id=session_id, before=before, limit=100)
+            result = await asyncio.to_thread(read_journal, self._path, session_id=session_id, before=before, limit=100)
             if not self._closed and epoch == self._epoch:
                 self._render(result)
         except asyncio.CancelledError:
             raise
         except Exception as error:
             if not self._closed and epoch == self._epoch:
-                self._snapshot = None
-                self._profile = None
+                self._snapshot = self._profile = None
                 self.table.setRowCount(0)
-                self.summary.clear()
-                self.summary.setToolTip("")
-                self.status.setToolTip("")
-                self.status.setText(f'Journal unavailable: {str(error)[:1000]}')
+                self.status.setText(str(error)[:1000])
+                self._empty('No journal', 'The saved runs cannot be read')
         finally:
             if not self._closed and epoch == self._epoch:
                 self._set_busy(False)
 
+    def _empty(self, large, line):
+        self.mark.clear()
+        self.start_label.clear()
+        self.sessions.hide()
+        self._say(large, line)
+
     def _render(self, result):
-        self._snapshot = deepcopy(result)
+        self._snapshot, self._profile = deepcopy(result), None
         self.sessions.clear()
         for session in result['sessions']:
-            at = datetime.fromisoformat(session['created_at']).astimezone().strftime('%Y-%m-%d %H:%M:%S')
-            source = 'Demo' if session['source'] == 'demo' else 'Broker quotes'
-            self.sessions.addItem(f'{at} · {source}', session['session_id'])
+            at = datetime.fromisoformat(session['created_at']).astimezone()
+            source = '' if session['source'] == 'demo' else ', real prices'
+            self.sessions.addItem(f'{at:%b %d}, {clock(at)}{source}', session['session_id'])
         selected = result['session']
-        self._profile = None
-        self.summary.setToolTip("")
-        self.status.setToolTip("")
         demo = selected is not None and selected['source'] == 'demo'
-        self.table.horizontalHeaderItem(1).setText('Demo time' if demo else 'Time (local)')
-        self.table.horizontalHeaderItem(1).setToolTip(
-            'Fixed simulated clock; the session picker shows when this run was started.' if demo else
-            'Quote timestamp in your local timezone.'
-        )
-        self.table.setRowCount(len(result['fills']))
         if selected is None:
-            self.summary.clear()
-            self.status.setText('No paper sessions yet')
+            self.table.setRowCount(0)
+            self._empty('No paper yet', 'Start it on the desk')
             return
+        self.sessions.setVisible(True)
         self.sessions.setCurrentIndex(self.sessions.findData(selected['session_id']))
-        for row, fill in enumerate(result['fills']):
-            at = datetime.fromisoformat(fill['filled_at']).astimezone(PACIFIC if demo else None)
+        shown = []
+        for fill in result['fills']:
+            at = datetime.fromisoformat(fill['filled_at']).astimezone(EASTERN if demo else None)
             at = at.strftime('%Y-%m-%d %H:%M:%S')
-            values = (str(fill['number']), at, fill['key'], fill['side'].upper(),
-                      fill['quantity'], fill['price'], fill['realized_pnl'])
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(_display_fill(column, value))
-                if column >= 4:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                item.setToolTip(fill['filled_at'] if column == 1 else value)
-                self.table.setItem(row, column, item)
-        for column in (4, 5, 6):
-            self.table.setColumnWidth(column, max(self.table.columnWidth(column), self.table.sizeHintForColumn(column)))
-        equity = selected.get('equity')
-        value = f'${Decimal(equity):,.2f}' if equity is not None else 'unavailable'
-        name = selected.get("strategy_label")
-        self.summary.setText(f"Virtual equity {value}" + (f" · {name}" if name else ""))
-        if name:
-            try:
-                profile = parse_strategy(selected.get("strategy_profile"))
-                if profile.fingerprint != selected.get("strategy_fingerprint"):
-                    raise ValueError("The saved fingerprint differs from this profile")
-                self._profile = profile
-                self.summary.setToolTip(profile.fingerprint)
-            except ValueError as exc:
-                self.summary.setToolTip(f"Saved rule unavailable for reuse. {exc}")
+            shown.append((str(fill['number']), at, fill['key'].split(':')[-1], fill['side'], f"{Decimal(fill['quantity']):.6f}",
+                          dollars(fill['price']), dollars(fill['realized_pnl'], signed=True) if fill['side'] == 'sell' else ''))
+        # The saved decimals stay readable in full, as the export writes them.
+        fields = ('number', 'filled_at', 'key', 'side', 'quantity', 'price', 'realized_pnl')
+        self.table.show_rows(('Trade', 'Demo time' if demo else 'Time (local)', 'What', 'Side', 'Quantity', 'Price', 'Result'),
+                             shown, [[fill[name] for name in fields] for fill in result['fills']])
         count = len(result['fills'])
-        pages = f'Showing {count} of {result["fill_count"]} fills, newest first. Export saves this page. '
+        pages = f'{count} of {result["fill_count"]} trades, newest first. Export saves these. '
         if len(result['sessions']) >= 100:
-            pages += 'Session picker shows the latest 100 sessions. '
-        source = "Synthetic" if demo else "Broker quotes"
-        self.status.setText(f"{source} · {count}/{result['fill_count']} simulated fills")
-        self.status.setToolTip(pages + selected.get('limitations', 'Saved virtual marks.'))
+            pages += 'Only the latest 100 runs can be chosen. '
+        told, name = '', selected.get('strategy_label') or ''
+        if name:
+            told = f'Rule {name}. '
+            try:  # Reading an old run never sets up a new one: the rule can only be saved to a file.
+                self._profile = parse_strategy(selected.get('strategy_profile'))
+                if self._profile.fingerprint != selected.get('strategy_fingerprint'):
+                    raise ValueError('its saved fingerprint differs')
+            except ValueError as error:
+                self._profile = None
+                told += f'It cannot be saved for use: {error}. '
+        self.status.setText(told + pages + 'Prices can be old, and fills leave out fees and liquidity. Says nothing about live.')
+        self.mark.setText('Demo' if demo else 'Paper')
+        equity, start = selected.get('equity'), selected['initial_cash']
+        self.start_label.setText(f'${Decimal(start):,.0f}')
+        trades = f"{result['fill_count']} trade{'' if result['fill_count'] == 1 else 's'}"
+        gain = '' if equity is None else dollars(Decimal(equity) - Decimal(start), signed=True)
+        self._say('Paper' if equity is None else dollars(equity), f'{gain or trades}, {rule_name(name)}' if name else
+                  f'{gain} after {trades}' if gain else trades,
+                  self._picture(selected))
+
+    @staticmethod
+    def _picture(session):
+        """The saved curve: a demo against its half hour or its two days, a run on real prices against its own length."""
+        points = moments(session['equity_history'])
+        if not points:
+            return {}
+        if session['source'] == 'demo' and session.get('strategy_label'):
+            days = trading_days(points)
+            length = max(DEMO_DAYS, days[-1])
+            return {'at': days[-1] / length, 'start': float(session['initial_cash']),
+                    'curve': [(day / length, value) for day, (_at, value) in zip(days, points, strict=True)]}
+        first, last = points[0][0], points[-1][0]
+        length = max(last - first, DEMO_MINUTES * 60 - 30 if session['source'] == 'demo' else 1)
+        return {'at': (last - first) / length, 'start': float(session['initial_cash']),
+                'curve': [((at - first) / length, value) for at, value in points]}
 
     def _set_busy(self, busy):
-        self.save_rule.setVisible(self._profile is not None)
-        self.save_rule.setEnabled(not busy and self._profile is not None and bool(self._snapshot))
         self.sessions.setEnabled(not busy)
-        self.refresh_button.setEnabled(not busy)
-        self.older_button.setEnabled(not busy and bool(self._snapshot and self._snapshot['next_before'] is not None))
+        self.older_button.setEnabled(not busy)
         self.export_button.setEnabled(not busy and bool(self._snapshot and self._snapshot['fills']))
+
+    def _save_rule(self):
+        if self._profile is not None:
+            save_profile(self, self._profile, self.status.setText)
 
     def _export(self):
         if self._snapshot is None or not self._snapshot['fills']:
             return
-        path, _ = QFileDialog.getSaveFileName(self, 'Export displayed virtual fills', 'paper-fills.csv',
-                                             'CSV files (*.csv)', options=QFileDialog.Option.DontConfirmOverwrite)
-        if not path:
-            return
-        target = Path(path)
-        if not target.suffix:
-            target = target.with_suffix('.csv')
-        overwrite = target.exists()
-        if overwrite and QMessageBox.question(
-            self, 'Replace CSV export?', f'Replace {target.name}?',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            save_journal_csv(self._snapshot, target, overwrite=overwrite)
-            self.status.setText(f'Exported {len(self._snapshot["fills"])} displayed virtual fills to {target.name}.')
-        except (OSError, ValueError) as error:
-            self.status.setText(f'Export was not saved: {str(error)[:1000]}')
+        snapshot = self._snapshot  # The page that was on screen, also when another one is chosen meanwhile.
+
+        def write(target, overwrite):
+            try:
+                save_journal_csv(snapshot, target, overwrite=overwrite)
+                self.status.setText(f'Exported {len(snapshot["fills"])} trades to {target.name}.')
+            except (OSError, ValueError) as error:
+                self.status.setText(not_saved(error))
+
+        ask_file(self, 'Export these trades', self.owner.data_dir / 'paper-fills.csv', 'CSV files (*.csv)', write, save=True)
 
     def _cancel_load(self):
         self._closed = True
@@ -258,7 +227,3 @@ class PaperJournalDialog(QDialog):
     def reject(self):
         self._cancel_load()
         super().reject()
-
-    def closeEvent(self, event):  # noqa: N802 - Qt API
-        self._cancel_load()
-        super().closeEvent(event)

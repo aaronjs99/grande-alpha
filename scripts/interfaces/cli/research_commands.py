@@ -7,17 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from grande_alpha.application.gate_guidance import gate_detail, promotion_overview
-from grande_alpha.configuration.config import load_config
 from grande_alpha.data.data_readiness import load_audited_csv_dataset, require_declared_interval
-from grande_alpha.data.runtime_trace_readiness import runtime_trace_readiness
-from grande_alpha.domain.terminology import TERM_HELP
 from grande_alpha.interfaces.cli.cli_table import format_table
 from grande_alpha.interfaces.cli.parser_common import output_options, source_options
 from grande_alpha.interfaces.cli.render import print_json as _json
 from grande_alpha.interfaces.cli.render import sandbox_metric_rows as _sandbox_metric_rows
-from grande_alpha.interfaces.cli.runtime_trace_commands import _load_json_object
 from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.bar_replay import SandboxReplayEngine
+from grande_alpha.research.evidence_replay import require_signal
 from grande_alpha.research.historical_models import HistoricalBundle
 from grande_alpha.research.historical_source import (
     HistoricalDataProvider,
@@ -25,7 +22,6 @@ from grande_alpha.research.historical_source import (
     load_csv_history,
 )
 from grande_alpha.research.research_service import run_evidence_lab
-from grande_alpha.research.runtime_trace import load_runtime_quote_trace_with_row_count
 from grande_alpha.research.sandbox import load_sandbox_config
 from grande_alpha.research.sandbox_models import SandboxConfig
 from grande_alpha.strategy.registry import STRATEGIES, load_strategy, strategy_catalog, strategy_profile
@@ -45,7 +41,6 @@ def add_research_commands(root_commands) -> None:
     from grande_alpha.interfaces.cli.decision_commands import add_decision_commands
     from grande_alpha.interfaces.cli.worker_cli import add_paper_command, add_research_mcp_command
     from grande_alpha.research.portfolio_replay import command_replay as command_portfolio_replay
-    from grande_alpha.research.qualification import command_qualification_check
     from grande_alpha.research.qualification_evidence import (
         command_forward_append,
         command_forward_report,
@@ -96,11 +91,6 @@ def add_research_commands(root_commands) -> None:
     forward_report.add_argument("--settings", required=True)
     forward_report.set_defaults(func=command_forward_report)
 
-    qualification = commands.add_parser("qualification-check", help="Check a historical certificate")
-    qualification.add_argument("--certificate", required=True)
-    qualification.add_argument("--candidate-digest", required=True)
-    qualification.set_defaults(func=command_qualification_check)
-
     evidence = commands.add_parser("evidence", help="Show or run the exact Evidence Lab gate table")
     evidence_commands = evidence.add_subparsers(dest="evidence_command", required=True)
     evidence_show = evidence_commands.add_parser("show", help="Show a saved evidence receipt")
@@ -110,7 +100,7 @@ def add_research_commands(root_commands) -> None:
     evidence_show.set_defaults(func=command_evidence_show)
 
     evidence_run = evidence_commands.add_parser("run", help="Run and record the shared evidence pipeline")
-    source_options(evidence_run, allow_runtime_trace=True)
+    source_options(evidence_run, evidence=True)
     evidence_run.add_argument("--failures-only", action="store_true")
     output_options(evidence_run, compact=True)
     evidence_run.set_defaults(func=command_evidence_run)
@@ -151,50 +141,18 @@ async def _bundle_from_args(
         from grande_alpha.research.strategy_selection import load_strategy_dataset, validated_intraday_history
 
         if require_evidence_ready or not args.dataset:
-            raise ValueError("Use --source cache --dataset PATH for a local sandbox replay")
+            raise ValueError("--source cache needs --dataset PATH")
         cached = await asyncio.to_thread(load_strategy_dataset, args.dataset)
         if cached.market_hours != config.market_hours:
-            raise ValueError("Use the session hours recorded in the cached history")
+            raise ValueError(f"The history file holds {cached.market_hours}, so add --session {cached.market_hours}")
         return validated_intraday_history(cached)
     if getattr(args, "dataset", None) is not None:
-        raise ValueError("Use --source cache with --dataset PATH")
+        raise ValueError("--dataset goes with --source cache")
     if args.source == "demo":
         return await asyncio.to_thread(deterministic_demo, config.lookback_days)
-    if args.source == "runtime-trace":
-        if args.database is None:
-            raise ValueError("--database PATH is required when --source runtime-trace is selected")
-        if require_evidence_ready and (args.start is None or args.end is None):
-            raise ValueError(
-                "Runtime-trace evidence requires explicit inclusive --start and --end trading dates"
-            )
-        if require_evidence_ready and args.manifest is None:
-            raise ValueError("Runtime-trace evidence requires --manifest PATH and a passing read-only audit")
-        manifest = _load_json_object(args.manifest, "runtime-trace manifest")
-        bundle, row_count = await asyncio.to_thread(
-            load_runtime_quote_trace_with_row_count,
-            args.database,
-            bar_seconds=args.bar_seconds,
-            market_hours=config.market_hours,
-            manifest=manifest,
-            start=args.start,
-            end=args.end,
-        )
-        readiness = runtime_trace_readiness(
-            bundle,
-            quote_row_count=row_count,
-            range_start=args.start,
-            range_end=args.end,
-        )
-        if require_evidence_ready and not readiness["input_ready"]:
-            failures = ", ".join(check["name"] for check in readiness["checks"] if not check["passed"])
-            raise ValueError(
-                f"Runtime-trace evidence input is not ready: {failures}. "
-                "Run `data runtime-trace audit` for details; no final holdout was reserved or evaluated"
-            )
-        return bundle
     if args.source == "csv":
         if args.csv is None:
-            raise ValueError("--csv PATH is required when --source csv is selected")
+            raise ValueError("--source csv needs --csv PATH")
         manifest_path = getattr(args, "manifest", None)
         if require_evidence_ready and manifest_path is None:
             raise ValueError(
@@ -218,17 +176,16 @@ async def _bundle_from_args(
         else:
             bundle = await asyncio.to_thread(load_csv_history, args.csv, args.interval)
         return require_declared_interval(bundle)
-    app_config = load_config()
     if args.source == "alpaca":
         if require_evidence_ready:
             raise ValueError("Downloaded OHLCV supports exploratory research; Evidence Lab requires audited provenance")
-        if not app_config.data.remote_market_data_enabled and not args.allow_market_data:
+        if not args.allow_market_data:
             raise RuntimeError("Use --allow-market-data to permit this Alpaca history download")
         from grande_alpha.research.alpaca_history import AlpacaHistoricalDataProvider
 
         return await AlpacaHistoricalDataProvider().fetch(config.lookback_days, args.interval,
                                                         market_hours=config.market_hours)
-    if not app_config.data.remote_market_data_enabled and not args.allow_market_data:
+    if not args.allow_market_data:
         raise RuntimeError("Use --allow-market-data to permit this community history download")
     if not args.acknowledge_community_data:
         raise RuntimeError(
@@ -342,6 +299,7 @@ def command_sandbox_run(args: argparse.Namespace) -> int:
         config = config.with_profile(profile, bundle.interval)
     elif bundle.interval in {"1m", "5m"} and bundle.market_hours == "regular_hours":
         profile = config.profile(bundle.interval)
+    require_signal(bundle, config)
     result = SandboxReplayEngine(config).run(bundle)
     if not args.no_save:
         store = AuditStore()
@@ -396,21 +354,4 @@ def command_sandbox_run(args: argparse.Namespace) -> int:
                 args.width,
             )
         )
-    return 0
-
-
-def command_glossary(args: argparse.Namespace) -> int:
-    query = (args.query or "").casefold()
-    values = [
-        [term, explanation]
-        for term, explanation in sorted(TERM_HELP.items(), key=lambda item: item[0].casefold())
-        if not query or query in f"{term} {explanation}".casefold()
-    ]
-    if args.json:
-        _json({term: explanation for term, explanation in values})
-    elif values:
-        print(format_table(["Term", "Explanation"], values, args.width))
-    else:
-        print("No glossary terms matched that search.")
-        return 1
     return 0

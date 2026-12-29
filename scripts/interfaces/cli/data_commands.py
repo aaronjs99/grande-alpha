@@ -1,4 +1,4 @@
-"""General dataset commands; runtime-trace commands register through their own module."""
+"""Commands for datasets."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from grande_alpha.data.evidence_ledger import audit_evidence_ledger
 from grande_alpha.interfaces.cli.cli_table import format_table
 from grande_alpha.interfaces.cli.parser_common import output_options
 from grande_alpha.interfaces.cli.render import print_json as _json
-from grande_alpha.interfaces.cli.runtime_trace_commands import add_runtime_trace_commands
 
 
 def add_data_commands(root_commands) -> None:
@@ -37,7 +36,7 @@ def add_data_commands(root_commands) -> None:
     audit.add_argument(
         "--target-interval",
         default="5s",
-        help="Exact runtime evidence interval to qualify against; default 5s",
+        help="Bar length that the data must have; default 5s",
     )
     audit.add_argument("--cache-dir", type=Path, help="Cache directory to inspect when --csv is omitted")
     audit.add_argument("--database", type=Path, help="Evidence SQLite database to inventory read-only")
@@ -49,8 +48,6 @@ def add_data_commands(root_commands) -> None:
     )
     template.add_argument("--target-interval", default="5s")
     template.set_defaults(func=command_data_manifest_template)
-
-    add_runtime_trace_commands(commands)
 
 
 def _print_data_report(report: DatasetReadinessReport, width: int | None) -> None:
@@ -113,7 +110,7 @@ def command_data_audit(args: argparse.Namespace) -> int:
 
     if args.csv is not None:
         if args.interval is None:
-            raise ValueError("--interval is required for a CSV; never infer or relabel its cadence")
+            raise ValueError("Say how long one bar of the CSV is, for example --interval 1m")
         reports = [
             audit_csv_dataset(
                 args.csv,
@@ -184,33 +181,6 @@ def command_data_audit(args: argparse.Namespace) -> int:
                         ledger["holdouts"],
                         f"Statuses {ledger['holdout_statuses']}; this audit did not reserve or read one",
                     ],
-                ],
-                args.width,
-            )
-        )
-        trace = ledger["runtime_trace"]
-        print("\nLocal runtime-trace progress")
-        print(
-            format_table(
-                ["Item", "Observed", "Eligibility"],
-                [
-                    [
-                        "Quotes",
-                        f"{trace['quotes']} • {trace['quote_symbols']} • "
-                        f"{trace['quote_start'] or 'none'} to {trace['quote_end'] or 'none'}",
-                        (
-                            "balanced QQQ/TQQQ/SQQQ counts"
-                            if trace["balanced_required_symbols"]
-                            else "required-symbol counts are absent or unbalanced"
-                        ),
-                    ],
-                    [
-                        "Constructed bars",
-                        f"{trace['bars']} • {trace['bar_symbols']} • "
-                        f"{trace['bar_start'] or 'none'} to {trace['bar_end'] or 'none'}",
-                        "NOT an evidence HistoricalBundle",
-                    ],
-                    ["Why not ready", trace["reason"], "Collection progress only"],
                 ],
                 args.width,
             )

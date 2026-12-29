@@ -17,7 +17,7 @@ from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.policy import market_session_allowed, session_bounds
 from grande_alpha.research.bar_replay import SandboxReplayEngine
 from grande_alpha.research.evidence_contract import strategy_fingerprint
-from grande_alpha.research.evidence_replay import _sessions
+from grande_alpha.research.evidence_replay import _sessions, require_signal
 from grande_alpha.research.evidence_statistics import cost_stressed_config, forced_flatten_count
 from grande_alpha.research.historical import assess_quality, dataset_hash, subset_sessions
 from grande_alpha.research.historical_models import HistoricalBundle
@@ -40,32 +40,32 @@ def research_defaults() -> SandboxConfig:
 def load_strategy_dataset(path: Path) -> HistoricalBundle:
     resolved = path.resolve(strict=True)
     if not resolved.is_file() or resolved.stat().st_size > 16 * 1024 * 1024:
-        raise ValueError("Choose a cached historical JSON dataset no larger than 16 MiB")
+        raise ValueError("Choose a price file of at most 16 MB")
     return load_bundle(resolved)
 
 
 def _validate(bundle: HistoricalBundle) -> None:
     if bundle.interval not in {"1m", "5m"} or bundle.market_hours != "regular_hours":
-        raise ValueError("This comparison supports regular-session intraday 1m or 5m bars with enough daily warm-up")
+        raise ValueError("Use prices of the regular trading hours, 1 or 5 minutes apart")
     if not bundle.frames or len(bundle.frames) > 100_000:
-        raise ValueError("Use between 1 and 100000 observed frames")
+        raise ValueError("Use a file with 1 to 100,000 prices")
     previous = None
     for frame in bundle.frames:
         if frame.start.tzinfo is None or (previous is not None and frame.start <= previous):
-            raise ValueError("Dataset timestamps must be aware and strictly chronological")
+            raise ValueError("The times in this file are not in order")
         opened, closed = session_bounds(frame.start, bundle.market_hours)
         seconds = interval_minutes(bundle.interval) * 60
         if (not market_session_allowed(frame.start, 0, 0, bundle.market_hours)
                 or not opened <= frame.start < closed or frame.start + timedelta(seconds=seconds) > closed
                 or (frame.start - opened).total_seconds() % seconds != 0):
-            raise ValueError("Every bar must lie on the regular-session calendar grid, before the close")
+            raise ValueError("Some prices lie outside the regular trading hours")
         for name, bar in (("QQQ", frame.qqq), ("TQQQ", frame.tqqq), ("SQQQ", frame.sqqq)):
             prices = (bar.open, bar.high, bar.low, bar.close)
             if (bar.symbol not in {name, name + "S"} or bar.start != frame.start
                     or not all(math.isfinite(p) and p > 0 for p in prices)
                     or bar.high < max(prices) or bar.low > min(prices)
                     or not math.isfinite(bar.volume) or bar.volume < 0):
-                raise ValueError("Dataset contains invalid, misaligned or nonfinite OHLCV bars")
+                raise ValueError("Some prices in this file are not valid")
         previous = frame.start
 
 
@@ -86,7 +86,7 @@ def _benchmarks(bundle: HistoricalBundle) -> dict:
 
 def validated_intraday_history(bundle: HistoricalBundle) -> HistoricalBundle:
     if bundle.dataset_hash != dataset_hash(bundle.frames):
-        raise ValueError("Input dataset hash does not match its observed frames")
+        raise ValueError("This file was changed after it was saved")
     # Some old chart caches include an empty closing print labelled as a full bar.
     # Remove only that unambiguous zero-volume stamp, recording the original identity.
     frames = [f for f in bundle.frames if not (
@@ -114,7 +114,7 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
     if bundle.dataset_hash != quality.dataset_hash:
         raise ValueError("Dataset hash does not match its observed frames")
     if len(names) < 30:
-        raise ValueError(f"A strategy comparison needs at least 30 trading sessions; this dataset has {len(names)}")
+        raise ValueError(f"A comparison needs 30 trading days or more, this file has {len(names)}")
     boundary = int(len(names) * .7)
     development_names, purge_names, holdout_names = names[:boundary], names[boundary:boundary + 1], names[boundary + 1:]
     development, holdout = subset_sessions(bundle, development_names), subset_sessions(bundle, holdout_names)
@@ -128,6 +128,8 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
     configs = {name: replace(base, strategy_name=name) for name in (SHORTLIST if profile is None else ("cash",))}
     if profile:
         configs[profile.name] = base.with_profile(profile, bundle.interval)
+    for config in configs.values():
+        require_signal(bundle, config)
     profiles = {name: config.profile(bundle.interval) for name, config in configs.items()}
     plan = {"version": COMPARISON_VERSION, "dataset_hash": bundle.dataset_hash,
             "input_dataset_hash": input_hash, "excluded_empty_close_stamps": excluded,
@@ -139,7 +141,7 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
             "profiles": {name: spec.as_dict() for name, spec in profiles.items()},
             "configs": {name: asdict(config) for name, config in configs.items()}}
     plan_hash = hashlib.sha256(json.dumps(plan, sort_keys=True, allow_nan=False).encode()).hexdigest()
-    engine = replay or (lambda data, config: SandboxReplayEngine(config, reset_each_session=True).run(data))
+    engine = replay or (lambda data, config: SandboxReplayEngine(config).run(data))
     def run(data, config):
         if cancelled():
             raise InterruptedError("Strategy comparison cancelled")
@@ -154,19 +156,19 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
             stress_metrics[str(multiplier)] = _metrics(run(development, cost_stressed_config(config, multiplier)))
         reasons = []
         if min(block_returns) <= 0:
-            reasons.append("At least one development block lost money or was flat")
+            reasons.append("It gained nothing in at least one third of these days")
         if any(value["return_pct"] <= 0 for value in stress_metrics.values()):
-            reasons.append("Net return did not stay positive at all three cost levels")
+            reasons.append("It did not gain at one, two and three times the costs")
         if any(value["max_drawdown_pct"] > 3 for value in stress_metrics.values()):
-            reasons.append("Development drawdown exceeded the illustrative 3% screen")
+            reasons.append("It fell by more than 3 %")
         if metrics["round_trips"] < 30:
-            reasons.append("Fewer than 30 closed development trades")
+            reasons.append("It made fewer than 30 trades")
         if any(value["ending_position"] for value in stress_metrics.values()):
-            reasons.append("Replay ended with an open holding")
+            reasons.append("It still held something at the end")
         if any(value["forced_flatten_count"] for value in stress_metrics.values()):
-            reasons.append("A session-close liquidation attempt affects this result")
+            reasons.append("A forced sale at the close changed this result")
         if quality.complete_sessions != len(names) or quality.missing_intervals or quality.missing_sessions:
-            reasons.append("Dataset has incomplete sessions or missing bars")
+            reasons.append("Some prices are missing")
         rows.append({"strategy": name, "label": STRATEGY_NAMES[name], **metrics,
                      "profile": profiles[name].as_dict(), "profile_fingerprint": profiles[name].fingerprint,
                      "block_returns_pct": block_returns, "worst_block_return_pct": min(block_returns),
@@ -186,16 +188,16 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
     reference = now or utc_now()
     blockers = []
     if not bundle.evidence_provenance_eligible:
-        blockers.append("Source rights and evidence provenance are not fully verified")
+        blockers.append("Check where these prices come from, and that you may use them")
     if len(names) < 141:
-        blockers.append(f"Only {len(names)} sessions; the full evidence workflow needs at least 141")
+        blockers.append(f"{len(names)} days are few, a full check needs 141")
     if quality.complete_sessions != len(names) or quality.missing_intervals or quality.missing_sessions or quality.zero_volume_bars:
-        blockers.append("Coverage, continuity or volume is incomplete")
+        blockers.append("Some prices or volumes are missing")
     if reference - bundle.end > timedelta(days=14) or bundle.end > reference:
-        blockers.append("Dataset is stale or future-dated")
+        blockers.append("The last price is older than two weeks" if bundle.end <= reference else "The last price lies in the future")
     if not passed:
-        blockers.append("The frozen candidate did not pass the final after-cost screen")
-    blockers.append("Full Evidence Lab, runtime parity and forward paper validation remain required")
+        blockers.append("The choice failed the last test after costs")
+    blockers.append("Only new prices, first on paper, can confirm a rule")
     return {"comparison_version": COMPARISON_VERSION, "plan_hash": plan_hash, "plan": plan,
             "dataset": {"hash": bundle.dataset_hash, "source": bundle.source,
                         "input_hash": input_hash, "excluded_empty_close_stamps": excluded,
@@ -213,7 +215,7 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
             "limitations": ["Repeated runs on the same dates reuse the holdout; this is not a sealed certificate",
                             "Generic OHLCV replay uses modeled spreads and next-bar opens, not executable historical quotes",
                             "Intraday indicators rewarm each session. The first-half-hour rule uses the prior closing mark",
-                            "Rolling QQQ momentum samples historical bar closes. Broker and paper feeds observe quote mids",
+                            "The rule Recent move samples historical bar closes. Broker and paper feeds observe quote mids",
                             "Session-close liquidation uses modeled fills; residual holdings and special close attempts fail the screen; stopped losses may gap beyond their thresholds",
                             "QQQ signals route to TQQQ/SQQQ virtual positions; daily-reset leverage, concentration and execution risk remain",
                             "Cash earns zero here; tax, interest and unmodeled market impact are excluded" ]}

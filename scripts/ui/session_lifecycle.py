@@ -6,7 +6,17 @@ import asyncio
 from typing import Any
 
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from grande_alpha.execution.situation import briefly, holdings
+from grande_alpha.ui.message_window import MessageWindow, ask
+from grande_alpha.ui.picture_window import bring_up
+
+CLOSE = "Close GRANDE Alpha"
+
+
+def _count(items: Any) -> int:
+    return len(items) if isinstance(items, list) else 0
 
 
 class SessionWindowLifecycle:
@@ -16,9 +26,9 @@ class SessionWindowLifecycle:
         if self._tray_icon is not None:
             return self._tray_icon
         tray = QSystemTrayIcon(QApplication.instance().windowIcon(), self)
-        tray.setToolTip("GRANDE Alpha local worker")
+        tray.setToolTip("GRANDE Alpha")
         menu = QMenu()
-        restore = menu.addAction("Open GRANDE Alpha")
+        restore = menu.addAction("Open")
         restore.triggered.connect(self._restore_from_tray)
         menu.addSeparator()
         stop_exit = menu.addAction("Stop and exit")
@@ -35,32 +45,40 @@ class SessionWindowLifecycle:
         self._tray_icon = tray
         return tray
 
-    def _ask_exit_action(self) -> str:
-        dialog = QMessageBox(self)
-        dialog.setWindowTitle("Close GRANDE Alpha")
-        dialog.setText("What should happen to the local worker?")
-        dialog.setInformativeText(
-            "Paper records will remain saved. Stop ends paper research and closes the worker."
-            if self._paper_only_worker() else
-            "Stop fences new local submissions. Already-sent broker orders and filled holdings can remain; "
-            "verify them in the broker."
-        )
-        tray_button = None
-        if QSystemTrayIcon.isSystemTrayAvailable():
-            tray_button = dialog.addButton("Keep running in tray", QMessageBox.ButtonRole.ActionRole)
-        stop_button = dialog.addButton(
-            "Stop and exit", QMessageBox.ButtonRole.DestructiveRole
-        )
-        cancel_button = dialog.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-        dialog.exec()
-        clicked = dialog.clickedButton()
-        if tray_button is not None and clicked is tray_button:
-            return "tray"
-        if clicked is stop_button:
-            return "stop"
-        if clicked is cancel_button:
-            return "cancel"
-        return "cancel"
+    def _ask_exit_action(self) -> None:
+        """Say what still runs, by what the desk says, and ask. Only what answers can go on in the tray."""
+        if (asked := next((part for part in self.findChildren(MessageWindow) if part.windowTitle() == CLOSE and part.isVisible()), None)) is not None:
+            bring_up(asked)
+            return
+        status, told = self._status, self.desk.situation
+        held, reachable = briefly(holdings(status, self._last_worker_status, self._day)), status.get("worker_reachable") is True
+        tray = {"Close the window only": "tray"} if QSystemTrayIcon.isSystemTrayAvailable() else {}
+        if status.get("running") is True:
+            words, line = "Live is still running", f"{held} held. Stopping does not sell" if held else "Sent orders can still fill"
+            answers = {**tray, "Stop and exit": "stop", "Stay": "cancel"}
+        elif ((status.get("research") or {}).get("paper") or {}).get("active") is True:
+            words, line = f"The {told.mark.lower()} is still running", "Its records stay saved"
+            answers = {**tray, "Stop and exit": "stop", "Stay": "cancel"}
+        elif reachable or status.get("absent") is not True:
+            words, line = (told.words, told.line) if told.trouble else ("Close GRANDE?", "Nothing trades now")
+            answers = {"Close" if reachable else "Stop and exit": "stop", "Back": "cancel"}
+        else:  # No worker runs. What is wrong stays so, whether this window is open or not.
+            worst = told.troubles[0] if told.troubles else None
+            words, line = (worst.told or worst.words, "Closing GRANDE changes nothing") if worst else ("Close GRANDE?", "Nothing runs now")
+            answers = {"Close": "close", "Back": "cancel"}
+        ask(self, CLOSE, words, line, tuple(answers), lambda answer: self._leave(answers.get(answer, "cancel")), night=not told.paper)
+
+    def _leave(self, choice: str) -> None:
+        if choice == "close":
+            self._complete_close()
+        elif choice == "tray":
+            QApplication.instance().setQuitOnLastWindowClosed(False)
+            tray = self._ensure_tray()
+            tray.show()
+            tray.showMessage("GRANDE Alpha", "Still running in the tray" if self._status.get("worker_reachable") is True else "May still trade")
+            self.hide()
+        elif choice == "stop":
+            self._begin_stop_and_exit()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API
         if self._closing:
@@ -70,32 +88,15 @@ class SessionWindowLifecycle:
             self.status_timer.stop()
             event.accept()
             return
-        choice = self._ask_exit_action()
-        if choice == "tray":
-            QApplication.instance().setQuitOnLastWindowClosed(False)
-            tray = self._ensure_tray()
-            tray.show()
-            tray.showMessage(
-                "GRANDE Alpha",
-                "The desktop is still open in the tray. Worker state was not changed.",
-            )
-            self.hide()
-            event.ignore()
-            return
-        if choice == "stop":
-            event.ignore()
-            self._begin_stop_and_exit()
-            return
-        event.ignore()
+        event.ignore()  # Until the answer: a question that is waited for would hold STOP up.
+        self._ask_exit_action()
 
     def _begin_stop_and_exit(self) -> None:
         if self._closing or self._exit_in_flight:
             if self._exit_warning_box is not None:
-                self._exit_warning_box.raise_()
-                self._exit_warning_box.activateWindow()
+                bring_up(self._exit_warning_box)
             return
-        self.show()
-        self.raise_()
+        bring_up(self)
         self._spawn(self._shutdown_then_close())
 
     async def _shutdown_then_close(self) -> None:
@@ -104,11 +105,12 @@ class SessionWindowLifecycle:
         if self._approval_dialog is not None:
             self._approval_dialog.reject()
         self._exit_in_flight = True
-        self._refresh_controls()
-        self._clear_banner()
+        saving = asyncio.gather(self._durable_stop_fallback(), return_exceptions=True)  # Beside the request, which a frozen worker never answers.
         result: dict[str, Any] = {}
         warning = ""
         try:
+            self._refresh_controls()
+            self._clear_banner()
             if self._launch_in_progress and not self._worker_seen:
                 deadline = asyncio.get_running_loop().time() + 31  # Just past the launch limit.
                 while self._launch_in_progress and asyncio.get_running_loop().time() < deadline:
@@ -120,18 +122,13 @@ class SessionWindowLifecycle:
                 if result.get("stopped") is not True:
                     raise RuntimeError("The worker did not confirm its stop fence")
         except Exception as error:
+            [saved] = await saving
             try:
-                fallback = await self._durable_stop_fallback()
+                fallback = saved if isinstance(saved, dict) else await self._durable_stop_fallback()
                 result = {"stopped": True, **fallback}
-                warning = (
-                    f"Worker communication failed ({error}), so GRANDE Alpha wrote the durable local stop fence. "
-                    "Broker orders and holdings were not verified."
-                )
+                warning = f"The worker did not answer ({error}). STOP is saved on this PC, but Robinhood was not checked."
             except Exception as fallback_error:
-                warning = (
-                    f"The worker stop response and local stop fence were unavailable ({error}; "
-                    f"{fallback_error}). Check the broker immediately."
-                )
+                warning = f"The worker did not answer ({error}), and STOP could not be saved ({fallback_error})."
 
         warning = warning or self._cleanup_warning(result)
         if warning:
@@ -155,33 +152,27 @@ class SessionWindowLifecycle:
             and all(isinstance(items, list) and not items for items in (open_orders, positions, unresolved))
         )
         parts = []
+        for count, one, many in ((_count(positions), "1 holding remains", "{} holdings remain"),
+                                 (_count(open_orders), "1 order is open", "{} orders are open"),
+                                 (_count(unresolved), "1 order has no answer", "{} orders have no answer")):
+            if count:
+                parts.append(one if count == 1 else many.format(count))
         if result.get("broker_verified") is not True and not paper_only:
-            parts.append("broker state was not verified")
+            parts.append("Robinhood was not checked")
         if result.get('local_records_verified') is False:
-            parts.append('local execution records were not verified')
-        if isinstance(open_orders, list) and open_orders:
-            parts.append(f"{len(open_orders)} broker order(s) remain open")
-        if isinstance(positions, list) and positions:
-            parts.append(f"{len(positions)} holding(s) remain")
-        if isinstance(unresolved, list) and unresolved:
-            parts.append(f"{len(unresolved)} local order record(s) remain unresolved")
-        if not parts:
-            return ""
-        return "Trading is locally stopped, but " + "; ".join(parts) + ". Check the broker directly."
+            parts.append("the records on this PC were not checked")
+        return ", ".join(parts)
 
     def _show_exit_warning_then_close(self, message: str, *, stop_confirmed: bool = True) -> None:
-        self._log("warning", message)
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Local stop recorded — verify broker" if stop_confirmed else "Stop unconfirmed — verify broker")
-        box.setText(message)
-        box.setInformativeText(
-            "GRANDE Alpha will exit when you close this message. This warning does not claim cancellation or a flat account."
-        )
-        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        self._log("warning", f"Check Robinhood: {message}")
+        unanswered = message.endswith(".")  # The engine's own words, for Details.
+        box = MessageWindow(self, "Check Robinhood", "Check Robinhood" if stop_confirmed else "STOP not confirmed",
+                            "GRANDE may still trade. Check Robinhood now." if not stop_confirmed else
+                            "STOP is saved, but GRANDE did not answer" if unanswered else message,
+                            more=message if unanswered else "", answers=("Close GRANDE",), night=True, stop=False)
         box.finished.connect(lambda _result: self._complete_close())
         self._exit_warning_box = box
-        box.open()
+        box.show()
 
     def _complete_close(self) -> None:
         if self._closing:
@@ -196,6 +187,4 @@ class SessionWindowLifecycle:
 
     def _restore_from_tray(self) -> None:
         QApplication.instance().setQuitOnLastWindowClosed(True)
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        bring_up(self)

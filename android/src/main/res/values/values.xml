@@ -1,9 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app" translatable="false">GRANDE Alpha</string>
     <string name="no_webview">GRANDE Alpha needs a newer Android System WebView. Update it, or Chrome, and open the app again.</string>
-    <color name="background">#EEF2F5</color>
-    <style name="App" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@color/background</item>
+    <color name="night">#040817</color>
+    <color name="sky">#2262AE</color>
+    <color name="live">#143F87</color>
+    <!-- The page paints over all of it. The rest is for the launch, and for Android's own dialogs over the page. -->
+    <style name="Dialogs" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="App" parent="Dialogs">
+        <item name="android:windowBackground">@drawable/window</item>
+        <item name="android:colorAccent">@color/sky</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/night</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@drawable/launch</item>
     </style>
 </resources>

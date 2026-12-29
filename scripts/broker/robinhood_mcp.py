@@ -82,10 +82,6 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
                         _required_text(row["rhs_account_number"], field="RHS account number")
                         if row.get("rhs_account_number") not in (None, "") else ""
                     ),
-                    rhc_account_number=(
-                        _required_text(row["rhc_account_number"], field="linked crypto account number")
-                        if row.get("rhc_account_number") not in (None, "") else ""
-                    ),
                     brokerage_account_type=(
                         _required_text(row["brokerage_account_type"], field="brokerage account type")
                         if row.get("brokerage_account_type") not in (None, "") else ""
@@ -376,9 +372,6 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         if "order_checks" not in data or not isinstance(data["order_checks"], dict):
             raise LocalBrokerError("Robinhood review omitted a valid order_checks object")
         _require_review_echo(data, intent)
-        disclosure = data.get("market_data_disclosure")
-        if disclosure is not None and not isinstance(disclosure, str):
-            raise LocalBrokerError("Robinhood market_data_disclosure must be a string or null")
         quote_data = data.get("quote_data")
         if not isinstance(quote_data, dict):
             raise LocalBrokerError("Robinhood review omitted required quote_data")
@@ -391,13 +384,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             quote = self._parse_quote(quote_symbol, quote_data)
         except (BrokerError, ValueError) as exc:
             raise TicketRefused("The broker's order review has no usable quote") from exc
-        return OrderReview(
-            intent=intent,
-            market_data_disclosure=disclosure,
-            checks=data["order_checks"],
-            quote=quote,
-            raw=data,
-        )
+        return OrderReview(checks=data["order_checks"], quote=quote)
 
     async def place_order(self, account_number: str, intent: OrderIntent) -> BrokerOrder:
         arguments = intent.broker_arguments(account_number)
@@ -415,12 +402,3 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             raise LocalBrokerError("Robinhood placement echoed a different reference id")
         # This answers our own request, so the order is ours even if the broker leaves the reference out.
         return self._parse_order({**row, "ref_id": intent.ref_id})
-
-    async def cancel_order(self, account_number: str, order_id: str) -> bool:
-        data = await self._call(
-            "cancel_equity_order", {"account_number": account_number, "order_id": order_id}
-        )
-        accepted = data.get("accepted")
-        if not isinstance(accepted, bool):
-            raise LocalBrokerError("Robinhood cancellation acceptance must be a boolean")
-        return accepted

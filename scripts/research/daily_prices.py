@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -89,10 +88,7 @@ def sessions_behind(last: date, now: datetime) -> int:
 def _open_history(path: Path, now: datetime) -> HistoricalBundle:
     if path.stat().st_size > MAX_HISTORY_BYTES:
         raise ValueError("History file exceeds 16 MiB")
-    try:
-        bundle = load_bundle(path)
-    except (AttributeError, KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError(f"{path.name} is not a GRANDE Alpha history file") from error
+    bundle = load_bundle(path)
     if bundle.market_hours != "regular_hours" or not bundle.frames:
         raise ValueError("Use a history file with regular-hours bars")
     if bundle.downloaded_at > now:

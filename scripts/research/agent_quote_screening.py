@@ -1,9 +1,4 @@
-"""Continuous stocks/crypto discovery, analysis and independent data-risk screening.
-
-This runtime has read callbacks only. It cannot inherit an ETF session grant or
-turn a model proposal into an order. Multi-market execution needs its own verified
-contracts, account mapping, risk ledger, and strategy evidence before that changes.
-"""
+"""Which quotes the research loop asks for, and whether each one may be used."""
 
 from __future__ import annotations
 
@@ -35,22 +30,10 @@ class AgentQuoteScreening:
         return (items + items)[start : start + min(20, len(items))]
 
     def _paper_batch(self, items: list[Instrument], cycle: int) -> list[Instrument]:
-        if self.adaptive_paper:
-            return self._adaptive_batch(items, cycle)
-        state = self.paper.state or {}
-        keys = set(state.get('positions', {})) | set(state.get('pending', {}))
-        priority = self._batch([i for i in items if i.key in keys], cycle)
-        job = self._ai_jobs.get(items[0].asset_class) if items else None
-        analyzing = {o['key'] for o in job['observations']} if job else set()
-        followup = [i for i in items if i.key in analyzing and i.key not in keys]
-        candidates = self._batch([i for i in items if i.key not in keys | analyzing], cycle)
-        return (priority + followup + candidates)[:20]
-
-    def _adaptive_batch(self, items: list[Instrument], cycle: int) -> list[Instrument]:
         """Keep a bounded group on every poll long enough to observe a price signal.
 
         Rotating 20 names every poll can leave each name more than 30 seconds
-        between observations, making the adaptive breakout condition impossible.
+        between observations, making the breakout condition impossible.
         Holdings and pending intents always take precedence over discovery.
         """
         if not items:

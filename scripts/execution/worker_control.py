@@ -12,7 +12,13 @@ from typing import Any
 from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
 
 # Price history needs six samples within its 30-minute warm-up.
-MAX_POLL_SECONDS = 360
+MIN_POLL_SECONDS, MAX_POLL_SECONDS = .25, 360
+
+
+def check_poll(seconds: Any) -> None:
+    """Refuse a rhythm of checks for a new approval, wherever it was entered."""
+    if type(seconds) not in (int, float) or not MIN_POLL_SECONDS <= seconds <= MAX_POLL_SECONDS:
+        raise ValueError(f"Seconds between checks: enter {MIN_POLL_SECONDS} to {MAX_POLL_SECONDS}")
 
 
 @dataclass(frozen=True)
@@ -37,12 +43,14 @@ def left_behind(connection: sqlite3.Connection) -> dict[str, Any]:
     """What GRANDE's own records call open or held at the broker. While no session runs, nothing manages it."""
     if connection.execute("SELECT 1 FROM sqlite_master WHERE name='equity_v1_fills'").fetchone() is None:
         return {"order_unresolved": False, "held": []}
+    states = {state for state, in connection.execute(
+        "SELECT DISTINCT state FROM equity_v1_intents WHERE state IN ('submitting','unknown','open')")}
     return {
-        "order_unresolved": connection.execute(
-            "SELECT 1 FROM equity_v1_intents WHERE state IN ('submitting','unknown','open')").fetchone() is not None,
+        "order_unresolved": bool(states),
+        "order_open": states == {"open"},  # Robinhood had answered: it only has not ended yet.
         "held": [f"{quantity:.6f} {symbol}" for symbol, quantity in connection.execute(
-            "SELECT symbol,SUM(CASE side WHEN 'buy' THEN quantity ELSE -quantity END) AS held FROM equity_v1_fills "
-            "GROUP BY account,symbol HAVING held*MAX(price)>?", (RESIDUE_USD,))],
+            "SELECT symbol,SUM(held) FROM (SELECT symbol,SUM(CASE side WHEN 'buy' THEN quantity ELSE -quantity END) AS held "
+            "FROM equity_v1_fills GROUP BY account,symbol HAVING held*MAX(price)>?) GROUP BY symbol", (RESIDUE_USD,))],
     }
 
 
@@ -101,9 +109,9 @@ class WorkerControlStore:
     ) -> WorkerState:
         if not all(isinstance(value, str) and value.strip() for value in (
             account, scope_digest, candidate_path, authorization_path, earnings_database,
-        )) or not isinstance(poll_seconds, (int, float)) or not 0 < poll_seconds <= MAX_POLL_SECONDS:
-            raise ValueError("Review requires an account, scope, paths and a positive poll interval "
-                             f"of at most {MAX_POLL_SECONDS} seconds")
+        )):
+            raise ValueError("Review requires an account, scope and paths")
+        check_poll(poll_seconds)
         with self._lock, self._db:
             row = self._db.execute("SELECT running FROM worker_control WHERE id=1").fetchone()
             if row["running"]:

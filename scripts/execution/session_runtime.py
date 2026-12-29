@@ -19,13 +19,15 @@ from grande_alpha.data.earnings_feed import AlphaVantageEarningsClient, Earnings
 from grande_alpha.data.live_data import LiveDataService
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_calendar import regular_session_times
-from grande_alpha.domain.policy import EASTERN
+from grande_alpha.domain.market_models import Quote
+from grande_alpha.domain.policy import EASTERN, next_opening, session_bounds
 from grande_alpha.execution.authorization import (
     UserAuthorizationGate,
     create_authorization,
     revoke_authorization,
 )
-from grande_alpha.execution.candidate_profile import load_candidate
+from grande_alpha.execution.candidate_profile import check_candidate_entries, validate_candidate
+from grande_alpha.execution.day_records import buying_is_over
 from grande_alpha.execution.equity_execution import without_cash_funds
 from grande_alpha.execution.equity_ledger import EquityLedger, ExecutionLeaseBusy
 from grande_alpha.execution.mixed_engine import mixed_candidate_digest, run_cycles
@@ -35,7 +37,8 @@ from grande_alpha.execution.standing import validate_contract
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission, WorkerState
 from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.worker_research import WorkerResearch
-from grande_alpha.strategy.mixed_portfolio import approval_evidence
+from grande_alpha.strategy.market import market_input
+from grande_alpha.strategy.mixed_portfolio import ETFS, approval_evidence
 
 CONNECT_CLOSE_SECONDS = 12.0
 CONNECT_AGAIN_SECONDS = 10.0
@@ -48,16 +51,64 @@ RESOLVE_ACCEPTED_AGE = timedelta(days=1)
 RESOLVE_CLOCK_SKEW = timedelta(minutes=5)
 
 
-def _read_candidate(path: str):
+def _read_candidate(path: str, *, new: bool = False):
+    """The setup of a file. A `new` one must also pass what the forms refuse; a session keeps what was once approved."""
     try:
-        return load_candidate(Path(path))
+        document = load_json(Path(path), max_bytes=65_536)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError("Candidate file could not be read; check its path and that it is valid JSON") from error
+    candidate = validate_candidate(document)
+    if new:
+        check_candidate_entries(document)
+    return candidate
 
 
 def _require_time_left(scope) -> None:
     if scope.expires_at is not None and scope.expires_at <= utc_now():
-        raise RuntimeError("The time window of this setup has ended; choose Edit setup and set a later end")
+        raise RuntimeError("The time window of this setup has ended; set a later end")
+
+
+def _reports_known(path: Path, stocks: set[str]) -> bool:
+    """Whether a stock has an earnings report here, or a key with which reports come by themselves."""
+    with contextlib.suppress(RuntimeError):
+        return bool(load_api_key())
+    if not path.is_file():
+        return False
+    with contextlib.closing(EarningsObservationStore(path)) as saved:
+        return bool(saved.events_for_symbols(stocks))
+
+
+def can_buy(directory: Path, reports: Path, scope, policy, thresholds, strategy) -> bool:
+    """Whether anything can still be bought before the approval ends. The rule of the funds runs ahead with the last price, minute by minute."""
+    now, week, stocks = utc_now(), timedelta(days=7), set(scope.allowed_symbols) - ETFS
+    today = scope.expires_at is not None and scope.expires_at <= next_opening(now)
+    if today and buying_is_over(directory, scope):
+        return False
+    if stocks and not (today and not _reports_known(reports, stocks)):
+        return True  # Single stocks follow their earnings reports at any time.
+    if strategy.name == "cash" or not ETFS & set(scope.allowed_symbols):
+        return False
+    if scope.expires_at is None or scope.expires_at - max(now, scope.starts_at) > week:
+        return True
+    source = LiveDataService(directory / "market_v1.db", None, None, scope, policy, thresholds, strategy=strategy)
+    try:
+        source._restore_bars(now)
+        history, at = source._history("QQQ", now), max(now, scope.starts_at - week)
+        price = history.points[-1][1] if history.points else 1.0
+        while at < scope.expires_at:
+            opens, closes = session_bounds(at, "regular_hours")
+            if not opens <= at < closes:
+                at = next_opening(at)
+                continue
+            quote = Quote("QQQ", price, price, price, at, at, at)
+            history.add(at, price, 0, policy.max_spread_bps)
+            _market, signal = market_input(source.stream, history, quote, at, policy)
+            if at >= scope.starts_at and source._rule_state(quote, history, signal, set())[0] == "ready":
+                return True
+            at += timedelta(minutes=1)
+        return False
+    finally:
+        source.close()
 
 
 class BrokerSessionRuntime:
@@ -177,14 +228,15 @@ class BrokerSessionRuntime:
         accounts = [account for account in await read_with_backoff(self.broker.get_accounts)
                     if account.account_number == account_number]
         if len(accounts) != 1 or accounts[0].agentic_allowed is not True:
-            raise RuntimeError("Robinhood lists no account with this number that allows Agentic trading; check the number")
+            # The name of the field comes first, as in the refusals of the setup, so that the phone's page finds it.
+            raise RuntimeError("Robinhood account number: none of your accounts that allow Agentic trading has this number; check it")
         if accounts[0].state != "active" or accounts[0].account_type.lower() != "cash":
             raise RuntimeError("Live sessions need an active cash account. Robinhood reports this one as inactive or "
                                "of another type, such as margin, so every order would be blocked")
         self.account_masked = accounts[0].masked
 
     async def review(self, payload: dict) -> dict:
-        scope, policy, thresholds, strategy = _read_candidate(payload["candidate_path"])
+        scope, policy, thresholds, strategy = _read_candidate(payload["candidate_path"], new=True)
         _require_time_left(scope)
         strategy.check_poll(payload.get("poll_seconds", 5))
         if not self.connected:
@@ -204,6 +256,7 @@ class BrokerSessionRuntime:
             "expires_at": scope.expires_at.isoformat() if scope.expires_at else None,
             "replaces_approval": self._holds_other_approval(
                 Path(payload["authorization_path"]), mixed_candidate_digest(scope, policy, thresholds, strategy)),
+            "can_buy": can_buy(self.data_dir, Path(payload["earnings_database"]), scope, policy, thresholds, strategy),
             "evidence": approval_evidence(scope.allowed_symbols, strategy),
             "strategy": strategy.as_dict(),
             "strategy_label": strategy.label,
@@ -242,17 +295,17 @@ class BrokerSessionRuntime:
             revoke_authorization(Path(state.authorization_path))
         try:
             saved = load_json(Path(state.authorization_path), max_bytes=32_768)
-            # A revoked permit, or one from version 0.17, which lasted at most seven days, is spent
-            # whatever it covered: create_authorization retains it as a backup. Every other mismatch,
-            # such as an active permit for another scope, stays fatal.
-            spent = isinstance(saved, dict) and (
-                saved.get("schema_version") == 1 and "terms" in saved
-                or saved.get("schema_version") == 2 and saved.get("revoked_at") is not None)
-            if not spent and self.permit(state) is True:
-                return {"authorized": True, "scope_digest": state.scope_digest,
-                        "already_approved": True}
-        except FileNotFoundError:
-            pass
+        except (FileNotFoundError, ValueError):
+            saved = None
+        # A damaged permit, a revoked one, or one from version 0.17, which lasted at most seven days, is
+        # spent whatever it covered: create_authorization retains it as a backup. Every other mismatch,
+        # such as an active permit for another scope, stays fatal.
+        spent = not isinstance(saved, dict) or (
+            saved.get("schema_version") == 1 and "terms" in saved
+            or saved.get("schema_version") == 2 and saved.get("revoked_at") is not None)
+        if not spent and self.permit(state) is True:
+            return {"authorized": True, "scope_digest": state.scope_digest,
+                    "already_approved": True}
         create_authorization(Path(state.authorization_path), state.account, state.scope_digest)
         self.permit(state)
         return {"authorized": True, "scope_digest": state.scope_digest,
@@ -562,6 +615,7 @@ class BrokerSessionRuntime:
             source = LiveDataService(
                 self.data_dir / "market_v1.db", self.broker, earnings, scope, policy,
                 thresholds, earnings_client=earnings_client, strategy=strategy,
+                blind_minutes=lambda: ledger.blind_minutes(scope.account_number),
             )
             resources.callback(source.close)
             engine = build_production_engine(
@@ -592,9 +646,11 @@ class BrokerSessionRuntime:
                     return snapshot
 
                 def record_cycle(result: dict) -> None:
-                    now, before = utc_now().isoformat(), self.last_cycle
-                    # Only an outage of the same trading day goes on. The exchange opens and closes within one UTC day.
-                    unread = before.get("unread_since") if str(before.get("at"))[:10] == now[:10] else None
+                    now, before, unread = utc_now().isoformat(), self.last_cycle, result.get("status") == "READ_UNAVAILABLE"
+                    if str(before.get("at"))[:10] != now[:10]:  # Only an outage of the same trading day goes on. The exchange
+                        before = {}  # opens and closes within one UTC day.
+                    without, state = before.get("without") or {}, self.coverage.get("rule_state") or "ready"
+                    lacks = result.get("unsold", {}) | dict.fromkeys(() if state in {"ready", "later"} else ("signal", "QQQ") if state == "no_prices" else ("signal",), "")
                     self.last_cycle = {
                         "status": str(result.get("status", "COMPLETED")),
                         "submitted": result.get("submitted") is True,
@@ -604,7 +660,9 @@ class BrokerSessionRuntime:
                         # Kept until the next order, so that a desktop that asks rarely still sees it.
                         "order": engine.last_order,
                         "holdings": ledger.inventory(scope.account_number),
-                        "unread_since": (unread or now) if result.get("status") == "READ_UNAVAILABLE" else None,
+                        "unread_since": (before.get("unread_since") or now) if unread else None,
+                        # What has been missing, since when and why: a way to sell a holding, a price of QQQ, a signal of the rule.
+                        "without": without if unread else {name: [without.get(name, [now])[0], cause] for name, cause in lacks.items()},
                     }
 
                 await run_cycles(

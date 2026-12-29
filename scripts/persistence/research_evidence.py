@@ -11,7 +11,6 @@ from grande_alpha.research.evidence_contract import (
 
 from .validation import (
     _passing_holdout_metrics,
-    _valid_provenance_record,
     _valid_quality_record,
     _valid_risk_envelope,
 )
@@ -94,8 +93,6 @@ class ResearchEvidenceMethods:
                     "Live-review eligibility is blocked until non-cash replay and runtime "
                     "share the certified sizing contract"
                 )
-            if not _valid_provenance_record(provenance_hash, provenance, dataset_hash):
-                raise ValueError("Live-review eligibility requires exact runtime-observation provenance")
         with self.transaction():
             cursor = self._connection.execute(
                 """INSERT INTO research_promotions(
@@ -104,7 +101,7 @@ class ResearchEvidenceMethods:
                     provenance_hash,provenance_json
                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
-                    self._store._now().isoformat(),
+                    self._now().isoformat(),
                     dataset_hash,
                     strategy_fingerprint,
                     policy_version,
@@ -119,7 +116,7 @@ class ResearchEvidenceMethods:
                 ),
             )
             promotion_id = int(cursor.lastrowid)
-        self._store.receipt(
+        self.receipt(
             "research_promotion",
             f"Research evidence result: {status}",
             {

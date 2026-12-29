@@ -8,14 +8,11 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 
-from grande_alpha.domain.market_models import EXACT_QUOTE_VALIDATOR_VERSION, Bar, Quote
+from grande_alpha.domain.market_models import Bar
 
 INTERVAL_SECONDS = {"5s": 5, "1m": 60, "5m": 300, "15m": 900, "60m": 3600, "1d": 86400}
-RUNTIME_OBSERVATION_SCHEMA = "grande_runtime_quote_v2"
-RUNTIME_ANALYSIS_PRICE_SEMANTICS = "qqq_bid_ask_mid_ohlc"
-RUNTIME_EXECUTION_PRICE_SEMANTICS = "causal_target_bid_ask"
-RUNTIME_VOLUME_SEMANTICS = "absent"
-RUNTIME_REQUIRED_SYMBOLS = ("QQQ", "TQQQ", "SQQQ")
+REQUIRED_SYMBOLS = ("QQQ", "TQQQ", "SQQQ")
+# Written by versions that recorded quotes, and part of the digest of every saved history file.
 RUNTIME_PROVENANCE_FIELDS = frozenset(
     {
         "observation_schema",
@@ -86,13 +83,9 @@ class DataProvenance:
                 output_seconds = int(self.bar_interval[:-1])
         except (TypeError, ValueError):
             return False
-        source_content_bound = (
-            self.source_kind == "imported_manifest" and _is_sha256(self.csv_sha256)
-        ) or (
-            self.source_kind == "grande_runtime_quote_trace" and _is_sha256(self.source_trace_sha256)
-        )
         return bool(
-            source_content_bound
+            self.source_kind == "imported_manifest"
+            and _is_sha256(self.csv_sha256)
             and self.manifest_version == 1
             and self.observed_data
             and not self.synthetic_or_interpolated
@@ -116,26 +109,6 @@ class DataProvenance:
             and self.market_hours in {"regular_hours", "extended_hours", "all_day_hours"}
             and _is_sha256(self.manifest_hash)
             and _is_sha256(self.canonical_dataset_hash)
-        )
-
-    @property
-    def runtime_observation_eligible(self) -> bool:
-        """Whether source identity and semantics match the live causal observation path."""
-
-        return bool(
-            self.evidence_eligible
-            and self.source_kind == "grande_runtime_quote_trace"
-            and self.observation_schema == RUNTIME_OBSERVATION_SCHEMA
-            and self.analysis_price_semantics == RUNTIME_ANALYSIS_PRICE_SEMANTICS
-            and self.execution_price_semantics == RUNTIME_EXECUTION_PRICE_SEMANTICS
-            and self.volume_semantics == RUNTIME_VOLUME_SEMANTICS
-            and self.validator_profile == "exact_execution_quotes"
-            and self.validator_version == EXACT_QUOTE_VALIDATOR_VERSION
-            and self.validator_max_age_seconds is not None
-            and 0 < self.validator_max_age_seconds <= 8.0
-            and self.validator_max_skew_seconds is not None
-            and 0 < self.validator_max_skew_seconds
-            <= min(5.0, self.validator_max_age_seconds)
         )
 
     @property
@@ -178,11 +151,6 @@ class ReplayFrame:
     qqq: Bar
     tqqq: Bar
     sqqq: Bar
-    causal_timestamp: datetime | None = None
-    qqq_quote: Quote | None = None
-    tqqq_quote: Quote | None = None
-    sqqq_quote: Quote | None = None
-    stream_id: str = ""
 
     def bar_for_alias(self, alias: str) -> Bar:
         if alias == "TQQQS":
@@ -190,37 +158,6 @@ class ReplayFrame:
         if alias == "SQQQS":
             return self.sqqq
         raise ValueError(f"Unknown sandbox alias: {alias}")
-
-    @property
-    def has_exact_runtime_observation(self) -> bool:
-        quotes = (self.qqq_quote, self.tqqq_quote, self.sqqq_quote)
-        if self.causal_timestamp is None or any(quote is None for quote in quotes):
-            return False
-        assert all(quote is not None for quote in quotes)
-        return bool(
-            tuple(quote.symbol for quote in quotes if quote is not None) == RUNTIME_REQUIRED_SYMBOLS
-            and all(quote.book_timestamp is not None for quote in quotes if quote is not None)
-            and self.causal_timestamp
-            == max(
-                quote.latest_book_timestamp
-                for quote in quotes
-                if quote is not None and quote.latest_book_timestamp is not None
-            )
-            and self.causal_timestamp > self.qqq.start
-            and bool(self.stream_id.strip())
-        )
-
-    def runtime_quotes(self) -> dict[str, Quote]:
-        if not self.has_exact_runtime_observation:
-            raise ValueError("Replay frame has no exact runtime quote observation")
-        assert self.qqq_quote is not None
-        assert self.tqqq_quote is not None
-        assert self.sqqq_quote is not None
-        return {
-            "QQQ": self.qqq_quote,
-            "TQQQ": self.tqqq_quote,
-            "SQQQ": self.sqqq_quote,
-        }
 
 
 @dataclass(frozen=True)
@@ -254,18 +191,6 @@ class HistoricalBundle:
             and self.provenance.canonical_dataset_hash == self.dataset_hash
             and self.provenance.bar_interval == self.interval
             and self.provenance.market_hours == self.market_hours
-        )
-
-    @property
-    def runtime_observation_parity_eligible(self) -> bool:
-        return bool(
-            self.provenance is not None
-            and self.provenance.runtime_observation_eligible
-            and self.provenance.canonical_dataset_hash == self.dataset_hash
-            and self.provenance.bar_interval == self.interval
-            and self.provenance.market_hours == self.market_hours
-            and self.frames
-            and all(frame.has_exact_runtime_observation for frame in self.frames)
         )
 
 

@@ -28,7 +28,7 @@ from grande_alpha.research.evidence_contract import (
     MIN_TOTAL_EVIDENCE_SESSIONS,
 )
 from grande_alpha.research.historical_models import (
-    RUNTIME_REQUIRED_SYMBOLS,
+    REQUIRED_SYMBOLS,
     HistoricalBundle,
 )
 from grande_alpha.research.historical_source import load_csv_history_bytes
@@ -196,7 +196,7 @@ def _manifest_checks(
         )
     )
     scope_ok = (
-        manifest.get("symbols") == list(RUNTIME_REQUIRED_SYMBOLS)
+        manifest.get("symbols") == list(REQUIRED_SYMBOLS)
         and manifest.get("bar_interval") == bundle.interval == target_interval
         and manifest.get("timestamp_timezone") == "UTC"
         and manifest.get("timestamp_semantics") == "bar_start"
@@ -267,7 +267,7 @@ def audit_bundle(
     reference = now or utc_now()
     age_days = (reference - bundle.end).total_seconds() / 86_400
     aligned_symbols = all(
-        (frame.qqq.symbol, frame.tqqq.symbol, frame.sqqq.symbol) == RUNTIME_REQUIRED_SYMBOLS
+        (frame.qqq.symbol, frame.tqqq.symbol, frame.sqqq.symbol) == REQUIRED_SYMBOLS
         for frame in bundle.frames
     )
     provenance = bundle.provenance
@@ -341,7 +341,7 @@ def audit_bundle(
             and set(inspection.headers)
             == {"timestamp", "symbol", "open", "high", "low", "close", "volume", "market_hours"}
             and len(inspection.headers) == 8
-            and set(inspection.symbols) == set(RUNTIME_REQUIRED_SYMBOLS)
+            and set(inspection.symbols) == set(REQUIRED_SYMBOLS)
             and inspection.market_hours == (bundle.market_hours,)
         )
         checks.append(

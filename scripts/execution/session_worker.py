@@ -202,11 +202,12 @@ class SessionWorker:
             asyncio.get_running_loop().call_later(5, self._finished, task, generation)
             return
         self._task = None
+        told = failure_text("live session", error) if error is not None else ""  # It also writes worker.log.
         if state.running or state.generation != generation + 1:
             # Stop or a newer review/start already superseded this runner.
             return
-        if error is not None:
-            self._last_error = failure_text("live session", error)
+        if error is not None and ended_itself:
+            self._last_error = told
             self._phase = "Error"
         elif task.cancelled() and ended_itself:
             self._last_error = "The approval, its time window or the account lease ended during a check"
@@ -231,7 +232,7 @@ class SessionWorker:
         except Exception as error:
             self.control.stop()
             self._phase = "Recovery blocked"
-            self._last_error = str(error)
+            self._last_error = failure_text("recovery", error)
 
     async def stop(self) -> dict:
         self._stopping += 1
@@ -246,10 +247,8 @@ class SessionWorker:
                 await self.runtime.stop_research()
             self._phase = "Stopped"
             if task is not None and not task.done():
-                try:
+                with contextlib.suppress(asyncio.CancelledError, Exception):  # How it ended is told by _finished.
                     await asyncio.wait_for(task, timeout=5)
-                except (asyncio.CancelledError, TimeoutError):
-                    pass
             return self.status()
         finally:
             self._stopping -= 1

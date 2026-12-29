@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="background">#07101B</color>
-    <style name="App" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/background</item>
-    </style>
+    <color name="sky">#92C0D9</color>
+    <style name="Dialogs" parent="android:Theme.Material.NoActionBar" />
 </resources>

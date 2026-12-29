@@ -10,7 +10,7 @@ from typing import Any
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.research.historical_models import (
     INTERVAL_SECONDS,
-    RUNTIME_REQUIRED_SYMBOLS,
+    REQUIRED_SYMBOLS,
     DataProvenance,
 )
 
@@ -84,7 +84,7 @@ def manifest_template(target_interval: str = "5s") -> dict[str, Any]:
         "redistribution_permitted": False,
         "observed_data": True,
         "synthetic_or_interpolated": False,
-        "symbols": list(RUNTIME_REQUIRED_SYMBOLS),
+        "symbols": list(REQUIRED_SYMBOLS),
         "bar_interval": target_interval,
         "source_resolution_seconds": seconds,
         "construction_method": "provider_native",

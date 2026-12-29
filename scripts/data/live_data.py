@@ -9,23 +9,24 @@ from __future__ import annotations
 
 import contextlib
 import sqlite3
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from grande_alpha.domain.clock import utc_now
-from grande_alpha.domain.policy import session_bounds
 from grande_alpha.execution.read_retry import read_with_backoff
-from grande_alpha.strategy.base import MAX_SAMPLES, RISK_WINDOW
+from grande_alpha.strategy.base import MAX_SAMPLES, MIN_SPAN, RISK_WINDOW, WAITS
 from grande_alpha.strategy.market import MarketHistory, market_input
-from grande_alpha.strategy.mixed_portfolio import ETFS
+from grande_alpha.strategy.mixed_portfolio import ETFS, MAX_BLIND_HOLD_MINUTES, MAX_WARMING_HOLD_MINUTES
 from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, StrategyProfile
-from grande_alpha.strategy.stream import FUNDS, QuoteStream
+from grande_alpha.strategy.stream import FUNDS, QuoteStream, previous_close
 
 
 class LiveDataService:
     def __init__(self, path: Path, broker, earnings, scope, policy, thresholds,
-                 *, earnings_client=None, strategy: StrategyProfile = DEFAULT_LIVE_STRATEGY):
+                 *, earnings_client=None, strategy: StrategyProfile = DEFAULT_LIVE_STRATEGY,
+                 blind_minutes: Callable[[], dict[str, float]] = dict):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
@@ -42,7 +43,10 @@ class LiveDataService:
         self.scope, self.policy, self.thresholds = scope, policy, thresholds
         self.earnings_client = earnings_client
         self.strategy = strategy
+        self.blind_minutes = blind_minutes  # What the engine holds without a signal, and for how long.
         self.stream = QuoteStream(strategy)
+        # From the open to the first signal: the price history takes half an hour for every rule.
+        self.warmup_minutes = max(int(MIN_SPAN.total_seconds() // 60), strategy.warmup_minutes)
 
     def close(self) -> None:
         self.db.close()
@@ -60,21 +64,40 @@ class LiveDataService:
         return history
 
     def _restore_bars(self, at: datetime) -> None:
-        # Stream only the preceding closing bucket and today's observations.
-        # Previously running with a different profile cannot transfer indicator state.
-        opened, _ = session_bounds(at, "regular_hours")
-        prior = self.db.execute(
-            "SELECT quote_at FROM quote_samples WHERE symbol='QQQ' AND quote_at<? "
-            "AND spread_bps<=? ORDER BY quote_at DESC LIMIT 1",
-            (opened.astimezone(UTC).isoformat(), self.policy.max_spread_bps),
-        ).fetchone()
-        start = prior[0] if prior else opened.astimezone(UTC).isoformat()
-        for stamp, mid in self.db.execute(
-            "SELECT quote_at,mid FROM quote_samples WHERE symbol='QQQ' AND quote_at>=? AND quote_at<? "
-            "AND spread_bps<=? ORDER BY quote_at",
-            (start, at.astimezone(UTC).isoformat(), self.policy.max_spread_bps),
+        # Stream only the preceding closing bar, the prices it may still repeat, and today's observations. The stream itself
+        # leaves out prices after the bell. Previously running with a different profile cannot transfer indicator state.
+        start = (previous_close(at) - self.stream.step - self.stream.oldest).astimezone(UTC).isoformat()
+        history = MarketHistory()
+        for stamp, mid, spread in self.db.execute(
+            "SELECT quote_at,mid,spread_bps FROM quote_samples WHERE symbol='QQQ' AND quote_at>=? AND quote_at<? ORDER BY quote_at",
+            (start, at.astimezone(UTC).isoformat()),
         ):
-            self.stream.observe(datetime.fromisoformat(stamp), mid)
+            seen = datetime.fromisoformat(stamp)
+            history.add(seen, mid, spread, self.policy.max_spread_bps)
+            if history.points:
+                priced_at, good = history.points[-1]
+                self.stream.observe(seen, good, priced_at)
+
+    def _rule_state(self, qqq, history: MarketHistory, signal, warming: set[str]) -> tuple[str, str]:
+        """What the owner has to know when the rule gives no signal or cannot buy yet, and why."""
+        if qqq is None:
+            return "no_prices", "No fresh QQQ price"
+        if waits := self.stream.waits(qqq.latest_book_timestamp):
+            blind = self.blind_minutes()
+            for symbol in ETFS & blind.keys():
+                left = (MAX_WARMING_HOLD_MINUTES if symbol in warming else MAX_BLIND_HOLD_MINUTES) - int(blind[symbol])
+                when = f"within {left} minute{'s' if left > 1 else ''} without a signal" if left > 0 else "now"
+                waits = waits.replace(WAITS, f"{symbol} will be sold {when}")
+            return "not_today", waits
+        if qqq.spread_bps > self.policy.max_spread_bps and (
+                signal is None if history.ready else not history.collecting(qqq.latest_book_timestamp)):
+            return "no_prices", "The QQQ quote is too wide"
+        if not history.ready:
+            return "collecting", "Collecting 30 minutes of prices"
+        if signal is None or not signal.ready:
+            return "warming", signal.reason if signal else "Waiting for the next complete bar"
+        later = getattr(self.stream.rule, "later", "")
+        return "later" if later else "ready", later
 
     async def snapshot(self) -> dict:
         symbols = sorted(set(self.scope.allowed_symbols) | {"QQQ"})
@@ -117,8 +140,12 @@ class LiveDataService:
         market, signal = market_input(self.stream, history, qqq, now, self.policy)
         if FUNDS.get(market["regime"]) in ETFS - set(self.scope.allowed_symbols):
             market["regime"] = "neutral"  # The fund for this move is not approved, so hold neither.
-        ready = market["regime"] != "unavailable"
-        warming = set(ETFS) if not ready and history.collecting(now) else set()
+        collecting = history.collecting(now)
+        history_ready = history.ready
+        funds = ETFS & set(self.scope.allowed_symbols)  # Without one, nobody waits for the rule.
+        collecting_prices = bool(qqq and funds and collecting and not history_ready)
+        warming = set(ETFS) if market["regime"] == "unavailable" and collecting else set()
+        rule_state, rule_note = self._rule_state(qqq, history, signal, warming) if funds else ("", "")
         events = []
         missing = []
         theses = dict.fromkeys(self.scope.allowed_symbols, False) | dict.fromkeys(ETFS, True)
@@ -170,11 +197,12 @@ class LiveDataService:
         }
         return {"request": request,
                 "theses": theses,
-                "coverage": {"market_history_ready": ready,
+                "coverage": {"market_history_ready": bool(qqq and history_ready),
+                             "rule_state": rule_state, "rule_note": rule_note, "warmup_minutes": self.warmup_minutes,
                              "strategy": self.strategy.label,
                              "strategy_fingerprint": self.strategy.fingerprint,
                              "signal": signal.reason if signal else "Waiting for fresh QQQ data",
-                             "collecting_prices": bool(qqq and ETFS & set(request["warming_up"]) & set(self.scope.allowed_symbols)),
+                             "collecting_prices": collecting_prices,
                              "stock_events": len(events), "stock_risk": len(risk),
                              "earnings_observations": observation_coverage,
                              "clock_slow": clock_slow, "missing": sorted(set(missing))}}

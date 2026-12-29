@@ -92,9 +92,6 @@ class Broker(ABC):
     @abstractmethod
     async def place_order(self, account_number: str, intent: OrderIntent) -> BrokerOrder: ...
 
-    @abstractmethod
-    async def cancel_order(self, account_number: str, order_id: str) -> bool: ...
-
 
 class ReadOnlyBroker(Broker):
     """Read-only broker facade used by diagnostics and safe readiness checks."""
@@ -133,6 +130,3 @@ class ReadOnlyBroker(Broker):
 
     async def place_order(self, account_number: str, intent: OrderIntent) -> BrokerOrder:
         raise BrokerError("Read-only broker facade blocks order placement")
-
-    async def cancel_order(self, account_number: str, order_id: str) -> bool:
-        raise BrokerError("Read-only broker facade blocks order cancellation")

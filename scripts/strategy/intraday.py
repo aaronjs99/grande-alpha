@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+from datetime import datetime
 from functools import lru_cache
 
-from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.market_models import Bar, Regime, Signal
 from grande_alpha.domain.policy import EASTERN
 
-from .base import StrategyConfig
+from .base import WAITS, StrategyConfig
+
+# Minutes after midnight in New York.
+OPEN = 9 * 60 + 30
+HALF_HOUR = OPEN + 30
+LATER = "This rule only buys in the last half hour"
 
 
 @lru_cache(maxsize=64)
@@ -16,49 +21,51 @@ def _close_minute(day) -> int:
     return hours[1].hour * 60 + hours[1].minute if hours else 0
 
 
+def _minute(moment: datetime) -> int:
+    local = moment.astimezone(EASTERN)
+    return local.hour * 60 + local.minute
+
+
+def _closing_window(bar: Bar) -> bool:
+    close = _close_minute(bar.start.astimezone(EASTERN).date())
+    return close - 30 <= _minute(bar.start) < close
+
+
+def _direction(return_bps: float, threshold: float) -> Regime:
+    return Regime.BULLISH if return_bps >= threshold else Regime.BEARISH if return_bps <= -threshold else Regime.FLAT
+
+
 class CloseMomentumStrategy:
     """Trades only the closing window using the completed rest-of-day QQQ return."""
 
     def __init__(self, config: StrategyConfig) -> None:
         config.validate()
         self.config = config
-        self.session_date = None
-        self.session_open: float | None = None
-        self.last_signal = Signal(Regime.FLAT, 0.0, "Waiting for closing window")
-
-    def on_bar(self, bar: Bar) -> Signal:
-        local = bar.start.astimezone(EASTERN)
-        if self.session_date != local.date():
-            self.session_date = local.date()
-            self.session_open = bar.open if (local.hour, local.minute) == (9, 30) else None
-        if self.session_open is None:
-            self.last_signal = Signal(Regime.FLAT, 0, "Session open unavailable", bar.start, ready=False)
-            return self.last_signal
-        minute = local.hour * 60 + local.minute
-        close = _close_minute(local.date())
-        if not close - 30 <= minute < close:
-            regime = Regime.FLAT
-            return_bps = (bar.close / self.session_open - 1.0) * 10_000
-            reason = f"Closing window inactive; rest-of-day return {return_bps:+.1f} bps"
-            confidence = 0.0
-        else:
-            return_bps = (bar.close / self.session_open - 1.0) * 10_000
-            threshold = self.config.close_momentum_bps
-            if return_bps >= threshold:
-                regime = Regime.BULLISH
-            elif return_bps <= -threshold:
-                regime = Regime.BEARISH
-            else:
-                regime = Regime.FLAT
-            confidence = min(1.0, abs(return_bps) / max(threshold * 4.0, 1.0))
-            reason = f"QQQ rest-of-day return {return_bps:+.1f} bps in closing window"
-        self.last_signal = Signal(regime, confidence, reason, timestamp=bar.start)
-        return self.last_signal
+        self.reset()
 
     def reset(self) -> None:
-        self.session_date = None
-        self.session_open = None
-        self.last_signal = Signal(Regime.FLAT, 0.0, "Strategy reset", timestamp=utc_now())
+        self.waits = self.later = ""
+        self.session_open: float | None = None
+
+    def on_gap(self, since: datetime) -> None:
+        """The opening price is known or missed for good; a later hole changes neither."""
+
+    def warmup_minutes(self, step: int) -> int:
+        return step
+
+    def on_bar(self, bar: Bar) -> Signal:
+        if _minute(bar.start) == OPEN:
+            self.session_open = bar.open
+        self.waits = "" if self.session_open is not None else f"Missed the opening price. {WAITS}"
+        if self.waits:
+            return Signal(Regime.FLAT, 0.0, self.waits, bar.start, ready=False)
+        return_bps = (bar.close / self.session_open - 1.0) * 10_000
+        self.later = "" if _closing_window(bar) else LATER
+        if self.later:
+            return Signal(Regime.FLAT, 0.0, f"Closing window inactive; rest-of-day return {return_bps:+.1f} bps", bar.start)
+        threshold = self.config.close_momentum_bps
+        return Signal(_direction(return_bps, threshold), min(1.0, abs(return_bps) / max(threshold * 4.0, 1.0)),
+                      f"QQQ rest-of-day return {return_bps:+.1f} bps in closing window", bar.start)
 
 
 class FirstHalfHourMomentumStrategy:
@@ -67,60 +74,49 @@ class FirstHalfHourMomentumStrategy:
     def __init__(self, config: StrategyConfig) -> None:
         config.validate()
         self.config = config
+        self.reset()
+
+    def reset(self) -> None:
+        self.waits = self.later = ""
         self.session_date = None
         self.previous_close: float | None = None
         self.first_half_hour_close: float | None = None
         self.last_session_mark: float | None = None
-        self.last_signal = Signal(Regime.FLAT, 0.0, "Waiting for first-half-hour evidence")
-
-    def on_bar(self, bar: Bar) -> Signal:
-        local = bar.start.astimezone(EASTERN)
-        if self.session_date != local.date():
-            if self.session_date is not None:
-                self.previous_close = self.last_session_mark
-            self.session_date = local.date()
-            self.first_half_hour_close = None
-        minute = local.hour * 60 + local.minute
-        if 9 * 60 + 30 <= minute < 10 * 60:
-            self.first_half_hour_close = bar.close
-        self.last_session_mark = bar.close
-
-        close = _close_minute(local.date())
-        active = close - 30 <= minute < close
-        if self.previous_close is None or self.first_half_hour_close is None:
-            regime, confidence = Regime.FLAT, 0.0
-            reason = "Prior close or completed first half-hour is unavailable"
-        else:
-            return_bps = (self.first_half_hour_close / self.previous_close - 1.0) * 10_000
-            threshold = self.config.close_momentum_bps
-            if not active:
-                regime, confidence = Regime.FLAT, 0.0
-                reason = f"Last-half-hour window inactive; first-half-hour return {return_bps:+.1f} bps"
-            elif return_bps >= threshold:
-                regime = Regime.BULLISH
-                confidence = min(1.0, abs(return_bps) / max(threshold * 4.0, 1.0))
-                reason = f"First-half-hour QQQ return {return_bps:+.1f} bps predicts closing direction"
-            elif return_bps <= -threshold:
-                regime = Regime.BEARISH
-                confidence = min(1.0, abs(return_bps) / max(threshold * 4.0, 1.0))
-                reason = f"First-half-hour QQQ return {return_bps:+.1f} bps predicts closing direction"
-            else:
-                regime, confidence = Regime.FLAT, 0.0
-                reason = f"First-half-hour QQQ return {return_bps:+.1f} bps is below threshold"
-        self.last_signal = Signal(regime, confidence, reason, timestamp=bar.start,
-                                  ready=self.previous_close is not None and self.first_half_hour_close is not None)
-        return self.last_signal
 
     def new_session(self) -> None:
-        # The first new bar rolls the last mark into previous_close.
-        pass
+        """The last bar was the closing bar of the session before."""
+        mark = self.last_session_mark
+        self.reset()
+        self.previous_close = mark
 
-    def reset(self) -> None:
-        self.session_date = None
-        self.previous_close = None
-        self.first_half_hour_close = None
-        self.last_session_mark = None
-        self.last_signal = Signal(Regime.FLAT, 0.0, "Strategy reset", timestamp=utc_now())
+    def on_gap(self, since: datetime) -> None:
+        if _minute(since) < HALF_HOUR:
+            self.first_half_hour_close = None  # Until a later bar before 10:00 brings a newer price.
+
+    def warmup_minutes(self, step: int) -> int:
+        return 30 + step
+
+    def on_bar(self, bar: Bar) -> Signal:
+        day, minute = bar.start.astimezone(EASTERN).date(), _minute(bar.start)
+        if self.session_date != day:
+            if self.session_date is not None:
+                self.new_session()
+            self.session_date = day
+        if OPEN <= minute < HALF_HOUR:
+            self.first_half_hour_close = bar.close
+        self.last_session_mark = bar.close
+        self.waits = (f"No price from the last close. {WAITS}" if self.previous_close is None else
+                      f"Missed the price at 10:00. {WAITS}" if minute >= HALF_HOUR and self.first_half_hour_close is None else "")
+        if self.waits or minute < HALF_HOUR:
+            return Signal(Regime.FLAT, 0.0, self.waits or "Waiting for the price at 10:00", bar.start, ready=False)
+        return_bps = (self.first_half_hour_close / self.previous_close - 1.0) * 10_000
+        self.later = "" if _closing_window(bar) else LATER
+        if self.later:
+            return Signal(Regime.FLAT, 0.0, f"Last-half-hour window inactive; first-half-hour return {return_bps:+.1f} bps", bar.start)
+        threshold = self.config.close_momentum_bps
+        regime = _direction(return_bps, threshold)
+        return Signal(regime, 0.0 if regime is Regime.FLAT else min(1.0, abs(return_bps) / max(threshold * 4.0, 1.0)),
+                      f"First-half-hour QQQ return {return_bps:+.1f} bps", bar.start)
 
 
 class OpeningRangeBreakoutStrategy:
@@ -129,46 +125,38 @@ class OpeningRangeBreakoutStrategy:
     def __init__(self, config: StrategyConfig) -> None:
         config.validate()
         self.config = config
-        self.session_date = None
-        self.range_high: float | None = None
-        self.range_low: float | None = None
-        self.last_signal = Signal(Regime.FLAT, 0.0, "Building opening range")
-
-    def on_bar(self, bar: Bar) -> Signal:
-        local = bar.start.astimezone(EASTERN)
-        if self.session_date != local.date():
-            self.session_date = local.date()
-            self.range_high = None
-            self.range_low = None
-        minute = local.hour * 60 + local.minute
-        open_minute = 9 * 60 + 30
-        cutoff = open_minute + self.config.opening_range_minutes
-        if minute == open_minute or (open_minute < minute < cutoff and self.range_high is not None):
-            self.range_high = bar.high if self.range_high is None else max(self.range_high, bar.high)
-            self.range_low = bar.low if self.range_low is None else min(self.range_low, bar.low)
-            regime, confidence, reason = Regime.FLAT, 0.0, "Building completed-bar opening range"
-        elif self.range_high is None or self.range_low is None or minute >= _close_minute(local.date()):
-            regime, confidence, reason = Regime.FLAT, 0.0, "Opening range unavailable"
-        else:
-            buffer = self.config.breakout_buffer_bps / 10_000
-            upper = self.range_high * (1.0 + buffer)
-            lower = self.range_low * (1.0 - buffer)
-            if bar.close > upper:
-                regime = Regime.BULLISH
-                distance_bps = (bar.close / upper - 1.0) * 10_000
-            elif bar.close < lower:
-                regime = Regime.BEARISH
-                distance_bps = (lower / bar.close - 1.0) * 10_000
-            else:
-                regime = Regime.FLAT
-                distance_bps = 0.0
-            confidence = min(1.0, distance_bps / max(self.config.breakout_buffer_bps * 4.0, 1.0))
-            reason = f"QQQ opening range {self.range_low:.2f}-{self.range_high:.2f}; close {bar.close:.2f}"
-        self.last_signal = Signal(regime, confidence, reason, timestamp=bar.start, ready=self.range_high is not None)
-        return self.last_signal
+        self.cutoff = OPEN + config.opening_range_minutes
+        self.reset()
 
     def reset(self) -> None:
-        self.session_date = None
-        self.range_high = None
-        self.range_low = None
-        self.last_signal = Signal(Regime.FLAT, 0.0, "Strategy reset", timestamp=utc_now())
+        self.waits = ""
+        self.range_high: float | None = None
+        self.range_low: float | None = None
+
+    def on_gap(self, since: datetime) -> None:
+        if _minute(since) < self.cutoff:
+            self.range_high = self.range_low = None
+
+    def warmup_minutes(self, step: int) -> int:
+        return self.config.opening_range_minutes + step
+
+    def on_bar(self, bar: Bar) -> Signal:
+        minute = _minute(bar.start)
+        if minute == OPEN:
+            self.range_high, self.range_low = bar.high, bar.low
+        elif OPEN < minute < self.cutoff and self.range_high is not None:
+            self.range_high, self.range_low = max(self.range_high, bar.high), min(self.range_low, bar.low)
+        self.waits = f"Missed part of the opening range. {WAITS}" if minute >= OPEN and self.range_high is None else ""
+        if self.range_high is None or minute < self.cutoff:
+            return Signal(Regime.FLAT, 0.0, self.waits or "Building the opening range", bar.start, ready=False)
+        if minute >= _close_minute(bar.start.astimezone(EASTERN).date()):
+            return Signal(Regime.FLAT, 0.0, "The regular session is over", bar.start)
+        buffer = self.config.breakout_buffer_bps / 10_000
+        upper, lower = self.range_high * (1.0 + buffer), self.range_low * (1.0 - buffer)
+        regime, distance_bps = Regime.FLAT, 0.0
+        if bar.close > upper:
+            regime, distance_bps = Regime.BULLISH, (bar.close / upper - 1.0) * 10_000
+        elif bar.close < lower:
+            regime, distance_bps = Regime.BEARISH, (lower / bar.close - 1.0) * 10_000
+        return Signal(regime, min(1.0, distance_bps / max(self.config.breakout_buffer_bps * 4.0, 1.0)),
+                      f"QQQ opening range {self.range_low:.2f}-{self.range_high:.2f}; close {bar.close:.2f}", bar.start)

@@ -96,26 +96,6 @@ def promotion_report(
             "Manifest-bound observed market history with attested research rights; source labels are ignored",
         ),
         PromotionGate(
-            "Exact runtime observation schema",
-            (
-                bundle.runtime_observation_parity_eligible
-                and base_result.runtime_observation_replay
-            ),
-            (
-                f"schema={bundle.provenance.observation_schema}; "
-                f"analysis={bundle.provenance.analysis_price_semantics}; "
-                f"execution={bundle.provenance.execution_price_semantics}; "
-                f"volume={bundle.provenance.volume_semantics}; "
-                f"schema_exact={bundle.runtime_observation_parity_eligible}; "
-                f"evaluated_by_exact_engine={base_result.runtime_observation_replay}"
-                if bundle.provenance is not None
-                else "No machine-readable runtime quote provenance"
-            ),
-            "Provenance-bound GRANDE runtime quote trace evaluated by the exact causal replay "
-            "engine: QQQ bid/ask-mid bars and the first later synchronized TQQQ/SQQQ venue "
-            "bid/ask batch; generic OHLCV or generic bar replay is insufficient",
-        ),
-        PromotionGate(
             "Trading-session coverage",
             session_covered,
             f"dataset={bundle.market_hours}; strategy={base_config.market_hours}",
@@ -158,7 +138,7 @@ def promotion_report(
             "Runtime sizing parity",
             RUNTIME_SIZING_PARITY_CERTIFIED or zero_cash_exposure,
             (
-                "Certified immutable execution contract shared by replay, shadow, and runtime"
+                "Certified immutable execution contract shared by replay and runtime"
                 if RUNTIME_SIZING_PARITY_CERTIFIED
                 else "Cash candidate had zero fills and zero exposure"
                 if zero_cash_exposure
@@ -169,7 +149,7 @@ def promotion_report(
                     else "Live trading decides, sizes, fills and exits differently from the replay"
                 )
             ),
-            "Replay, shadow, and runtime share the exact immutable execution contract; until "
+            "Replay and runtime share the exact immutable execution contract; until "
             "certified, only a zero-fill, zero-exposure cash candidate can pass this gate",
         ),
         PromotionGate(
@@ -230,11 +210,11 @@ def promotion_report(
             "Ending flat",
             base_result.ending_position is None and base_forced_flatten_count == 0,
             (
-                f"No open position; {base_forced_flatten_count} bypassed EOD flatten(s)"
+                f"No open position; {base_forced_flatten_count} forced sales at the close"
                 if base_result.ending_position is None
                 else base_result.ending_position
             ),
-            "Replay ends flat without a forced, execution-failure-bypassing EOD flatten",
+            "Replay ends flat without a forced sale at the close",
         ),
     ]
     if walk is None:
@@ -313,9 +293,9 @@ def promotion_report(
                 f"{holdout_result.round_trips} trades; PF {holdout_result.profit_factor:.2f}; "
                 f"expectancy ${holdout_result.expectancy:+.4f}; "
                 f"DD {holdout_result.max_drawdown_pct:.2f}%; "
-                f"{holdout_forced_flatten_count} bypassed EOD flatten(s)",
+                f"{holdout_forced_flatten_count} forced sales at the close",
                 "Positive at 3x costs, at least 5 trades, PF 1.10, positive expectancy, "
-                "drawdown at most 5%, and ending flat without a bypassed EOD flatten",
+                "drawdown at most 5%, and ending flat without a forced sale at the close",
             )
         )
     status = "LIVE_REVIEW_ELIGIBLE" if all(gate.passed for gate in gates) else "SHADOW_ONLY"

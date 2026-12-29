@@ -9,7 +9,7 @@ from threading import Event
 from typing import Any
 
 from grande_alpha.configuration.atomic_files import open_pending
-from grande_alpha.domain.market_models import Bar, Quote
+from grande_alpha.domain.market_models import Bar
 from grande_alpha.research.historical import assess_quality
 from grande_alpha.research.historical_models import (
     RUNTIME_PROVENANCE_FIELDS,
@@ -45,48 +45,6 @@ def _bar_from_dict(raw: dict[str, Any]) -> Bar:
     )
 
 
-def _quote_dict(quote: Quote | None) -> dict[str, Any] | None:
-    if quote is None:
-        return None
-    return {
-        "symbol": quote.symbol,
-        "bid": quote.bid,
-        "ask": quote.ask,
-        "last": quote.last,
-        "timestamp": quote.timestamp.isoformat(),
-        "bid_timestamp": (
-            quote.bid_timestamp.isoformat() if quote.bid_timestamp is not None else None
-        ),
-        "ask_timestamp": (
-            quote.ask_timestamp.isoformat() if quote.ask_timestamp is not None else None
-        ),
-    }
-
-
-def _quote_from_dict(raw: dict[str, Any] | None) -> Quote | None:
-    if raw is None:
-        return None
-    quote = Quote(
-        symbol=str(raw["symbol"]),
-        bid=float(raw["bid"]),
-        ask=float(raw["ask"]),
-        last=float(raw["last"]),
-        timestamp=datetime.fromisoformat(str(raw["timestamp"])).astimezone(UTC),
-        bid_timestamp=(
-            datetime.fromisoformat(str(raw["bid_timestamp"])).astimezone(UTC)
-            if raw.get("bid_timestamp") is not None
-            else None
-        ),
-        ask_timestamp=(
-            datetime.fromisoformat(str(raw["ask_timestamp"])).astimezone(UTC)
-            if raw.get("ask_timestamp") is not None
-            else None
-        ),
-    )
-    quote.validate()
-    return quote
-
-
 def save_bundle(bundle: HistoricalBundle, path: Path, *, cancelled: Event | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -111,13 +69,6 @@ def save_bundle(bundle: HistoricalBundle, path: Path, *, cancelled: Event | None
                     "qqq": _bar_dict(frame.qqq),
                     "tqqq": _bar_dict(frame.tqqq),
                     "sqqq": _bar_dict(frame.sqqq),
-                    "causal_timestamp": (
-                        frame.causal_timestamp.isoformat() if frame.causal_timestamp is not None else None
-                    ),
-                    "qqq_quote": _quote_dict(frame.qqq_quote),
-                    "tqqq_quote": _quote_dict(frame.tqqq_quote),
-                    "sqqq_quote": _quote_dict(frame.sqqq_quote),
-                    "stream_id": frame.stream_id,
                 }
                 json.dump(row, output, separators=(",", ":"), allow_nan=False)
             output.write("]}")
@@ -131,41 +82,35 @@ def save_bundle(bundle: HistoricalBundle, path: Path, *, cancelled: Event | None
 
 
 def load_bundle(path: Path) -> HistoricalBundle:
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    frames = [
-        ReplayFrame(
-            datetime.fromisoformat(row["start"]).astimezone(UTC),
-            _bar_from_dict(row["qqq"]),
-            _bar_from_dict(row["tqqq"]),
-            _bar_from_dict(row["sqqq"]),
-            (
-                datetime.fromisoformat(row["causal_timestamp"]).astimezone(UTC)
-                if row.get("causal_timestamp")
-                else None
-            ),
-            _quote_from_dict(row.get("qqq_quote")),
-            _quote_from_dict(row.get("tqqq_quote")),
-            _quote_from_dict(row.get("sqqq_quote")),
-            str(row.get("stream_id") or ""),
-        )
-        for row in payload["frames"]
-    ]
-    interval = str(payload.get("interval", "1m"))
-    market_hours = str(payload.get("market_hours", "regular_hours"))
-    quality = assess_quality(frames, interval, market_hours)
-    expected_hash = str(payload.get("dataset_hash") or quality.dataset_hash)
-    if expected_hash != quality.dataset_hash:
-        raise ValueError("Cached historical dataset hash does not match its contents")
-    raw_provenance = payload.get("provenance")
-    provenance = None
-    if isinstance(raw_provenance, dict):
-        stored_digest = str(raw_provenance.get("digest") or "")
-        if not stored_digest:
-            raise ValueError("Cached historical provenance is missing its required digest")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        frames = [
+            ReplayFrame(
+                datetime.fromisoformat(row["start"]).astimezone(UTC),
+                _bar_from_dict(row["qqq"]),
+                _bar_from_dict(row["tqqq"]),
+                _bar_from_dict(row["sqqq"]),
+            )
+            for row in payload["frames"]
+        ]
+        source, downloaded_at = str(payload["source"]), datetime.fromisoformat(payload["downloaded_at"]).astimezone(UTC)
+        interval = str(payload.get("interval", "1m"))
+        market_hours = str(payload.get("market_hours", "regular_hours"))
+        quality = assess_quality(frames, interval, market_hours)
+        raw_provenance = payload.get("provenance")
         allowed = DataProvenance.__dataclass_fields__.keys()
         provenance = DataProvenance(
             **{key: value for key, value in raw_provenance.items() if key in allowed}
-        )
+        ) if isinstance(raw_provenance, dict) else None
+    except (AttributeError, KeyError, OverflowError, RecursionError, TypeError, ValueError) as error:
+        raise ValueError(f"{path.name} is damaged or is not a GRANDE Alpha history file") from error
+    expected_hash = str(payload.get("dataset_hash") or quality.dataset_hash)
+    if expected_hash != quality.dataset_hash:
+        raise ValueError("Cached historical dataset hash does not match its contents")
+    if provenance is not None:
+        stored_digest = str(raw_provenance.get("digest") or "")
+        if not stored_digest:
+            raise ValueError("Cached historical provenance is missing its required digest")
         if stored_digest != provenance.digest:
             legacy_payload = {
                 key: raw_provenance[key]
@@ -178,8 +123,8 @@ def load_bundle(path: Path) -> HistoricalBundle:
             if RUNTIME_PROVENANCE_FIELDS.intersection(raw_provenance) or stored_digest != legacy_digest:
                 raise ValueError("Cached historical provenance hash does not match its contents")
     return HistoricalBundle(
-        source=str(payload["source"]),
-        downloaded_at=datetime.fromisoformat(payload["downloaded_at"]).astimezone(UTC),
+        source=source,
+        downloaded_at=downloaded_at,
         frames=frames,
         interval=interval,
         dataset_hash=quality.dataset_hash,

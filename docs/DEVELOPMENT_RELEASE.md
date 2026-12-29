@@ -22,10 +22,12 @@ The checklist covers:
 
 - The PowerShell launcher passing named `build` and `install` options on and refusing unknown ones,
   with stand-in scripts. This step is skipped, and says so, when PowerShell is not installed.
-- Offscreen desktop startup, narrow setup, empty journal and Trade history without starting a worker.
-- Strict JSON inputs in the accepted encodings, incomplete candidate rejection and source-preserving edits.
+- Offscreen desktop startup, narrow setup, empty journal and Trades without starting a worker.
+- The words of the desk for every state of a session, with large text too; STOP by button and keys from every window,
+  sent before any picture; the question before closing, and approval terms that never overlap.
+- Strict JSON inputs in the accepted encodings, incomplete candidate rejection and no file replaced unasked.
 - Read-only records that neither initialize missing databases nor change saved files, and that
-  treat a database holding only worker control as empty. A missing `config show --path` is refused.
+  treat a database holding only worker control as empty.
 - Durable Stop, stale-start rejection and stopped state across restart.
 - Broker catalog/record compatibility, private-error handling, visible storage-failure guidance,
   rejected/concurrent Start fencing and quote-only paper that leaves live authority unchanged,
@@ -57,7 +59,7 @@ The checklist covers:
   kept out of totals, unchanged source files, no overwritten export and malformed files.
 - A synthetic paper session through desktop controls and authenticated local IPC, chart updates,
   complete journal pagination, exact CSV export, interrupted-save protection, failure status,
-  cleared error banners, readable warnings and activity in both themes, cancelled comparisons,
+  failures that stay until they are overcome, readable warnings and activity in both themes, cancelled comparisons,
   unavailable-cache recovery, local history-download controls and Stop.
 
 All data is disposable. These checks never read the operator's profile, connect a broker,
@@ -89,7 +91,7 @@ links, a dependency and secret audit, and a check that all command examples stil
 `grande-alpha-cli.exe` with the commands of `grande.ps1 cli`, and in `_internal/licences` the licence text of every
 package that they contain. A package without one fails the build. Qt has none in its wheels, so
 `assets/licences` holds them: LGPL 3.0, GPL 3.0 and the parts inside Qt 6.12.1. Update `Qt-third-party.txt` with a new
-Qt version. Qt's virtual keyboard is left out because it is offered under the GPL only.
+Qt version. `OFL.txt` there is the licence of the typeface Ysabeau Office in `scripts/assets/fonts`. Qt's virtual keyboard is left out because it is offered under the GPL only.
 
 The Windows builder creates a short-lived packaging
 environment using only the declared desktop/runtime dependencies and packaging tools. It checks

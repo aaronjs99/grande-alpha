@@ -13,7 +13,6 @@ class Account:
     agentic_allowed: bool
     state: str
     rhs_account_number: str = ""
-    rhc_account_number: str = ""
     brokerage_account_type: str = ""
 
     @property

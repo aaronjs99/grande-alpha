@@ -1,9 +1,4 @@
-"""Continuous stocks/crypto discovery, analysis and independent data-risk screening.
-
-This runtime has read callbacks only. It cannot inherit an ETF session grant or
-turn a model proposal into an order. Multi-market execution needs its own verified
-contracts, account mapping, risk ledger, and strategy evidence before that changes.
-"""
+"""News and local AI beside the research loop: read in the background, checked again before use."""
 
 from __future__ import annotations
 
@@ -147,12 +142,11 @@ class AgentSourceAnalysis:
             rejected = proposals is None
             result = failure if rejected else "AI result received"
             self._ai_jobs.pop(market)
-            if self.adaptive_paper:
-                if failure == AI_BUSY:  # A chat question, or a request just cancelled, still has the model.
-                    self._ai_due[market] = self._now() + timedelta(seconds=20)
-                self._publish(analyst="Adaptive paper trend · AI " + ("waits for its turn" if failure == AI_BUSY else
-                                                                      f"unavailable: {failure}" if rejected else
-                                                                      f"context: {settings.local_ai_model}"))
+            if failure == AI_BUSY:  # A chat question, or a request just cancelled, still has the model.
+                self._ai_due[market] = self._now() + timedelta(seconds=20)
+            self._publish(analyst="Adaptive paper trend · AI " + ("waits for its turn" if failure == AI_BUSY else
+                                                                  f"unavailable: {failure}" if rejected else
+                                                                  f"context: {settings.local_ai_model}"))
         output = []
         for item in decisions:
             if item not in eligible:
@@ -161,28 +155,18 @@ class AgentSourceAnalysis:
                 output.append(item)
                 continue
             original = inputs.get(item.instrument.key)
-            action, reason, buy_allowed = "hold", "AI is analyzing; quote monitoring continues", not rejected
-            if rejected:
-                reason = f"AI unavailable: {failure}; quote monitoring continues"
             if proposals is not None and original:
-                blocker = self._analysis_blocker(original, item, job, settings)
-                if not blocker:
+                if blocker := self._analysis_blocker(original, item, job, settings):
+                    blockers.append(blocker)
+                else:
+                    # The price strategy acts on every quote. An AI proposal is
+                    # separately labeled context, never a trade gate.
                     action, reason = proposals[item.instrument.key]
                     accepted.append(action)
-                    reason += (" · Analysis quote: " + original['observations'][-1]['at']
-                               + " · Rechecked against current quote: " + item.quote.timestamp.isoformat())
-                else:
-                    buy_allowed = False
-                    reason = blocker
-                    blockers.append(blocker)
-            if self.adaptive_paper:
-                # The selected price strategy acts every quote. AI proposals are
-                # separately labeled context, never a pending/failure trade gate.
-                if proposals is not None and original and not blocker:
-                    item = replace(item, reason=item.reason + f" · AI context ({action}): " + reason)
-                output.append(item)
-            else:
-                output.append(replace(item, action=action, reason=reason, buy_allowed=buy_allowed))
+                    item = replace(item, reason=f"{item.reason} · AI context ({action}): {reason}"
+                                   f" · Analysis quote: {original['observations'][-1]['at']}"
+                                   f" · Rechecked against current quote: {item.quote.timestamp.isoformat()}")
+            output.append(item)
         if completed:
             if not rejected:
                 result = (f"AI reply rechecked: {len(accepted)}/{len(inputs)} usable proposals "
@@ -190,19 +174,16 @@ class AgentSourceAnalysis:
                           "news and paper-fill checks still apply")
                 if blockers:
                     result += " · " + blockers[0]
-                if self.adaptive_paper:
-                    result += " · Advisory only; adaptive price strategy decides paper trades"
+                result += " · Advisory only; adaptive price strategy decides paper trades"
             job = None
-        # Rotate discovery after consuming this batch; immediately re-analyzing
-        # the same follow-up quotes would pin the scan to these symbols forever.
+        # A result just read stays on screen until the next poll.
         due = self._ai_due.get(market)
         # Local AI answers one request at a time, so the other market takes the next poll after this one.
         busy = any(not running['task'].done() for running in self._ai_jobs.values())
         if (job is None and not busy and eligible and not completed
-                and (not self.adaptive_paper or due is None or self._now() >= due)):
+                and (due is None or self._now() >= due)):
             task = self._background(self._ask_analyst(settings, observations, prompts))
-            if self.adaptive_paper:
-                self._ai_due[market] = self._now() + timedelta(seconds=60)
+            self._ai_due[market] = self._now() + timedelta(seconds=60)
             self._ai_jobs[market] = {'task': task, 'settings': settings, 'observations': observations,
                                     'started_at': self._now(),
                                     'instruments': {item.instrument.key: item.instrument for item in eligible}}
@@ -210,7 +191,7 @@ class AgentSourceAnalysis:
         elif job:
             elapsed = max(0, (self._now() - job['started_at']).total_seconds())
             result = f"Analyzing latest quotes · {elapsed:.0f}s / {AI_TIMEOUT_SECONDS:g}s maximum"
-        elif self.adaptive_paper and due and not completed and eligible:
+        elif due and not completed and eligible:
             result = f"Next AI context in {max(0, math.ceil((due - self._now()).total_seconds()))}s; price strategy continues"
         self._publish(analysis_status={**self.snapshot.analysis_status, market.value: result})
         return output

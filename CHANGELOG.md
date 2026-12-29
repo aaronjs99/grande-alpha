@@ -1,6 +1,62 @@
 # Changelog
 
+## 0.30.0 - 2026-12-29
+
+**Review and approve your live setup again after this update, because the trading rules were repaired. Until then GRANDE does not
+manage what it holds.**
+
+**What you must do**
+
+- If your rule is now for paper only, choose another. It takes over a fund that is still held.
+- Real money can follow Recent move, Breakout, Day's move, Morning move or Cash. Two averages, Three trends, Four votes and
+  Strong trends are for paper and comparison only. In a [test on ten years of prices](docs/historical/EIGHT_RULES_2026-12-28.md)
+  three of them did worse than a steady holding, and one never bought. The others showed no clear advantage either.
+- Breakout, Day's move, Morning move and Four votes decide differently now. Save files of these rules again.
+
+**What you see**
+
+- One picture and a few words. The market day is a sky, GRANDE is the light that crosses it, and the mountain is the price of QQQ
+  or your play money. The rest is under **Details**.
+- Real money fills the screen. Play money is a print with a margin of paper.
+- **STOP** is the red seal at the bottom right. Nothing else is red. With nothing to stop it says **Nothing was running**.
+- STOP is saved on the device after half a second even if GRANDE hangs. Before, that took eight seconds, and an order could still
+  go out in between.
+- What GRANDE holds is named on the first screen, also after STOP or a crash. After five minutes in which it cannot be sold, the
+  screen says **Cannot sell**.
+- An order without an answer is shown after one minute.
+- **Trades** follows a session that is running. Shares of one symbol in two accounts are added up.
+- The approval says when it **buys nothing before it ends**. What you can lose always stands above the word to type.
+- Absurd limits are refused at their field. On the desktop **Save** writes one setup file instead of a copy each time.
+
+**What was repaired in the rules**
+
+- In 0.29.0 a rule that reads bars forgot its signal 30 seconds after each bar. It bought and sold late or not at all, and with
+  a long **Check every** a holding could be sold as if prices were missing. The signal now holds until the next bar, but no
+  longer than one and a half bars after the last good price, and a rule needs two checks in each bar. It treats quotes that stay
+  too wide like missing ones.
+- In 0.29.0 Recent move collected prices anew after 15 minutes of wide quotes. It now keeps the last good price.
+
+**The phone**
+
+- No live session starts while **Alerts** only vibrate. Silent ones already prevented it.
+- **Today** says what the rule waits for, and within how many minutes a fund will be sold because prices are missing.
+- New alarms: **Cannot sell**, and **No QQQ prices** or **QQQ quote too wide** while something is held.
+
+**Paper and past prices**
+
+- The demo of the ETF rules uses random prices. In 0.29.0 they were a smooth wave on which trend rules had to win.
+- Since 0.29.0 `research sandbox run` gives other results, because rules start again every trading day, as they do live.
+- A paper run shows this PC's time, a demo New York time. The chart always showed Pacific time.
+
+**What is gone**
+
+- The `config` commands and `config.json`: only one saved setting did anything. Allow each download of past prices with
+  `--allow-market-data`. An old settings file stays where it is and is not read.
+- `data runtime-trace` with its exact replay, and `research qualification-check`. Nothing recorded for them any more.
+
 ## 0.29.0 - 2026-12-27
+
+**You must review and approve a live setup again after this update. Until then GRANDE does not manage what it holds.**
 
 - Reuse one versioned QQQ signal profile in historical replay, ETF paper sessions and broker
   setup. Eight active rules and cash share a catalog. Single-stock earnings and the original

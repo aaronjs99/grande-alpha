@@ -27,12 +27,10 @@ from grande_alpha.broker.oauth import OAuthCallbackServer, StoredOAuthProvider
 from grande_alpha.broker.robinhood_contract import _exception_details, _tool_contract
 
 TOOL_PRIORITIES = {
-    "cancel_equity_order": 0,
     "place_equity_order": 1,
     "review_equity_order": 2,
 }
 TOOL_TIMEOUT_SECONDS = {
-    "cancel_equity_order": 10.0,
     "place_equity_order": 20.0,
     "review_equity_order": 15.0,
 }
@@ -59,20 +57,16 @@ GONE_ANSWER = re.compile(
 UNREACHABLE = "Robinhood cannot be reached. Check your internet connection; it is safe to try again"
 
 
-def _changes_orders(name: str) -> bool:
-    return name in PLACEMENT_TOOLS or name.startswith("cancel_")
-
-
 def _unanswered(name: str, problem: str, outcome: str) -> LocalBrokerError:
-    """Only a read or a review may be repeated; a placement or cancellation may have taken effect."""
-    if _changes_orders(name):
+    """Only a read or a review may be repeated; a placement may have taken effect."""
+    if name in PLACEMENT_TOOLS:
         return LocalBrokerError(f"Robinhood {name} {problem}; {outcome}")
     return BrokerReadUnavailable(f"Robinhood {name} {problem}; it is safe to try again")
 
 
 def _harmless(name: str, message: str) -> LocalBrokerError | None:
     """The error to raise if an error answer need not end the session: the server is busy, or refuses one ticket."""
-    if _changes_orders(name):
+    if name in PLACEMENT_TOOLS:
         return None
     if BUSY_ANSWER.search(message) is not None:
         return _unanswered(name, "is temporarily unavailable", "")
@@ -310,7 +304,6 @@ class RobinhoodTransport:
                     "get_equity_orders",
                     "review_equity_order",
                     "place_equity_order",
-                    "cancel_equity_order",
                 }
                 missing = sorted(required - self.tools)
                 if missing:
@@ -382,7 +375,7 @@ class RobinhoodTransport:
             except (RuntimeError, ValueError):
                 # The SDK quotes the provider's payload when it fails validation.
                 if not request.future.done():
-                    unknown = "; the remote outcome is unknown" if _changes_orders(request.name) else ""
+                    unknown = "; the remote outcome is unknown" if request.name in PLACEMENT_TOOLS else ""
                     request.future.set_exception(
                         LocalBrokerError(f"Robinhood {request.name} returned an invalid response{unknown}")
                     )

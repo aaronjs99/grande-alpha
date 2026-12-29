@@ -12,14 +12,14 @@ development launcher; the command line and desktop entrypoints are `grande-alpha
 | Broker access | `broker/robinhood_mcp.py`, `broker/robinhood_transport.py`, `broker/robinhood_contract.py`, `broker/permissions.py` | Typed broker operations are separate from MCP session ownership and response-contract parsing |
 | Domain records and policy | `domain/market_models.py`, `domain/account_models.py`, `domain/order_models.py`, `domain/crypto_models.py`, `domain/policy.py` | Market observations, account snapshots, order records, and shared exchange-time rules have separate validation boundaries |
 | Market and earnings inputs | `data/live_data.py`, `data/earnings_feed.py`, `data/dataset_manifest.py`, `data/csv_inspection.py`, `research/historical_models.py`, `research/historical.py`, `research/historical_source.py`, `research/historical_storage.py`, `domain/market_calendar.py` | Shared history records and provenance are separate from transformations, provider acquisition, file storage, and fresh broker observations |
-| Strategy and replay | `strategy/`, `data/earnings.py`, `research/sandbox_models.py`, `research/sandbox_execution.py`, `research/bar_replay.py`, `research/runtime_replay.py`, `research/runtime_trace.py`, `research/runtime_trace_provenance.py`, `research/evidence_contract.py`, `research/evidence_search.py`, `research/evidence_promotion.py`, `research/evidence_replay.py`, `research/evidence_statistics.py` | Replay coordination, virtual fills, source provenance, experiment search, and qualification are separate; research results do not authorize orders |
-| Past trades | `data/robinhood_activity.py`, `research/live_trades.py`, `research/trade_history.py`, `interfaces/cli/trade_commands.py`, `ui/trade_history.py` | Reads the owner's CSV exports or GRANDE's recorded live fills and, for the comparison with QQQ, daily prices that are saved or, after a Yes in the window, downloaded; no broker or order access, and unknown costs stay out of totals |
+| Strategy and replay | `strategy/`, `data/earnings.py`, `research/sandbox_models.py`, `research/sandbox_execution.py`, `research/bar_replay.py`, `research/evidence_contract.py`, `research/evidence_search.py`, `research/evidence_promotion.py`, `research/evidence_replay.py`, `research/evidence_statistics.py` | Replay coordination, virtual fills, source provenance, experiment search, and evidence gates are separate; research results do not authorize orders |
+| Past trades | `data/robinhood_activity.py`, `research/live_trades.py`, `research/trade_history.py`, `interfaces/cli/trade_commands.py`, `ui/trade_history.py` | Reads the owner's CSV exports or GRANDE's recorded live fills and, for the comparison with QQQ, daily prices that are saved or, after **Get prices** in the window, downloaded; no broker or order access, and unknown costs stay out of totals |
 | Mixed execution | `execution/mixed_engine.py`, `execution/equity_execution.py`, `execution/equity_ledger.py` | Exact-scope permit, limits, one durable reference per intent, fill reconciliation, and stop state |
 | Persistence | `persistence/`, `persistence/execution_authority.py`, `persistence/execution_risk.py`, `persistence/research_holdouts.py`, `persistence/research_evidence.py`, `execution/authorization.py` | Focused records share one SQLite transaction manager where authorization, orders, fills, and daily risk must remain consistent |
 | Research agent | `research/agent_runtime.py`, `research/agent_source_analysis.py`, `research/agent_quote_screening.py`, `research/agent_analyst.py`, `research/agent_bridge.py`, `research/agent_mcp.py` | The coordinator delegates source analysis and quote screening; optional AI remains research-only with a separate per-session MCP mailbox |
 | Local worker controls | `execution/session_worker.py`, `execution/worker_control.py`, `execution/worker_ipc.py`, `execution/worker_process.py` | User-started hidden mixed worker and authenticated local controls; installed and provider acceptance remain outstanding |
-| Interfaces | `cli.py`, `interfaces/cli/`, `app.py`, `ui/session_window.py`, `ui/session_panels.py`, `ui/session_setup.py`, `ui/session_status.py`, `ui/session_lifecycle.py`, `ui/themes.py` | CLI prompts and output stay in interface adapters; the desktop composes focused setup, status, panel, and exit components with one light/dark stylesheet |
-| Android | `interfaces/phone.py`, `android/` | The same worker runs in a thread of the app's process. The page has no network access and reaches the worker only through `PhoneApp.answer`; the shell provides the visible service, notifications, the browser for the sign-in and an encrypted store, and names the Android setting under which no live session may run |
+| Interfaces | `cli.py`, `interfaces/cli/`, `app.py`, desk and picture: `ui/research_desk.py`, `ui/scene.py`, `ui/scene_view.py`; windows: `ui/picture_window.py`, `ui/setup_window.py`, `ui/approval.py`; status and exit: `ui/session_*.py`; `ui/themes.py` | CLI prompts and output stay in interface adapters; the words about a session come from `execution/situation.py` alone; one stylesheet serves three palettes: light, dark and night |
+| Android | `interfaces/phone.py`, `interfaces/phone_view.py`, `android/` | The same worker runs in a thread of the app's process. The page has no network access and reaches the worker only through `PhoneApp.answer`; what it says of the moment comes ready from `execution/situation.py`; the shell provides the visible service, notifications, the browser for the sign-in and an encrypted store, and names the Android setting under which no live session may run |
 
 Daily research never imports broker or execution code, and the desktop uses it only for the
 comparison with QQQ. `research/daily_prices.py`
@@ -28,13 +28,6 @@ with QQQ in `research/trade_history.py`, `research/daily_regime.py` (state and f
 comparison) and `research/decision_outcomes.py` (an append-only log in its own database). Their
 commands live in `interfaces/cli/daily_commands.py` and `interfaces/cli/decision_commands.py`.
 
-Runtime-trace input qualification lives in `data/runtime_trace_readiness.py` and
-accepts a recorded `HistoricalBundle`, row count, requested date range, and optional
-reference clock. It returns the existing read-only readiness report without importing
-the CLI or opening a broker/database. `interfaces/cli/runtime_trace_commands.py` owns
-runtime-trace argument registration, file adapters, and presentation; `data_commands.py`
-holds the general dataset commands.
-
 The desktop and CLI use one user-owned hidden worker. Attended ETF and live-shadow modes were
 retired; historical research and offline replay records remain. Source checks do not establish an
 installed or provider-validated trading service. In particular,
@@ -42,10 +35,10 @@ the research MCP and the broker's trading MCP are separate protocols and permiss
 The research bridge cannot inherit a trading grant, and its prompts and proposals cannot reach
 an order path. Headless code must not import Qt; the desktop dependency set is optional.
 
-The Agent desk is `ui/research_desk.py`, which shows shared-worker status with the presentation
-components in `ui/agent_card.py` and `ui/agent_desk.py`. The setup form in `ui/session_panels.py`
-opens in a dialog. The main Stop stays outside the desk scroll.
-`research/desk_snapshot.py` allows only bounded metrics, 160 recent equity marks, six stages,
+The desk is `ui/research_desk.py`: the picture of `ui/scene.py` with a few words. It decides nothing. `execution/situation.py`, which has
+no Qt, turns a worker status, or the records when no worker answers, into the words, the quiet line and every trouble in its
+order. Details, which `ui/session_panels.py` builds, shows the rest with the figures and the chart of `ui/details_parts.py`.
+`research/desk_snapshot.py` allows only bounded metrics, at most 160 equity marks of the whole run, six stages,
 and twelve handoff events across IPC. The complete virtual journal remains in the worker.
 Offline views freeze and mark prior data as last reported. `research/agent_chat.py` and
 `ui/desk_chat.py` provide read-only loopback conversation with no control or order callback.
@@ -57,16 +50,15 @@ prevents an intent changed after a stale desktop probe from being recovered by a
 CLI connect.
 An already-running worker keeps its own state; paper start is still rejected during live activity.
 
-The offline replay executor is `strategy/quote_simulation.py`. It creates virtual fills and has no
-broker connection; its records retain their historical `shadow_*` names. It is
-not the retired broker-connected live-shadow route.
-
 The research MCP starts disabled each worker session. An explicit desktop or CLI opt-in creates a
 new local mailbox lease; a compatible AI client starts a stdio server and can exchange only bounded
 research commands with the worker. Stop, Revoke, or shutdown revokes the lease and discards queued
 work; expired commands cannot become later broker actions.
 The bridge has no public listener, account export, or broker credentials. See
 [research and setup](RESEARCH.md#agent-research-prompts-and-local-mcp).
+
+The day that a screen draws (hours, prices of QQQ, orders, holdings, limits, loss stop) comes from
+`execution/day_records.py`, which only reads GRANDE's own files; the phone adds the line of its checks.
 
 Disconnected worker status and emergency fallback fencing share `execution/worker_status.py`.
 Status opens only an existing database with SQLite `mode=ro`; fallback Stop uses `mode=rw`
@@ -98,11 +90,13 @@ a fresh review. A strategy file cannot import code, choose an account or grant a
 
 ### Adding a rule
 
-1. Implement `SignalStrategy` with bounded, private state. Provide `on_bar`, `reset` and
-   `last_signal`. Return `ready=False` while inputs are missing. A deliberate flat target
-   can exit a holding. Use `can_enter=False` for directional holds that may not add exposure.
+1. Implement `SignalStrategy` with bounded, private state. Provide `on_bar`, `on_gap`, `reset`,
+   `warmup_minutes` and `waits`, the reason why it cannot act today any more. Return `ready=False`
+   while inputs are missing. A deliberate flat target can exit a holding. Use `can_enter=False`
+   for directional holds that may not add exposure.
 2. Add a `Rule` in `STRATEGIES` with its constructor, version, active keys and supported
-   intervals. Use seconds 60 and 300 for bars or 0 for distinct quote observations. A quote
+   intervals. `evidence` says what past prices showed; `paper_only`, a reason, bars it from real money.
+   Use seconds 60 and 300 for bars or 0 for distinct quote observations. A quote
    rule may implement `WindowStrategy` to reuse the risk history. Use `new_session` only for
    explicit carry between adjacent sessions. Bump the rule version when its math changes.
 3. For new inputs, add defaults and validation in `StrategyParameters` and `StrategyConfig`.
@@ -136,12 +130,11 @@ research and stock earnings paths do not become selectable intraday signals.
    dated more than five seconds before its ticket writes an audit warning to correct this computer's
    clock.
 
-A read, order review or cancellation that times out closes the connection. A dropped connection, a
+A read or order review that times out closes the connection. A dropped connection, a
 server error or an HTTP 404, which means that Robinhood no longer knows the connection, also ends
 it. The next request that is not a placement opens a new one within ten seconds, without a browser
 sign-in. A read or review may then be asked again, as may one whose reply says that the server is
-busy or failed; a cancellation is never repeated, because its outcome is unknown. A placement is
-refused on a lost connection and never opens one. The new
+busy or failed. A placement is refused on a lost connection and never opens one. The new
 connection must offer exactly the same tools. Changed tools, a required sign-in or another refusal
 end the session. A server that answers a new connection with HTTP 404 may be restarting, so that is
 waited out like an outage for ten minutes and then ends the session. Nothing reopens after Stop, a
@@ -182,9 +175,11 @@ trade on, and other holdings can still exit.
 When quotes or price history are missing, `plan()` receives the regime `unavailable` or lists the
 stock in `data_unavailable`. It then keeps that holding and opens nothing, while thesis and
 holding-age exits still apply. A quote wider than the strategy or earnings limit likewise bars
-buying but is no reason to sell. The default rolling rule clips the last good price to
-the current bid and ask for exit checks. Bar rules discard wide midpoints and wait for
-fresh evidence. A gap of over 15 minutes between usable quotes restarts risk collection.
+buying but is no reason to sell. The rules then see the last good price. For a bar rule a price older
+than one and a half bars is no price: it enters no bar, a signal that rests on it ends, and the rule
+is told of a gap. A single wide quote between two good ones counts as seen for that gap. The
+default rule sees that price limited to the current bid and ask, so one faulty wide quote can still
+turn its signal. Over 15 minutes without any quote restart risk collection.
 The limit without data is `MAX_BLIND_HOLD_MINUTES`, 45 minutes of
 regular-session time, after which an exit with reason `DATA_UNAVAILABLE` is due. Like every
 order, it still needs a fresh quote for that symbol. The total is stored per account and symbol
@@ -200,10 +195,13 @@ limit is `MAX_WARMING_HOLD_MINUTES`, 90 minutes. The clock keeps running through
 warm-up, and the slowest accepted poll interval of 360 seconds. A replay frame that does not list
 `warming_up` symbols uses the 45-minute limit.
 
+`last_cycle` in the worker's status holds `unread_since`, since when Robinhood has not answered, and
+`without`, since when and why a holding could not be sold, QQQ had no price or the rule gave no signal.
+
 Ordinary Stop or Revoke blocks new automatic submissions. A loss stop blocks new entries while
 allowing an already-authorized, inventory-backed risk-reducing exit. Neither Stop nor window
-close implies broker cancellation or liquidation. A cancellation is a separate, exact-scope
-operation; open orders and positions must be checked at the broker after an outage.
+close cancels or sells anything at the broker, and GRANDE has no way to cancel an order: check open
+orders and positions at the broker after an outage.
 
 ## Recovery and ownership
 
@@ -225,9 +223,8 @@ Vantage requests are reserved in a local rolling daily budget before a network c
 
 Application data belongs to the current user and must not be deleted during upgrades. Broker
 OAuth and data-provider keys belong in the operating-system credential store, not the repository.
-Configuration uses named saved sections and an explicit backed-up upgrade. Worker control and
-execution-store migration code need targeted integration and installed-Windows acceptance before
-they can be treated as operational guarantees. The execution-store upgrade is explicit and offline;
-startup does not silently replace historical journals.
+Worker control and execution-store migration code need targeted integration and installed-Windows
+acceptance before they can be treated as operational guarantees. The execution-store upgrade is
+explicit and offline; startup does not silently replace historical journals.
 See the [capability matrix](USER_GUIDE.md#implemented-behavior-and-remaining-work)
 for the current state and [development and release](DEVELOPMENT_RELEASE.md) for source checks.

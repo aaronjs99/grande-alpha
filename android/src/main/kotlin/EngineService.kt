@@ -61,28 +61,35 @@ class EngineService : Service() {
     }
 
     private fun stop(startId: Int) {
-        show(this, "Stopping")
+        show(this, line.copy(title = "Stopping", text = ""))
+        stopping = true
         thread(name = "stop") {
             try {
                 Engine.answer(this, "stop", "{}")
             } catch (_: Exception) {
                 val saved = runCatching { Engine.answer(this, "app_stop_fallback", "{}") }.isSuccess
-                alert(this, if (saved) "STOP is saved" else "STOP failed",
-                    "GRANDE's engine did not confirm it. Check your orders in the Robinhood app.")
+                if (saved) alert(this, "STOP is saved", "GRANDE's engine did not confirm it. Check your orders in the Robinhood app.")
+                else alert(this, "STOP failed", "GRANDE may still trade. Use the Robinhood app now.")
+            } finally {
+                stopping = false
             }
             if (workers == 0) stopSelf(startId)
         }
     }
 
+    /** What the standing notification tells; `live` when real money is at work. */
+    data class Line(val title: String, val text: String = "", val live: Boolean = false)
+
     companion object {
         private val foreground = ConditionVariable()
         @Volatile private var workers = 0 // Two for a moment, if a new one starts before the last one's watch has ended.
-        @Volatile private var text = ""
+        @Volatile private var line = Line("")
+        @Volatile private var stopping = false // Until the engine has answered, its last state is not shown again.
 
         /** Returns once the service is in the foreground. Fails if Android does not allow it now. */
         @Synchronized
         fun serve(context: Context) {
-            if (workers == 0) text = "Starting"
+            if (workers == 0) line = Line("Starting")
             foreground.close()
             workers += 1
             try {
@@ -116,20 +123,22 @@ class EngineService : Service() {
                 false
             }
             if (running) alert(context, "Live session interrupted",
-                "The app was ended. Nothing is checked, bought or sold until you open GRANDE and continue. Check your orders in the Robinhood app.")
+                "Nothing is checked, bought or sold until you open GRANDE and continue. Check your orders in the Robinhood app.")
         }
 
         /** Android's battery setting "Restricted" takes the service out of the foreground and cuts it off the network. */
         fun restricted(context: Context): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && context.getSystemService(ActivityManager::class.java).isBackgroundRestricted
 
-        /** Whether the owner sees the session and hears its alarms. Android lets him block or silence each channel on its own. */
+        /** Whether the owner sees the session and hears its alarms. Android lets him block or silence each channel on its own,
+            and choose no sound for the alerts at any importance. An alert that only vibrates is not heard on a table. */
         fun heard(context: Context): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
-            Channel.entries.all { context.channel(it).importance >= it.least }
+            Channel.entries.all { context.channel(it).importance >= it.least } &&
+            !context.channel(Channel.Alerts).sound?.toString().isNullOrEmpty()
 
-        fun show(context: Context, text: String) {
-            if (workers == 0 || text == this.text) return
-            this.text = text
+        fun show(context: Context, line: Line) {
+            if (workers == 0 || stopping || line == this.line) return
+            this.line = line
             context.notifications.notify(SESSION, session(context))
         }
 
@@ -149,11 +158,14 @@ class EngineService : Service() {
         private fun session(context: Context): Notification {
             val stop = PendingIntent.getService(context, 0, Intent(context, EngineService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
             return notification(context, Channel.Session)
-                .setContentTitle(text)
+                .setContentTitle(line.title)
+                .setContentText(line.text)
                 .setOngoing(true)
                 .setShowWhen(false)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .addAction(0, STOP, stop)
+                // As on the page: real money is the sky, play money is paper.
+                .apply { if (line.live) setColorized(true).setColor(context.getColor(R.color.live)) }
                 .build()
         }
 
@@ -175,6 +187,7 @@ class EngineService : Service() {
             val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
             return NotificationCompat.Builder(context, context.channel(channel).id)
                 .setSmallIcon(R.drawable.mark)
+                .setColor(context.getColor(R.color.sky))
                 .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
         }
 

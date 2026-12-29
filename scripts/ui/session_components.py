@@ -6,23 +6,12 @@ import json
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QDialog,
-    QDialogButtonBox,
-    QFrame,
-    QLabel,
-    QLineEdit,
-    QPlainTextEdit,
-    QScrollArea,
-    QSizePolicy,
-    QVBoxLayout,
-    QWidget,
-)
-
-from grande_alpha.ui.candidate_editor import EARNINGS_LABELS, POLICY_LABELS, SESSION_FIELDS
-from grande_alpha.ui.strategy_picker import parameter_label
-from grande_alpha.ui.themes import fit_screen
+from grande_alpha.domain.policy import session_bounds
+from grande_alpha.execution.situation import instant
+from grande_alpha.strategy.base import SETTINGS
+from grande_alpha.strategy.mixed_portfolio import ETFS
+from grande_alpha.strategy.registry import STRATEGY_NAMES
+from grande_alpha.ui.candidate_editor import EARNINGS_LABELS, LIMITS, POLICY_LABELS, usd
 
 
 def display_value(value: Any) -> str:
@@ -32,13 +21,32 @@ def display_value(value: Any) -> str:
         return str(value)
 
 
-def _moment(value: Any, missing: str) -> str:
-    try:
-        at = datetime.fromisoformat(value)
-        # Not %p: many languages have no word for it, and 9 in the morning would look like 9 in the evening.
-        return f"{at:%a, %b %d, %Y at %I:%M:%S} {'AM' if at.hour < 12 else 'PM'}, {at.tzname()}" if at.utcoffset() is not None else value
-    except (TypeError, ValueError):
-        return str(value or missing)
+def limit_text(key: str, value: Any) -> str:
+    """The value exactly, with its unit."""
+    if not isinstance(value, int | float):
+        return "not set"
+    if key == "max_spread_bps":
+        return f"{value / 100:,.12g} %"
+    return usd(value) if key.endswith("_usd") else f"{value:,.12g}{' seconds' if key.endswith('_seconds') else ''}"
+
+
+def limit_lines(limits: dict[str, Any]) -> list[str]:
+    """All limits as they are approved; one without a name here keeps its own."""
+    return [f"{LIMITS.get(key, key.replace('_', ' '))}: {limit_text(key, limits[key])}"
+            + (", then only sales" if key in {"max_daily_notional_usd", "max_orders"} else "")
+            for key in (*(key for key in LIMITS if key in limits), *sorted(set(limits) - set(LIMITS)))]
+
+
+def time_of_day(at: datetime, today: datetime) -> float | None:
+    """A moment on the way of the light over today: 0 is the opening of the market, 1 its close. None without a session."""
+    opens, closes = session_bounds(today, "regular_hours")
+    length = (closes - opens).total_seconds()
+    return (at - opens).total_seconds() / length if length else None
+
+
+def _when(value: Any, missing: str) -> str:
+    at = instant(value)
+    return f"{at:%a, %b %d, %Y at %I:%M:%S} {'AM' if at.hour < 12 else 'PM'}, {at.tzname()}" if at else str(value or missing)
 
 
 def _named(values: Any, labels: dict[str, str]) -> list[str]:
@@ -53,11 +61,11 @@ def review_text(review: dict[str, Any]) -> str:
     lines = [
         f"Account: {review.get('account_masked') or 'Not reported'}",
         f"Symbols: {', '.join(review.get('allowed_symbols') or ()) or 'None'}",
-        f"Starts: {_moment(review.get('starts_at'), 'Not reported')}",
-        f"Expires: {_moment(review.get('expires_at'), 'No expiry reported')}",
+        f"Starts: {_when(review.get('starts_at'), 'Not reported')}",
+        f"Expires: {_when(review.get('expires_at'), 'No expiry reported')}",
         "",
-        "Limits",
-        *_named(review.get("limits"), {key: label for key, label, _kind in SESSION_FIELDS}),
+        "Limits" if review.get("can_buy") is not False else "Limits, though it buys nothing before it ends",
+        *(f"  {line}" for line in limit_lines(review.get("limits") or {})),
     ]
     recovery = review.get("loss_recovery") or {}
     if recovery.get("unit") == "manual":
@@ -67,103 +75,13 @@ def review_text(review: dict[str, Any]) -> str:
     else:
         recovery_text = "  Not reported"
     lines.extend(("", "After the daily loss stop", recovery_text))
-    strategy = review.get("strategy")
-    if strategy:
-        params = strategy["parameters"]
-        lines.extend(("", "ETF strategy", review.get("strategy_label") or strategy["name"],
-                      *_named(params, {key: parameter_label(key) for key in params})))
-        if strategy.get("components"):
-            lines.extend(("Component versions", *_named(strategy["components"], {})))
+    if (strategy := review.get("strategy")) and ETFS & set(review.get("allowed_symbols") or ()):  # The rule never trades a stock.
+        settings, voters = strategy["parameters"], strategy.get("components") or {}
+        lines.extend(("", "Rule for TQQQ and SQQQ", f"  {review.get('strategy_label') or strategy['name']}",
+                      *_named(settings, SETTINGS)))
+        if voters:
+            lines.append(f"  Voting: {', '.join(f'{STRATEGY_NAMES.get(name, name)} v{version}' for name, version in voters.items())}")
     lines.extend(("", "Allocation and risk limits", *_named(review.get("allocation_policy"), POLICY_LABELS)))
     lines.extend(("", "Earnings reports", *_named(review.get("earnings_thresholds"), EARNINGS_LABELS)))
     lines.extend(("", f"Fingerprint of these terms: {review.get('scope_digest') or 'Missing'}"))
     return "\n".join(lines)
-
-
-class StatusCard(QFrame):
-    """Responsive status tile with selectable value text."""
-
-    def __init__(self, title: str, value: str = "—") -> None:
-        super().__init__()
-        self.setObjectName("card")
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setMinimumHeight(78)
-        self.setMaximumHeight(104)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 9, 12, 10)
-        layout.setSpacing(2)
-        title_label = QLabel(title)
-        title_label.setObjectName("cardTitle")
-        self.value = QLabel(value)
-        self.value.setObjectName("cardValue")
-        self.value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.value.setMinimumWidth(0)
-        self.value.setWordWrap(True)
-        layout.addWidget(title_label)
-        layout.addWidget(self.value)
-
-
-class StartApprovalDialog(QDialog):
-    """Request typed approval for one exact, worker-reviewed session scope."""
-
-    def __init__(self, parent: QWidget, review: dict[str, Any]) -> None:
-        super().__init__(parent)
-        self.review = review
-        self.phrase = f"AUTHORIZE {review['scope_digest']}"
-        self.setWindowTitle("Approve this exact session")
-        self.setModal(True)
-        self.setMinimumSize(340, 400)
-        fit_screen(self, 660, 560)
-        layout = QVBoxLayout(self)
-
-        title = QLabel("Real-money approval")
-        title.setObjectName("dialogTitle")
-        layout.addWidget(title)
-        summary = QPlainTextEdit(review_text(review))
-        summary.setReadOnly(True)
-        summary.setMinimumHeight(88)
-        summary.setAccessibleName("Complete worker-reviewed session terms")
-        layout.addWidget(summary, 3)
-        # Detailed evidence can be long. Keep the trade warning and action in sight.
-        if review.get("evidence"):
-            evidence = QLabel(review["evidence"])
-            evidence.setTextFormat(Qt.TextFormat.PlainText)
-            evidence.setWordWrap(True)
-            evidence.setAlignment(Qt.AlignmentFlag.AlignTop)
-            area = QScrollArea()
-            area.setAccessibleName("Evidence for the selected rules")
-            area.setFrameShape(QFrame.Shape.NoFrame)
-            area.setWidgetResizable(True)
-            area.setWidget(evidence)
-            area.setMinimumHeight(56)
-            layout.addWidget(area, 2)
-        warning = QLabel(
-            "STOP blocks new orders. Sent orders can still fill."
-            + ("\nThis replaces your earlier approval." if review.get("replaces_approval") else "")
-        )
-        warning.setWordWrap(True)
-        layout.addWidget(warning)
-
-        prompt = QPlainTextEdit(self.phrase)
-        prompt.setAccessibleName("Exact phrase to enter")
-        prompt.setReadOnly(True)
-        prompt.setFixedHeight(3 * prompt.fontMetrics().lineSpacing() + 18)
-        layout.addWidget(prompt)
-        self.entry = QLineEdit()
-        self.entry.setAccessibleName("Exact session approval phrase")
-        self.entry.setPlaceholderText("Enter the exact phrase above")
-        layout.addWidget(self.entry)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        # An Ok button would become the default; Enter must never start real-money trading.
-        self.approve_button = buttons.addButton("Approve and start", QDialogButtonBox.ButtonRole.ApplyRole)
-        self.approve_button.clicked.connect(self.accept)
-        for button in buttons.buttons():
-            button.setAutoDefault(False)
-        self.approve_button.setObjectName("primary")
-        self.approve_button.setEnabled(False)
-        self.entry.textChanged.connect(
-            lambda text: self.approve_button.setEnabled(text.strip() == self.phrase)
-        )
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)

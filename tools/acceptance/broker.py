@@ -15,13 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from grande_alpha import __version__
 from grande_alpha.cli import build_parser
 from grande_alpha.execution import session_runtime
-from grande_alpha.execution.authorization import (
-    UserAuthorizationGate,
-    create_authorization,
-    revoke_authorization,
-)
 from grande_alpha.execution.candidate_profile import (
     candidate_template,
     save_candidate_document,
@@ -38,6 +34,7 @@ from grande_alpha.execution.worker_ipc import (
     WorkerNotRunning,
     failure_text,
 )
+from grande_alpha.execution.worker_status import saved_live_session
 from grande_alpha.strategy.mixed_portfolio import approval_evidence
 
 from .common import PAPER, rejected, require
@@ -55,7 +52,10 @@ async def check_broker(directory: Path) -> None:
         for argument in arguments}} if arguments else {})}} for name, arguments in REQUIRED_TOOL_ARGUMENTS.items()]
     snapshot = {"server_url": ROBINHOOD_URL, "tools": tools}
     validate_contract(SimpleNamespace(tool_contract_snapshot=lambda: snapshot))
-    tools[-1]["inputSchema"]["properties"].pop("order_id")
+    properties = tools[-1]["inputSchema"]["properties"]
+    properties["ref_id"] = {"type": "integer"}
+    rejected(lambda: validate_contract(SimpleNamespace(tool_contract_snapshot=lambda: snapshot)))
+    del properties["ref_id"]
     rejected(lambda: validate_contract(SimpleNamespace(tool_contract_snapshot=lambda: snapshot)))
     fixtures = {
         "get_accounts": {"accounts": [{"account_number": "TEST-1234", "agentic_allowed": True, "state": "active"}]},
@@ -68,7 +68,10 @@ async def check_broker(directory: Path) -> None:
                                           "average_price": "0.0000", "placed_agent": None}]},
     }
 
-    async def call(name, _arguments):
+    sent = {}
+
+    async def call(name, arguments):
+        sent[name] = arguments
         return fixtures[name]  # Unexpected operations, including order placement, fail.
 
     adapter = RobinhoodMCPBroker(allow_interactive_auth=False)
@@ -116,9 +119,12 @@ async def check_broker(directory: Path) -> None:
                 allowed = None
             require(allowed == (None if not rows or checks.get("alert") or bid == "0" else [True, True]),
                     f"An order review was judged wrongly: {rows, checks, bid}")
+        fixtures["get_equity_tradability"] = {"results": [{**row, "tradeable": False}]}
+        require(await VerifiedBrokerEligibility(adapter)("TEST-1234", intent) == (False, False, None), "A fund that cannot be traded went on")
     fixtures["place_equity_order"] = {"order": {**intent.broker_arguments("TEST-1234"), "id": "1", "state": "queued",
                                                 "created_at": "2026-01-05T15:00:00Z"}}
-    require((await adapter.place_order("TEST-1234", intent)).raw["ref_id"] == "fixture", "A placed order lost its reference")
+    await adapter.place_order("TEST-1234", intent)
+    require(sent["place_equity_order"]["ref_id"] == "fixture", "An order was sent without its reference")
 
     # A provider's exception can contain credentials or account data. It must not
     # enter snapshots, diagnostics, or the research context sent to AI clients.
@@ -463,10 +469,9 @@ async def check_transport(directory: Path) -> None:
                 refresh_status, refresh_delay = 200, 0.0
                 await broker.connect()  # An explicit Connect may sign in again, at the first attempt.
 
-            # A lost read or review reopens the connection and is asked again. A cancellation or a
-            # placement is never repeated, and after a placement only Connect opens the connection.
-            robinhood_transport.TOOL_TIMEOUT_SECONDS.update(dict.fromkeys(
-                ("place_equity_order", "review_equity_order", "cancel_equity_order"), .3))
+            # A lost read or review reopens the connection and is asked again. A placement is never
+            # repeated, and after it only Connect opens the connection.
+            robinhood_transport.TOOL_TIMEOUT_SECONDS.update(dict.fromkeys(("place_equity_order", "review_equity_order"), .3))
 
             async def failure(action, lost=None):
                 nonlocal fault
@@ -485,22 +490,20 @@ async def check_transport(directory: Path) -> None:
                 for tool in ("get_equity_quotes", "review_equity_order"):
                     error = await failure(lambda broker=broker, tool=tool: broker._call(tool, {}), lost)
                     require(error is None and calls == [tool] * 2, f"{tool} lost by {lost} did not recover: {error}")
-                for tool in ("cancel_equity_order", "place_equity_order"):
-                    fault = lost
+                for tool in ("get_accounts", "place_equity_order"):
+                    fault, read = lost, tool == "get_accounts"
                     calls.clear()
                     try:
                         await broker._call(tool, {})
                     except LocalBrokerError as error:
-                        require("outcome is unknown" in str(error), f"{tool} lost by {lost}: {error}")
+                        require(("outcome is unknown" in str(error)) is not read, f"{tool} lost by {lost}: {error}")
                     before = len(opened)
                     error = await failure(lambda broker=broker: broker._call("place_equity_order", {}))
                     require(error is not None and not calls and len(opened) == before,
                             f"A placement used a connection lost by {lost}: {error}")
                     error = await failure(broker.get_accounts)
-                    require(calls == (["get_accounts"] if "cancel" in tool else []), f"{tool} was sent again")
-                    require(broker.connected is (error is None) is ("cancel" in tool)
-                            and len(opened) - before == int("cancel" in tool),
-                            f"{tool} lost by {lost} left the wrong connection: {error}")
+                    require(calls == ["get_accounts"] * read and broker.connected is (error is None) is read
+                            and len(opened) - before == int(read), f"{tool} lost by {lost} left the wrong connection: {error}")
 
             broker, fault = await connected(interactive=True), "hang"
             reading = asyncio.create_task(broker._call("get_accounts", {}))
@@ -524,15 +527,14 @@ async def check_transport(directory: Path) -> None:
             for gone in ("Unknown tool: review_equity_order", "Tool review_equity_order not found", "Input validation error: PRIVATE"):
                 error = await failure(lambda broker=broker: broker._call("review_equity_order", {}), {"code": -32602, "message": gone})
                 require(error is not None and not isinstance(error, LocalBrokerError), f"A changed tool only barred a ticket: {gone}")
-            for lost, tool in ((busy, "cancel_equity_order"), (busy, "place_equity_order"),
-                               ({"content": 0}, "cancel_equity_order"), ({"content": 0}, "get_accounts")):
+            for lost, tool in ((busy, "place_equity_order"), ({"content": 0}, "get_accounts"), ({"content": 0}, "place_equity_order")):
                 error = await failure(lambda tool=tool, broker=broker: broker._call(tool, {}), lost)
                 require(error is not None and not is_transient_read_error(error) and calls == [tool],
                         f"{tool} was repeated after {lost}: {error}")
                 require(lost is busy or ("outcome is unknown" in str(error)) is (tool != "get_accounts"),
                         f"An invalid answer to {tool} was described wrongly: {error}")
-                require(("answered the order with an error" in failure_text("live session", error))
-                        is (lost is busy and tool == "place_equity_order"), f"A refused order was described wrongly: {error}")
+                require(("answered the order with an error" in failure_text("live session", error)) is (lost is busy),
+                        f"A refused order was described wrongly: {error}")
 
             # An outage or a restarting server is waited out. A refusal, a needed sign-in, changed tools
             # or a server that stays away end the connection.
@@ -785,7 +787,7 @@ async def check_control(directory: Path) -> None:
             require("review and approve again" in await request("authorize", {"phrase": f"AUTHORIZE {reviewed['scope_digest']}"}),
                     "A review of an earlier trading rule could still be approved")
         require(reviewed["strategy"] == strategy.as_dict(), "The review omitted the exact ETF rule")
-        for other in (strategy_profile("qqq_momentum", entry_bps=31), strategy_profile("ema_momentum")):
+        for other in (strategy_profile("qqq_momentum", entry_bps=31), strategy_profile("opening_breakout")):
             save_candidate_document(candidate, draft | {"strategy": other.as_dict()}, overwrite=True)
             require("review and approve again" in await request("authorize", {"phrase": f"AUTHORIZE {reviewed['scope_digest']}"}),
                     "A rule or setting changed without invalidating the review")
@@ -846,6 +848,9 @@ async def check_control(directory: Path) -> None:
         result = await request("authorize", {"phrase": f"AUTHORIZE {digest}", "withdraw_earlier": True})
         require(result["authorized"] is True and not runtime._holds_other_approval(directory / "permit.json", digest)
                 and len(list(directory.glob("permit.json.*.bak"))) == 2, "The desktop could not replace an earlier approval")
+        (directory / "permit.json").write_text("{", encoding="utf-8")
+        require("damaged" in await request("revoke", {"phrase": f"REVOKE {scope.account_number}"}), "A damaged approval was not named")
+        require((await request("authorize", {"phrase": f"AUTHORIZE {digest}"}))["authorized"] is True, "A damaged approval is a dead end")
         # An earlier version could save an interval too long for price history. Neither start nor resume uses it.
         with control._db:
             control._db.execute("UPDATE worker_control SET poll_seconds=361")
@@ -858,7 +863,7 @@ async def check_control(directory: Path) -> None:
         require("review again" in worker.status()["error"] and not worker.status()["running"],
                 f"Resume accepted an interval that a review refuses: {worker.status()}")
         # A resumed session waits for Robinhood only while its approved time lasts, and says at once that it is over.
-        draft["scope"]["expires_at"] = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+        draft["scope"]["expires_at"] = (datetime.now(UTC) + timedelta(seconds=3)).isoformat()
         save_candidate_document(candidate, draft, overwrite=True)
         digest = mixed_candidate_digest(*validate_candidate(draft))
         review(digest)
@@ -874,14 +879,30 @@ async def check_control(directory: Path) -> None:
                     while worker.status()["running"]:
                         await asyncio.sleep(.02)
                 require("time window" in worker.status()["error"], f"The end of the approved time was not named: {worker.status()}")
+        # A path in an error stays private. However a session ends after STOP, the STOP has worked, and the fault is in the log.
         review(digest)
         control.start(digest)
-        # A clock that ran fast at approval and was corrected since then blocks neither the session nor a revocation.
-        fast = directory / "fast.json"
-        create_authorization(fast, "x", digest, now=datetime.now(UTC) + timedelta(hours=5))
-        require(UserAuthorizationGate(fast, "x")(digest) is True, "Correcting a fast clock withdrew an approval")
-        revoke_authorization(fast)
-        rejected(lambda: UserAuthorizationGate(fast, "x")(digest))
+        with patch.object(runtime, "permit", side_effect=IsADirectoryError(21, "Is a directory", "C:/PRIVATE")):
+            await worker.recover()
+        require("IsADirectoryError" in worker.status()["error"] and "PRIVATE" not in worker.status()["error"], f"A private path is shown: {worker.status()}")
+
+        async def broken(*_args, **_options):
+            try:
+                await asyncio.sleep(9)
+            except asyncio.CancelledError:
+                raise NotADirectoryError(20, "Not a directory", "C:/PRIVATE") from None
+
+        control.start(digest)
+        with patch.object(runtime, "permit", return_value=True), patch.object(runtime, "run", broken):
+            await worker.recover()
+            await asyncio.sleep(.05)
+            stopped = await request("stop")
+        require(isinstance(stopped, dict) and (stopped["phase"], stopped["error"]) == ("Stopped", ""), f"A STOP that worked is told as {stopped}")
+        handler.flush()
+        logged = log.read_text(encoding="utf-8")
+        require("NotADirectoryError" in logged and "PRIVATE" not in logged, "The log does not name a fault after STOP, or shows a path")
+        review(digest)
+        control.start(digest)
     finally:
         logging.getLogger().removeHandler(handler)
         handler.close()
@@ -911,14 +932,27 @@ async def check_control(directory: Path) -> None:
         with patch("builtins.input", return_value=f"RESUME {digest}"):
             require(run("session", "resume") == 0 and launches == [False, True], "Confirmed resume did not recover")
         # The approval says when it withdraws an earlier one, and the worker is told so.
-        run_words = ("session", "run", "--candidate", "a", "--authorization", "b", "--earnings-database", "c")
+        run_words = ("session", "run", "--candidate", "a", "--authorization", "b", "--earnings-database", "c", "--poll-seconds", "0")
         for replaces in (True, False):
-            reply |= {"replaces_approval": replaces, "generation": 1}
+            reply |= {"replaces_approval": replaces, "can_buy": replaces, "generation": 1}
             with patch("builtins.input", return_value=f"AUTHORIZE {digest}"), patch("builtins.print") as shown:
                 run(*run_words)
             require(any("withdraws your earlier approval" in str(call) for call in shown.call_args_list) is replaces
                     and [payload["withdraw_earlier"] for operation, payload in requests if operation == "authorize"][-1] is replaces,
                     "An earlier approval was withdrawn without a word, or not withdrawn")
+            require("a check every 0 seconds" in str(shown.call_args_list) and ("It buys nothing before it ends" in str(shown.call_args_list)) is not replaces
+                    and [payload["poll_seconds"] for operation, payload in requests if operation == "review"][-1] == 0, "The approval hides its rhythm, or that it cannot buy")
+
+        def frozen(*_args, **_options):  # STOP is on disk long before a frozen worker has not answered.
+            at = time.monotonic()
+            while saved_live_session(directory)["running"] and time.monotonic() - at < 10:
+                time.sleep(.02)
+            requests.append(("frozen", saved_live_session(directory)["running"]))
+            return {}
+
+        with patch.object(worker_cli, "LocalControlClient", lambda _target: SimpleNamespace(request=frozen)):
+            require(saved_live_session(directory)["running"] and run("session", "stop") == 0 and requests[-1] == ("frozen", False),
+                    "STOP on the command line waits for a frozen worker before it is saved")
         launches.clear()
         try:
             run("session", "resolve-order")
@@ -1075,15 +1109,16 @@ async def check_exit(directory: Path) -> None:
                 saved.execute("DELETE FROM equity_v1_intents")
                 saved.execute("INSERT INTO equity_v1_intents VALUES(?)", (state,))
                 if name == "holding":
-                    saved.execute("INSERT INTO equity_v1_fills VALUES('x','SQQQ','buy',2.5,20)")
+                    saved.execute("INSERT INTO equity_v1_fills VALUES('x','SQQQ','buy',1.5,20),('y','SQQQ','buy',1,20)")  # Two accounts.
             window = SessionWindow(directory, auto_probe=False, launcher=unavailable)
             window.status_timer.stop()
             window._stop_requested, calm, quiet = after_stop, name == "exit", name in {"exit", "holding"}
             with patch.object(window, "_ask_exit_action", return_value="cancel") as asked:
                 window._apply_disconnected_status(disconnected_worker_status(stopped, absent=absent))
-                require(("Not started yet" in window.status_notice.text()) is calm and told in window.connect_detail.text()
-                        and ("order is unresolved" in window.status_notice.text()) is (state != "filled"),
-                        f"The next start after {name} was shown wrongly: {window.status_notice.text()} {window.connect_detail.text()}")
+                shown = window.desk.situation
+                require(shown.trouble is not calm and told in window.connect_detail.text()
+                        and {trouble.key for trouble in shown.troubles} & {"order", "remains"} == {"filled": set(), "open": {"remains"}}.get(state, {"order"}),
+                        f"The next start after {name} was shown wrongly: {shown.spoken} {window.connect_detail.text()}")
                 require(window.close() is quiet and asked.called is not quiet, f"Closing the window after {name} asked wrongly")
             window._closing = True
             window.close()
@@ -1095,20 +1130,20 @@ async def check_exit(directory: Path) -> None:
                 await window._refresh_status(show_errors=False)
             require(window._status["idle"] is calm, f"The desktop mistook {error!r}")
         # A worker that answers does not make a leftover order or holding harmless.
-        for behind, told in (({"order_unresolved": True, "held": []}, "order is unresolved"),
-                             ({"order_unresolved": False, "held": ["2.500000 SQQQ"]}, "holding is not managed"),
+        for behind, told in (({"order_unresolved": True, "held": []}, "One order has no answer"),
+                             ({"order_unresolved": False, "held": ["2.500000 SQQQ"]}, "Nobody is watching. 2.5 SQQQ still held"),
                              ({"order_unresolved": False, "held": []}, "Connected")):
-            window._apply_status({"running": False, "connected": True, "phase": "Connected", "last_cycle": {}, "research": {}, **behind})
-            require(told in window.status_notice.text() and ("SQQQ" in window.monitor_summary.text()) is bool(behind["held"]),
-                    f"{behind} was shown as {window.status_notice.text()}")
+            window._apply_status({"version": __version__, "running": False, "connected": True, "phase": "Connected", "last_cycle": {}, "research": {}, **behind})
+            require(told in window.desk.situation.spoken and window.desk.situation.trouble is any(behind.values())
+                    and ("SQQQ" in window.trouble_list.text()) is bool(behind["held"]), f"{behind} was shown as {window.desk.situation.spoken}")
         window._closing = True
         window.close()
 
         window = SessionWindow(directory, auto_probe=False, launcher=unavailable)
         window.status_timer.stop()
         window._update_monitor({"running": True, "last_cycle": {"status": "WAITING_ON_ORDER",
-                                                                "reasons": ["TQQQ buy is pending_approval"]}}, "Running")
-        require("TQQQ buy is pending approval" in window.monitor_cycle_time.text(), "The monitor hid why a session waits")
+                                                                "reasons": ["TQQQ buy is pending_approval"]}})
+        require("TQQQ buy is waiting for your yes" in window.monitor_cycle.text(), "The monitor hid why a session waits")
 
         dialog = StartApprovalDialog(window, {"scope_digest": "a" * 64, "evidence": "PAST RESULTS"})
         require(any("PAST RESULTS" in label.text() for label in dialog.findChildren(QLabel)),
@@ -1126,6 +1161,15 @@ async def check_exit(directory: Path) -> None:
         QTest.keyClick(dialog.entry, Qt.Key.Key_Return)
         require(not early and dialog.approve_button.isEnabled() and dialog.isVisible(),
                 "Enter or an incomplete phrase could approve real-money trading")
+        dialog.show_details(True)
+        require(dialog.authorization == f"AUTHORIZE {'a' * 64}" and dialog.entry.isVisible() and dialog.stop_button.isEnabled(),
+                "The terms took the typed letters or STOP away, or the approval names other terms than those shown")
+        dialog.show_details(False)
+        QTest.keyClick(dialog.entry, Qt.Key.Key_Backspace)
+        QTest.keyClicks(dialog.entry, "XY")
+        dialog.accept()
+        require(dialog.entry.text() == "AUTHORIZ" and dialog.isVisible() and not dialog.approve_button.isEnabled(),
+                "A wrong letter could approve real-money trading")
         dialog.close()
 
         window._worker_seen = True

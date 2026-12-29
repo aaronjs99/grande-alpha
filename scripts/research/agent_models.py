@@ -55,21 +55,12 @@ class AgentSettings:
     crypto_max_spread_bps: float = 100.0
     news_enabled: bool = False
     social_enabled: bool = False
-    paper_strategy: str = "legacy"
-    paper_max_positions: int = MAX_PAPER_POSITIONS
-    paper_max_exposure_pct: int = MAX_PAPER_EXPOSURE_PCT
 
     def validate(self) -> None:
         if type(self.local_ai_enabled) is not bool:
             raise ValueError("The AI setting must be true or false")
-        if type(self.paper_max_positions) is not int or not 1 <= self.paper_max_positions <= MAX_PAPER_POSITIONS:
-            raise ValueError("Adaptive paper positions must be between 1 and 4")
-        if type(self.paper_max_exposure_pct) is not int or not 5 <= self.paper_max_exposure_pct <= MAX_PAPER_EXPOSURE_PCT:
-            raise ValueError("Adaptive paper exposure must be between 5% and 40%")
         if not isinstance(self.local_ai_model, str) or len(self.local_ai_model) > 120 or "\x00" in self.local_ai_model:
             raise ValueError("Use an Ollama model name of at most 120 characters")
-        if self.paper_strategy not in {"legacy", "adaptive"}:
-            raise ValueError("Choose the legacy or adaptive paper strategy")
         if any(type(value) is not bool for value in (self.news_enabled, self.social_enabled)):
             raise ValueError("News and social settings must be true or false")
         if self.social_enabled and not self.news_enabled:

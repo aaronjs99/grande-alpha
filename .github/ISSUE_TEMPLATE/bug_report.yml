@@ -11,14 +11,14 @@ body:
     id: version
     attributes:
       label: GRANDE Alpha version
-      placeholder: Use Help → About or the package version
+      placeholder: Menu → About GRANDE Alpha, or the package version
     validations:
       required: true
   - type: input
     id: environment
     attributes:
       label: Environment
-      description: Windows edition and Python version, without device identifiers.
+      description: Windows edition and Python version, or phone and Android version, without device identifiers.
       placeholder: Windows 11, Python 3.12
     validations:
       required: true
@@ -28,13 +28,14 @@ body:
       label: Area
       options:
         - Installation or launch
-        - Agent desk and paper trading
-        - Paper journal or trade history
+        - Desk and paper trading
+        - Journal or trades
         - Strategy comparison and research
         - Broker connection
         - Broker session, Stop and recovery
-        - AI chat or research MCP
+        - Ask your team or research MCP
         - Command line
+        - Android app
         - Documentation
         - Other
     validations:
@@ -43,7 +44,7 @@ body:
     id: steps
     attributes:
       label: Reproduction steps
-      description: Prefer research mode. Never reproduce a problem by placing a real order.
+      description: Prefer play money. Never reproduce a problem by placing a real order.
     validations:
       required: true
   - type: textarea

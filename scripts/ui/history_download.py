@@ -1,106 +1,106 @@
-"""User-started historical download with masked keys and explicit network consent."""
+"""User-started historical download with masked keys. Nothing leaves this PC before Download is pressed."""
 
 from __future__ import annotations
 
 import asyncio
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QSpinBox,
-    QVBoxLayout,
 )
 
-from grande_alpha.research.alpaca_history import AlpacaHistoricalDataProvider, save_alpaca_credentials
+from grande_alpha.research.alpaca_history import (
+    AlpacaHistoricalDataProvider,
+    load_alpaca_credentials,
+    save_alpaca_credentials,
+)
+from grande_alpha.ui.picture_window import PictureWindow, quiet
+from grande_alpha.ui.themes import fit_screen, level_labels
 
 
-class HistoryDownloadDialog(QDialog):
+class HistoryDownloadDialog(PictureWindow):
     history_ready = Signal(object)
 
-    def __init__(self, owner):
-        super().__init__(owner)
-        self.owner = owner
+    def __init__(self, comparison):
+        super().__init__(comparison.owner, "Get prices", page=True)
         self._task = None
         self._closed = False
-        self.setWindowTitle("GRANDE · Download history")
-        self.setMinimumWidth(350)
-        self.resize(440, 360)
-        box = QVBoxLayout(self)
-        intro = QLabel("Alpaca · QQQ, TQQQ, SQQQ")
-        intro.setToolTip("Completed sessions only. Excludes the latest 15 minutes.")
-        intro.setWordWrap(True)
-        box.addWidget(intro)
-        signup = QLabel('<a href="https://app.alpaca.markets/">Free account &amp; API keys</a>')
-        signup.setOpenExternalLinks(True)
-        signup.setWordWrap(True)
-        box.addWidget(signup)
-        form = QFormLayout()
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.setMinimumSize(350, 460)
+        fit_screen(self, 560, 640)
         self.interval = QComboBox()
-        self.interval.addItem("5 minutes · less memory", "5m")
-        self.interval.addItem("1 minute", "1m")
+        self.interval.addItem("5 minutes", "5m")
+        self.interval.addItem("1 minute, needs more memory", "1m")
         self.days = QSpinBox()
         self.days.setRange(1, 60)
         self.days.setValue(60)
-        self.key = QLineEdit()
-        self.secret = QLineEdit()
+        self.key, self.secret = QLineEdit(), QLineEdit()
         for field in (self.key, self.secret):
             field.setEchoMode(QLineEdit.EchoMode.Password)
             field.setMaxLength(512)
-            field.setPlaceholderText("Leave blank to use saved keys")
-        form.addRow("Bar size", self.interval)
-        form.addRow("Calendar days", self.days)
+        self.form = form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setVerticalSpacing(6)
+        form.addRow("Last days", self.days)
+        form.addRow("Prices every", self.interval)
+        signup = QLabel('<a href="https://app.alpaca.markets/">Get free keys at Alpaca</a>')
+        signup.setOpenExternalLinks(True)
+        self.remember = QCheckBox("Keep the keys safe on this PC")
+        self.remember.setChecked(True)
         form.addRow("API key", self.key)
         form.addRow("API secret", self.secret)
-        box.addLayout(form)
-        self.remember = QCheckBox("Remember keys securely on this PC")
-        self.remember.setChecked(True)
-        box.addWidget(self.remember)
-        self.allow_download = QCheckBox("Allow this market-data download")
-        box.addWidget(self.allow_download)
-        self.status = QLabel("Compare needs 30+ sessions.")
-        self.status.setToolTip("Reuses cached history. No broker connection.")
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
-        self.status.setWordWrap(True)
-        box.addWidget(self.status)
-        box.addStretch()
-        row = QHBoxLayout()
-        self.download_button = QPushButton("Download")
+        form.addRow(self.remember)
+        form.addRow(signup)
+        level_labels(form, beside=True)
+        self.status = quiet("QQQ, TQQQ and SQQQ from Alpaca. Nothing is traded.")
+        self.sheet.box.addWidget(self.status)
+        self.sheet.box.addLayout(form)
+        self.sheet.box.addStretch()
+        self.download_button, self.change_button = QPushButton("Download"), QPushButton("Change keys")
         self.download_button.setObjectName("primary")
-        self.download_button.setEnabled(False)
-        self.allow_download.toggled.connect(self.download_button.setEnabled)
         self.download_button.clicked.connect(self._begin)
-        close = QPushButton("Close")
-        close.clicked.connect(self.reject)
-        row.addWidget(self.download_button)
-        row.addStretch()
-        row.addWidget(close)
-        box.addLayout(row)
+        self.change_button.clicked.connect(lambda: self._ask_keys(True))
+        self.set_actions(self.download_button, self.change_button)
+        self.details_button.hide()
+        try:
+            load_alpaca_credentials()
+            self._ask_keys(False)
+        except (RuntimeError, ValueError):
+            self._ask_keys(True)
+        self.days.valueChanged.connect(self._say)
+        self._say()
+
+    def _ask_keys(self, needed):
+        """The fields for the keys, which stay away while a saved pair is used."""
+        for row in range(2, self.form.rowCount()):
+            self.form.setRowVisible(row, needed)
+        self.offer(self.download_button, *([] if needed else [self.change_button]))
+
+    def _say(self):
+        days = self.days.value()
+        self.large.setText(f"{days} day{'' if days == 1 else 's'} of prices")
+        self.show_view({"kind": "print", "light": "point", "at": None}, self.large.text())
 
     def _begin(self):
         if self._task is None or self._task.done():
-            self._task = self.owner.owner._spawn(self._download())
+            self._task = self.owner._spawn(self._download())
 
     async def _download(self):
-        if not self.allow_download.isChecked():
-            return
         self.download_button.setEnabled(False)
-        for widget in (self.interval, self.days, self.key, self.secret, self.remember, self.allow_download):
+        for widget in (self.interval, self.days, self.key, self.secret, self.remember):
             widget.setEnabled(False)
         credentials = (self.key.text(), self.secret.text()) if self.key.text() or self.secret.text() else None
         self.key.clear()
         self.secret.clear()
         try:
             provider = AlpacaHistoricalDataProvider(credentials=credentials,
-                                                  cache_dir=self.owner.owner.data_dir / "sandbox_cache")
-            self.status.setText("Downloading… Close to cancel.")
+                                                  cache_dir=self.owner.data_dir / "sandbox_cache")
+            self.status.setText("Downloading… Closing this window cancels it.")
             # A newly typed key must succeed against the provider before it can replace
             # remembered credentials; an existing cache cannot validate new credentials.
             bundle = await provider.fetch(self.days.value(), self.interval.currentData(), use_cache=credentials is None)
@@ -111,7 +111,7 @@ class HistoryDownloadDialog(QDialog):
                 try:
                     await asyncio.to_thread(save_alpaca_credentials, credentials)
                 except RuntimeError:
-                    message = " History was saved, but keys could not be remembered."
+                    message = " The keys could not be remembered."
             if not self._closed:
                 self.status.setText(f"Saved {bundle.quality.sessions} sessions.{message}")
                 self.history_ready.emit(provider.cache_path)
@@ -125,13 +125,13 @@ class HistoryDownloadDialog(QDialog):
                 self.status.setText(str(error))
         except Exception:
             if not self._closed:
-                self.status.setText("History could not be downloaded or saved. Check your connection and data-folder access.")
+                self.status.setText("Not downloaded or not saved. Check the connection and the data folder.")
         finally:
             credentials = None
             if not self._closed:
-                for widget in (self.interval, self.days, self.key, self.secret, self.remember, self.allow_download):
+                for widget in (self.interval, self.days, self.key, self.secret, self.remember):
                     widget.setEnabled(True)
-                self.download_button.setEnabled(self.allow_download.isChecked())
+                self.download_button.setEnabled(True)
 
     def reject(self):
         self._closed = True

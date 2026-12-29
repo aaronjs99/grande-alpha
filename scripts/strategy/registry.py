@@ -15,7 +15,7 @@ from types import MappingProxyType
 
 from grande_alpha.configuration.json_inputs import load_json
 
-from .base import SignalStrategy, StrategyConfig
+from .base import SETTINGS, SignalStrategy, StrategyConfig
 from .ensemble import CashStrategy, ConservativeEnsembleStrategy
 from .intraday import CloseMomentumStrategy, FirstHalfHourMomentumStrategy, OpeningRangeBreakoutStrategy
 from .rolling import RollingMomentumStrategy
@@ -25,6 +25,7 @@ from .trends import CostAwareTrendStrategy, MomentumStrategy, MultiHorizonTrendS
 @dataclass(frozen=True, slots=True)
 class Rule:
     label: str
+    what: str  # What it does, in fewer than 60 characters. Every surface shows these words, whatever the settings are.
     version: int
     factory: Callable[[StrategyConfig], SignalStrategy]
     parameters: tuple[str, ...] = ()
@@ -32,6 +33,13 @@ class Rule:
     components: tuple[str, ...] = ()
     # Only these inputs may vary in the small Evidence Lab sensitivity grid.
     sweep: tuple[str, ...] = ()
+    evidence: str = ""  # What ten years of prices showed for the default settings, 2026-12-28. Read before real money.
+    buying: str = ""  # What a broker session asks for beyond the settings.
+    paper_only: str = ""  # Why the rule may not trade real money.
+
+    @property
+    def live(self) -> bool:
+        return not self.paper_only
 
 
 _EMA = ("warmup_bars", "fast_ema", "slow_ema", "momentum_bars", "trend_threshold_bps")
@@ -39,31 +47,50 @@ _TREND = ("warmup_bars", "trend_short_bars", "trend_medium_bars", "trend_long_ba
 _OPEN = ("opening_range_minutes", "breakout_buffer_bps")
 _CLOSE = ("close_momentum_bps",)
 _VOTES = ("ema_momentum", "multi_horizon_trend", "first_half_hour_momentum", "opening_breakout")
+_WORSE = "over ten years it did worse than a steady holding"
+_NIGHTS = "It held the 3x fund on {} of the nights."
+_BUYS = "At a minimum confidence of 0.6, a broker session buys only above {}."
+_NO_EDGE = "Ten years of prices showed no clear advantage of {} over a steady holding of the same average size."
+UNTESTED = "These settings have not been tested. The rule can hold the 3x fund overnight."
 
 STRATEGIES = MappingProxyType({
-    "cash": Rule("Cash", 1, CashStrategy),
-    "qqq_momentum": Rule("Rolling QQQ momentum", 1, RollingMomentumStrategy,
-                         ("lookback_minutes", "entry_bps"), intervals=(0,), sweep=("entry_bps",)),
-    "ema_momentum": Rule("EMA momentum", 1, MomentumStrategy, _EMA,
-                         sweep=("fast_ema", "slow_ema", "trend_threshold_bps")),
-    "multi_horizon_trend": Rule("Multi-horizon trend", 1, MultiHorizonTrendStrategy, _TREND,
-                                sweep=("trend_threshold_bps",)),
-    "cost_aware_trend": Rule("Cost-aware trend", 1, CostAwareTrendStrategy,
-                             (*_TREND, "round_trip_cost_bps"), sweep=("trend_threshold_bps",)),
-    "close_momentum": Rule("Closing momentum", 1, CloseMomentumStrategy, _CLOSE, sweep=_CLOSE),
-    "first_half_hour_momentum": Rule("First 30m momentum", 1, FirstHalfHourMomentumStrategy, _CLOSE, sweep=_CLOSE),
-    "opening_breakout": Rule("Opening-range breakout", 1, OpeningRangeBreakoutStrategy, _OPEN, sweep=_OPEN),
-    "conservative_ensemble": Rule("Voting ensemble", 1, ConservativeEnsembleStrategy,
+    "cash": Rule("Cash", "Buys neither fund and sells one that is still held", 1, CashStrategy,
+                 evidence="Cash buys neither fund and sells one that is still held."),
+    "qqq_momentum": Rule("Recent move", "Follows the move of QQQ over up to two hours", 1, RollingMomentumStrategy,
+                         ("lookback_minutes", "entry_bps"), intervals=(0,), sweep=("entry_bps",),
+                         evidence=f"{_NO_EDGE.format('the TQQQ/SQQQ rule')} {_NIGHTS.format('45%')}",
+                         buying=_BUYS.format("a move of 0.30%")),
+    "ema_momentum": Rule("Two averages", "Compares a fast and a slow average of QQQ", 1, MomentumStrategy, _EMA,
+                         sweep=("fast_ema", "slow_ema", "trend_threshold_bps"), paper_only=_WORSE),
+    "multi_horizon_trend": Rule("Three trends", "Acts when a short, a middle and a long trend agree", 1,
+                                MultiHorizonTrendStrategy, _TREND, sweep=("trend_threshold_bps",), paper_only=_WORSE),
+    "cost_aware_trend": Rule("Strong trends", "Acts when three trends all exceed costs and noise", 1, CostAwareTrendStrategy,
+                             (*_TREND, "round_trip_cost_bps"), sweep=("trend_threshold_bps",),
+                             paper_only="in ten years its signal was never strong enough to buy"),
+    "close_momentum": Rule("Day's move", "Near the close, follows the move since the opening", 2, CloseMomentumStrategy,
+                           _CLOSE, sweep=_CLOSE, evidence=f"{_NO_EDGE.format('this rule')} {_NIGHTS.format('about 70%')}",
+                           buying=_BUYS.format("2.4 times this move")),
+    "first_half_hour_momentum": Rule("Morning move", "Near the close, follows the first half hour, from day two", 2,
+                                     FirstHalfHourMomentumStrategy, _CLOSE, sweep=_CLOSE,
+                                     evidence="In ten years of prices this rule trailed a steady holding of the same average size "
+                                              f"by about 3 points a year, which can be chance. {_NIGHTS.format('56%')}",
+                                     buying=_BUYS.format("2.4 times this move")),
+    "opening_breakout": Rule("Breakout", "Follows QQQ when it leaves its range after the opening", 2,
+                             OpeningRangeBreakoutStrategy, _OPEN, sweep=_OPEN,
+                             evidence=f"{_NO_EDGE.format('this rule')} {_NIGHTS.format('more than half')}",
+                             buying=f"{_BUYS.format('3.4 times this distance')} It never buys before 10:00 in New York."),
+    "conservative_ensemble": Rule("Four votes", "Acts when enough of four other rules agree", 2, ConservativeEnsembleStrategy,
                                   tuple(dict.fromkeys((*_EMA, *_TREND, *_CLOSE, *_OPEN, "ensemble_min_votes"))),
-                                  components=_VOTES, sweep=("ensemble_min_votes", "trend_threshold_bps")),
+                                  components=_VOTES, sweep=("ensemble_min_votes", "trend_threshold_bps"), paper_only=_WORSE),
 })
 STRATEGY_NAMES = MappingProxyType({name: rule.label for name, rule in STRATEGIES.items()})
 _DEFAULTS = StrategyConfig()
+OUTDATED = "This rule has changed since it was saved. Choose it again and review it"
 
 
 def _rule(name: str) -> Rule:
     if not isinstance(name, str) or name not in STRATEGIES:
-        raise ValueError("Select a registered QQQ strategy")
+        raise ValueError("This is not a rule of GRANDE")
     return STRATEGIES[name]
 
 
@@ -100,11 +127,12 @@ class StrategyProfile:
         active = rule_parameters(self.name, self.config)
         object.__setattr__(self, "config", StrategyConfig(strategy_name=self.name, **active))
         if type(self.interval_seconds) is not int or self.interval_seconds not in self.rule.intervals:
-            raise ValueError(f"{self.name} supports intervals {self.rule.intervals} in seconds")
+            need = "needs 1-minute or 5-minute bars" if self.rule.intervals[0] else "follows live prices, not bars. Choose quotes"
+            raise ValueError(f"The rule {self.rule.label} {need}")
         if "opening_range_minutes" in self.rule.parameters and (
             self.config.opening_range_minutes * 60 % self.interval_seconds
         ):
-            raise ValueError("The opening range must contain a whole number of bars")
+            raise ValueError(f"{SETTINGS['opening_range_minutes']}: enter a multiple of {self.interval_seconds // 60}")
 
     @property
     def name(self) -> str:
@@ -116,14 +144,31 @@ class StrategyProfile:
 
     @property
     def label(self) -> str:
-        cadence = f"{self.interval_seconds // 60}m" if self.interval_seconds else "quotes"
-        return f"{self.rule.label} v{self.rule.version} · {cadence}"
+        cadence = f"{self.interval_seconds // 60} min bars" if self.interval_seconds else "quotes"
+        return f"{self.rule.label}{', changed' if self.changed else ''} v{self.rule.version}, {cadence}"
+
+    @property
+    def changed(self) -> bool:
+        """Whether its settings are not the ones it came with. The size of the bars is a choice, not a change."""
+        return self != strategy_profile(self.name, interval_seconds=self.interval_seconds)
+
+    @property
+    def evidence(self) -> str:
+        """What past prices say about exactly these settings."""
+        return UNTESTED if self.changed else self.rule.evidence
+
+    @property
+    def warmup_minutes(self) -> int:
+        """Minutes after the open until this rule can give its first signal of a day."""
+        return build_strategy(self.config).warmup_minutes(self.interval_seconds // 60)
 
     def check_poll(self, seconds: float) -> None:
         if type(seconds) not in (float, int) or not 0 < seconds < float("inf"):
             raise ValueError("Choose a valid number of seconds between price checks")
-        if self.interval_seconds and seconds > self.interval_seconds:
-            raise ValueError(f"Check quotes at least once per {self.interval_seconds}-second strategy bar")
+        # A bar without a price counts as missed, and one check a bar can miss it by a second.
+        if self.interval_seconds and seconds > self.interval_seconds / 2:
+            raise ValueError(f"Seconds between checks: enter at most {self.interval_seconds // 2}. "
+                             f"The rule {self.rule.label} needs two checks in each bar")
 
     def as_dict(self) -> dict:
         doc = {"name": self.name, "version": self.rule.version,
@@ -150,7 +195,7 @@ def strategy_profile(name: str, *, interval_seconds: int | None = None, **parame
 def parse_strategy(value: object) -> StrategyProfile:
     """Saved documents must be complete, including the exact versions that were reviewed."""
     if not isinstance(value, dict):
-        raise ValueError("A strategy profile must be an object")
+        raise ValueError("This is not a rule file of GRANDE")
     rule = _rule(value.get("name"))
     fields = {"name", "version", "interval_seconds", "parameters"}
     if rule.components:
@@ -158,9 +203,9 @@ def parse_strategy(value: object) -> StrategyProfile:
         parts = value.get("components")
         if (not isinstance(parts, dict) or set(parts) != set(rule.components)
                 or any(type(v) is not int or v != STRATEGIES[k].version for k, v in parts.items())):
-            raise ValueError("Ensemble components changed. Select the current strategy and review it again")
+            raise ValueError(OUTDATED)
     if set(value) != fields or type(value.get("version")) is not int or value["version"] != rule.version:
-        raise ValueError("Unsupported strategy fields or version. Select the current strategy and review it again")
+        raise ValueError(OUTDATED)
     params = value["parameters"]
     if not isinstance(params, dict) or set(params) != set(rule.parameters):
         raise ValueError("Provide exactly the parameters for this strategy")
@@ -168,12 +213,19 @@ def parse_strategy(value: object) -> StrategyProfile:
 
 
 def load_strategy(path: Path) -> StrategyProfile:
-    return parse_strategy(load_json(path, max_bytes=8192))
+    try:
+        document = load_json(path, max_bytes=8192)
+    except ValueError as error:
+        raise ValueError(f"{path.name} is not a rule file of GRANDE") from error
+    return parse_strategy(document)
 
 
 def strategy_catalog() -> list[dict]:
-    return [{"label": rule.label, "intervals": list(rule.intervals), "profile": strategy_profile(name).as_dict()}
-            for name, rule in STRATEGIES.items()]
+    """What a surface needs to offer the rules, cash last: names, what each does, its settings in words, and whether it may
+    trade real money."""
+    return [{"label": rule.label, "what": rule.what, "live": rule.live, "buying": rule.buying, "intervals": list(rule.intervals),
+             "settings": {key: SETTINGS[key] for key in rule.parameters}, "profile": strategy_profile(name).as_dict()}
+            for name, rule in sorted(STRATEGIES.items(), key=lambda item: item[0] == "cash")]
 
 
 # Existing mixed plans without a selector have one specific meaning.

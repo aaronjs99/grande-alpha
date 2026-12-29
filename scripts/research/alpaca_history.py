@@ -55,8 +55,8 @@ def load_alpaca_credentials() -> tuple[str, str]:
             values = json.loads(saved)
             return _validate_credentials((values["key"], values["secret"]))
     except Exception:
-        raise RuntimeError("Could not read saved Alpaca keys; enter them again in Download history") from None
-    raise RuntimeError("Add your free Alpaca account's API key and secret in Download history")
+        raise RuntimeError("Could not read saved Alpaca keys; enter them again in Get prices") from None
+    raise RuntimeError("Add your free Alpaca account's API key and secret in Get prices")
 
 
 def save_alpaca_credentials(credentials: tuple[str, str]) -> None:

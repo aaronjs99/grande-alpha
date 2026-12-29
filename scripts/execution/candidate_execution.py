@@ -17,12 +17,7 @@ CONTRACT_VERSION = 1
 
 @dataclass(frozen=True)
 class CandidateExecutionContract:
-    """Immutable candidate-bound execution, sizing, and lifecycle semantics.
-
-    Market observations (bar ranges, quoted spreads, prices, and volume) remain explicit
-    inputs. Historical replay and the broker execution path can share these formulas without
-    pretending their market-data sources are identical.
-    """
+    """How the replay of past prices sizes, fills and ends its virtual trades. Live trading does it otherwise."""
 
     contract_version: int = CONTRACT_VERSION
     initial_cash: float = 50.0
@@ -234,8 +229,6 @@ def size_entry(
     realized_volatility: float | None,
     available_volume: float | None = None,
 ) -> EntrySizing:
-    """Pure entry sizing shared by replay, virtual shadow, and broker-order preparation."""
-
     if not all(math.isfinite(value) for value in (equity, settled_cash, price)) or price <= 0:
         raise ValueError("Sizing inputs must be finite and entry price must be positive")
     scale = volatility_scale(contract, realized_volatility)
@@ -267,17 +260,11 @@ def observed_range_bps(open_price: float, high: float, low: float) -> float:
 def effective_spread_bps(
     contract: CandidateExecutionContract,
     *,
-    quoted_spread_bps: float | None = None,
-    range_bps: float = 0.0,
+    range_bps: float,
 ) -> float:
     if not math.isfinite(range_bps) or range_bps < 0:
         raise ValueError("Observed range must be finite and nonnegative")
-    modeled = contract.base_spread_bps + range_bps * contract.spread_volatility_multiplier
-    if quoted_spread_bps is None:
-        return modeled
-    if not math.isfinite(quoted_spread_bps) or quoted_spread_bps < 0:
-        raise ValueError("Quoted spread must be finite and nonnegative")
-    return max(modeled, quoted_spread_bps)
+    return contract.base_spread_bps + range_bps * contract.spread_volatility_multiplier
 
 
 def execution_price(
@@ -304,11 +291,7 @@ def decision_due(
     last_decision_count: int,
     decision_stride: int,
 ) -> bool:
-    """Return whether another completed-bar decision is due.
-
-    Counts are deliberately explicit so replay and the broker execution path
-    do not mix provider-poll cadence with completed-analysis-bar cadence.
-    """
+    """Return whether another completed-bar decision is due."""
 
     values = (analysis_count, last_decision_count, decision_stride)
     if any(isinstance(value, bool) or not isinstance(value, int) for value in values):
@@ -355,22 +338,6 @@ def daily_loss_reached(
         and session_drawdown_amount(session_peak_equity=peak, current_equity=current_equity)
         >= session_start_equity * contract.max_daily_loss_pct
     )
-
-
-def entry_block_reason(
-    contract: CandidateExecutionContract,
-    *,
-    entries_this_session: int,
-    consecutive_losses: int,
-    daily_loss_paused: bool,
-) -> str:
-    if daily_loss_paused:
-        return "Daily loss pause"
-    if consecutive_losses >= contract.max_consecutive_losses:
-        return "Consecutive loss pause"
-    if entries_this_session >= contract.max_entries_per_day:
-        return "Daily entry cap"
-    return ""
 
 
 def next_consecutive_losses(current: int, realized_pnl: float) -> int:

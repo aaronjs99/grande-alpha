@@ -67,7 +67,7 @@ def _token(data_dir: Path, *, create: bool) -> str:
             value = secrets.token_hex(32)
             keyring.set_password(_TOKEN_SERVICE, account, value)
         if not value:
-            raise LocalControlError("Local control credential is unavailable")
+            raise LocalControlError("No background worker can be reached here")
         return value
 
     path = data_dir / "worker-control.token"
@@ -86,7 +86,7 @@ def _token(data_dir: Path, *, create: bool) -> str:
             raise LocalControlError("Local control credential has unsafe ownership or permissions")
         value = path.read_text(encoding="ascii").strip()
     except FileNotFoundError as error:
-        raise LocalControlError("Local control credential is unavailable") from error
+        raise LocalControlError("No background worker can be reached here") from error
     if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
         raise LocalControlError("Local control credential is invalid")
     return value

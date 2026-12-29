@@ -1,4 +1,4 @@
-"""Research-only PEAD candidate screening; intentionally has no broker/controller imports."""
+"""The check of a published report that a live purchase of a single stock needs; `data earnings screen` runs it alone."""
 
 from __future__ import annotations
 

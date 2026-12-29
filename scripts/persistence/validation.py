@@ -16,28 +16,6 @@ def _parse_aware_utc(value: str, *, field: str) -> datetime:
     return parsed.astimezone(UTC)
 
 
-def _valid_provenance_record(
-    provenance_hash: str,
-    provenance: dict[str, Any] | None,
-    dataset_hash: str,
-) -> bool:
-    if not isinstance(provenance, dict):
-        return False
-    try:
-        from grande_alpha.research.historical_models import DataProvenance
-
-        allowed = DataProvenance.__dataclass_fields__.keys()
-        record = DataProvenance(**{key: value for key, value in provenance.items() if key in allowed})
-    except (TypeError, ValueError):
-        return False
-    return bool(
-        record.evidence_eligible
-        and record.runtime_observation_eligible
-        and record.digest == provenance_hash
-        and record.canonical_dataset_hash == dataset_hash
-    )
-
-
 def _valid_quality_record(
     raw_quality: Any,
     expected_hash: str,

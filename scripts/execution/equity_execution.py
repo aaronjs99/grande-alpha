@@ -110,12 +110,12 @@ def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Acc
                   portfolio: Portfolio, positions: list[Position], quotes: dict[str, Quote],
                   now: datetime, reconciled_at: datetime, tradable: bool, fractional: bool,
                   daily_notional: float, daily_orders: int, daily_loss_latched: bool,
-                  has_unresolved_orders: bool, orders_last_minute: int = 0) -> dict:
+                  orders_last_minute: int) -> dict:
     """Pure preflight. Returning allowed=True grants no authority and submits nothing."""
     scope.validate()
     intent.validate()
     portfolio.validate()
-    for flag in (tradable, fractional, daily_loss_latched, has_unresolved_orders):
+    for flag in (tradable, fractional, daily_loss_latched):
         if type(flag) is not bool:
             raise ValueError("Broker eligibility and risk flags must be explicit booleans")
     for timestamp in (now, reconciled_at):
@@ -143,8 +143,6 @@ def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Acc
         reasons.append("REGULAR_SESSION_CLOSED")
     if not tradable:
         reasons.append("INSTRUMENT_NOT_TRADABLE")
-    if has_unresolved_orders:
-        reasons.append("UNRESOLVED_ORDER")
     by_symbol, exposure = {}, 0.0
     for position in positions:
         if not symbol_valid(position.symbol) or position.symbol in by_symbol:

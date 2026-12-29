@@ -1,21 +1,20 @@
 # Research and evidence
 
-GRANDE Alpha's included policies are experiments, not demonstrated trading edges. On real prices up
-to December 2026, neither the default ETF rule nor the research rules in those studies showed an advantage. See the
-[dated check](historical/LIVE_RULE_REPLAY_2026-12-26.md) and the
-[test of the default ETF rule](historical/RULE_GAP_2026-12-27.md). A
-[wider search](historical/PROFIT_RESEARCH_2026-12-26.md) over ten years of minute prices and forty
-years of daily prices found no rule to replace them with. A
-[test on seven years of earnings reports and prices](historical/STOCK_RESEARCH_2026-12-26.md) found no
-reliable advantage in the live earnings rule or in 14 other stock rules. Nor did a
-[test of 30 rules that trade rarely](historical/LOW_TURNOVER_RESEARCH_2026-12-26.md), among them buying dips,
-funds that sell insurance against falls, and mixes of stocks, bonds and gold. A
-[test of gains for small accounts](historical/SMALL_ACCOUNT_RESEARCH_2026-12-26.md) lists two small ones,
-a Treasury-bill fund for idle cash and buyback offers that the owner accepts by hand, which was not tried at
-Robinhood. Neither is a trading rule. The mixed candidate combines timestamped
-post-earnings observations for individual stocks with a bounded QQQ/TQQQ/SQQQ allocation. ETF
-allocation and stock allocation have separate caps. Missing earnings, price history, or sector
-information leaves the affected stock budget in cash rather than increasing leveraged-ETF exposure.
+No included rule has shown an advantage. Tests up to December 2026:
+
+- [All eight ETF rules](historical/EIGHT_RULES_2026-12-28.md) on ten years of prices: none reliably better than a steady holding,
+  three reliably worse.
+- [The default rule](historical/RULE_GAP_2026-12-27.md) on the same years, and
+  [on real prices of 2026](historical/LIVE_RULE_REPLAY_2026-12-26.md): no advantage.
+- [Other rules](historical/PROFIT_RESEARCH_2026-12-26.md) on ten years of minute prices and forty years of daily prices: none to
+  replace it with.
+- [The earnings rule and 14 other stock rules](historical/STOCK_RESEARCH_2026-12-26.md) on seven years of reports: no reliable
+  advantage.
+- [30 rules that trade rarely](historical/LOW_TURNOVER_RESEARCH_2026-12-26.md), such as buying dips: none.
+- [Gains for small accounts](historical/SMALL_ACCOUNT_RESEARCH_2026-12-26.md): two small ones, neither a trading rule. One is a
+  Treasury-bill fund for idle cash. The other, accepting buyback offers by hand, was not tried at Robinhood.
+
+Stocks and ETFs have separate limits; missing data leaves that part in cash.
 
 ## Data contracts
 
@@ -39,16 +38,14 @@ settlement assumptions that the proposed runtime uses. Separate development and 
 holdout periods; report failures as well as passes. Paper simulation measures software behavior and
 operational handling, but cannot prove future profit or exact live fill prices.
 
-Legacy Evidence Lab certificates and exact-runtime manifests are retained as historical research
-records. They are not a mandatory profit gate for the mixed live route. Independent technical
-checks for broker permission, exact approval, risk limits, durable recovery, and executable data
-remain necessary. Crypto Agent Desk material remains exploratory; it is not part of the mixed
+Legacy Evidence Lab certificates are retained as historical research records. They are not a
+mandatory profit gate for the mixed live route. Independent technical checks for broker permission,
+exact approval, risk limits, durable recovery, and executable data remain necessary. Crypto Agent Desk material remains exploratory; it is not part of the mixed
 stock/ETF execution route.
 
 ## Strategy comparison
 
-Open **Research → Compare strategies**. Use **Download** for Alpaca's delayed
-SIP history, or **Open** for an existing JSON cache, then **Compare**. Alpaca downloads
+**Menu → Compare** takes Alpaca's free delayed SIP history (**Get prices**) or an existing JSON cache (**Open file…**). Alpaca downloads
 native 1m or 5m QQQ/TQQQ/SQQQ bars for up to 60 calendar days of completed regular sessions.
 It requests split-adjusted prices (not dividend-adjusted), follows every pagination token,
 bounds response sizes and retained data, and streams cache writes to an atomic replacement. A
@@ -59,7 +56,7 @@ being interpolated.
 The free plan excludes the latest 15 minutes; GRANDE leaves a 16-minute margin and does not
 use delayed history as a live quote feed. No provider response sets research-use, redistribution
 or live-approval flags. Generic OHLCV history remains exploratory rather than exact quote or
-licensed Evidence Lab input. The signup, secure-key and CLI steps are in the User Guide.
+licensed Evidence Lab input. The [user guide](USER_GUIDE.md#download-minute-level-history) has the steps.
 
 Input requires aligned QQQ/TQQQ/SQQQ OHLCV bars, a matching content hash, regular calendar
 sessions, and at least 30 trading days at 1m or 5m cadence. Outside-session and off-grid bars
@@ -76,21 +73,20 @@ against cash. There is no parameter optimization. All use the
 same virtual money, costs, caps, settlement, exits and timing. Illustrative defaults are $1,000
 starting cash, at most $100 per entry, 40% exposure, 0.5% stop-risk budget, 2% daily loss pause,
 and a 15% annualized volatility target. These are research assumptions, not live limits.
-All active rules take QQQ observations. Bullish and bearish signals select TQQQ and SQQQ,
-subject to each mode's entry and risk checks. Simulation fills, paper quotes and broker
-execution differ. A comparison never switches or starts another mode.
+All active rules take QQQ observations. Bullish and bearish signals select TQQQ and SQQQ.
+Stops, size and holding time [differ in paper and live](USER_GUIDE.md#comparison-paper-and-live).
 
-| Profile | Signal |
-| --- | --- |
-| `cash` | Zero ETF target. In a mixed account the earnings allocation is independent. |
-| `qqq_momentum` | Rolling return over up to 120 minutes by default. Weak moves may keep a holding but cannot open one. |
-| `ema_momentum` | Fast and slow exponential averages, confirmed by recent momentum. |
-| `multi_horizon_trend` | Directional agreement at three lookbacks. |
-| `cost_aware_trend` | Three log returns above a cost and volatility hurdle. |
-| `opening_breakout` | Close beyond the completed opening range and a buffer. |
-| `close_momentum` | Return from the session open, acted on in the last half hour. |
-| `first_half_hour_momentum` | Prior close to first half-hour return, acted on in the last half hour. |
-| `conservative_ensemble` | Minimum agreeing votes from EMA, multi-horizon, first half-hour and breakout. Ties stay flat. |
+| Profile | Name | Signal | Real money |
+| --- | --- | --- | --- |
+| `cash` | Cash | Zero ETF target. In a mixed account the earnings allocation is independent. | Yes |
+| `qqq_momentum` | Recent move | Rolling return over up to 120 minutes by default. Weak moves may keep a holding but cannot open one. | Yes. Often holds overnight |
+| `ema_momentum` | Two averages | Fast and slow exponential averages, confirmed by recent momentum. | No, reliably worse than a steady holding |
+| `multi_horizon_trend` | Three trends | Directional agreement at three lookbacks. | No, reliably worse |
+| `cost_aware_trend` | Strong trends | Three log returns above a cost and volatility hurdle. | No, never strong enough to buy |
+| `opening_breakout` | Breakout | Close beyond the completed opening range and a buffer. | Yes, from 10:00 at the earliest. Often holds overnight |
+| `close_momentum` | Day's move | Return from the session open, acted on in the last half hour. | Yes. Often holds overnight |
+| `first_half_hour_momentum` | Morning move | Prior close to first half-hour return, acted on in the last half hour. | Yes. Often holds overnight |
+| `conservative_ensemble` | Four votes | Minimum agreeing votes from EMA, multi-horizon, first half-hour and breakout. Ties stay flat. | No, reliably worse |
 
 The rolling rule sees distinct quotes online and sampled closes in historical bars.
 Other profiles use completed 1m or 5m bars. Quote bars use sampled midpoints, so their
@@ -98,10 +94,15 @@ highs, lows and closes can differ from the provider's trade bars. The same rule 
 observations need not give identical results. No missing bucket is interpolated. A prior
 close is eligible only from the preceding scheduled session's last bucket.
 
+Live, a purchase needs a signal strength of 0.6, unless **Confidence from** in the limits says otherwise. It takes a
+move of at least 0.3 % for Recent move, 2.4 times the set move for Day's move and Morning move, and 3.4 times the buffer for
+Breakout, and more if these settings are tiny. Every rule starts again each session, also in the sandbox and the Evidence
+Lab. With 5m bars Two averages needs two hours for its first signal, and Three trends and Strong trends three; on paper a
+fund kept overnight waits until then. A run whose bars are too few for the rule in one session is refused before any test
+date is used.
+
 The report also shows QQQ, TQQQ and SQQQ from first open to last close, before costs,
-interest or distributions. Those passive references do not enter selection. The default
-cost-aware signal uses a 10 basis point round-trip floor. Stress changes the modeled
-execution costs while keeping that signal parameter fixed.
+interest or distributions. Those passive references do not enter selection.
 
 The first 70% of sessions are development, followed by one purged session and the final block.
 Development contains three disjoint chronological blocks. A rule needs positive after-cost
@@ -123,15 +124,16 @@ final pass/fail are reported separately.
 For the cost-aware rule, `h` is a horizon in completed bars (3, 12 or 36), `P` is observed
 QQQ close, and `r_h` is its cumulative log movement in basis points:
 `r_h = 10000 * log(P_now / P_h_bars_ago)`. The noise estimate `s` is the population standard
-deviation of the last 36 one-bar log movements in basis points. The fixed cost floor `c` is the
-profile's `round_trip_cost_bps`. Only legacy sandbox settings with `signal_cost_bps: null`
-derive it from spread, slippage and round-trip commissions as a fraction of entry notional.
+deviation of the last 36 one-bar log movements in basis points. The cost floor `c` is what the run
+itself charges there and back for spread, slippage and commissions, 15 in the comparison. A saved rule keeps its own
+`round_trip_cost_bps`.
 The hurdle `t_h` is `max(trend_threshold_bps, c + 1.5 * s * sqrt(h))`.
 Every horizon must clear its hurdle in the same direction; otherwise the signal is flat.
 This filters past movement, not a forecast of profitable future movement. The noise multiplier
-is fixed and not statistically calibrated. Indicators and sizing volatility rewarm each
-session in this comparison. Fifteen-minute and daily bars cannot support this intraday warm-up
-consistently and are excluded; existing generic daily research retains cross-session indicators.
+is fixed and not statistically calibrated.
+
+The comparison takes 1m and 5m bars only. The sandbox also takes longer ones, but refuses a rule that they cannot serve in one
+session. It refuses daily bars for the rules that need minutes: Breakout, Day's move, Morning move and Four votes.
 
 Existing sizing caps entries by requested notional, equity times the risk budget divided by
 stop distance, and the exposure limit. It then scales down when realized volatility exceeds
@@ -139,7 +141,7 @@ its target and respects settled cash and fees. Gaps, delayed exits and execution
 cause larger losses than the nominal risk budget. Cost stress freezes signal hurdles and changes
 execution costs only.
 
-Generic replay executes scheduled opening actions before evaluating the current completed close.
+The replay executes scheduled opening actions before evaluating the current completed close.
 A cash exit completes before new direction changes; daily pauses do not keep moving its deadline.
 A losing rotation updates loss admission before a replacement buy. Partial sells count as one
 trade only upon full closure. Calendar-close attempts obey configured execution constraints;
@@ -227,7 +229,7 @@ The report shows results after an assumed 20 basis point round trip, against cas
 benchmark, and counts finished windows that still have no score. Avoid rows are compared with buying
 the stock, so the assumed cost counts in their favor; a flat price scores as right. Fewer than 30
 non-overlapping windows is marked too small; reaching 30 is not proof of an edge. The log grants no
-authority and does not feed qualification certificates.
+authority.
 
 ## Agent research prompts and local MCP
 
@@ -239,8 +241,8 @@ or approve financial limits. Do not include secrets in briefs or research receip
 
 MCP (Model Context Protocol) is an optional local stdio connection for a compatible AI client.
 It is not a hosted URL and does not install a model, create a cloud account, or connect to every
-AI product. Install the package with `.\grande.ps1 setup`, connect and review the account in the
-desktop, then open **Details** and enable **research MCP**. The equivalent CLI actions are
+AI product. Install the package with `.\grande.ps1 setup`, connect and check your limits in the
+desktop, then press **Enable research MCP** in **Details → Log**. The equivalent CLI actions are
 `.\grande.ps1 cli research mcp enable` and `.\grande.ps1 cli research mcp status`; status shows
 the local bridge path. Configure a compatible client to launch the Python program that `setup`
 printed with the arguments `-m grande_alpha.research.agent_mcp --bridge PATH`, where `PATH` is
@@ -252,6 +254,7 @@ The server exposes only:
 
 | Tool | Research effect |
 |---|---|
+| `list_etf_strategies` | Read the ETF rules and their settings |
 | `get_research_context` | Read worker progress, prompts, universe, timestamps, numeric observations, and proposal labels |
 | `set_research_brief` | Change team, equity, or crypto brief for the next cycle |
 | `configure_research_universe` | While stopped, set research symbols; an empty crypto list discovers supported USD pairs |
@@ -275,11 +278,11 @@ security boundary. There is no network listener or persistent MCP authorization.
 
 ### Virtual paper sessions
 
-The desktop's **Start paper** dialog starts a paper session without requiring an external AI
+The desktop's **Paper setup** starts a paper session without requiring an external AI
 client. `start_paper_trading` offers the same operation through MCP. Both require explicitly
 supplied `initial_cash` and `trade_cash`. The desktop offers editable virtual defaults of $1,000
 and $100; these are not live financial limits. The default source is
-`demo`, which uses fixed synthetic quotes and never calls market-data or model providers. Select
+`demo`, which uses made-up quotes and never calls market-data or model providers. Select
 `source="broker_quotes"` only to simulate against current broker quotes. After Connect, a unique
 eligible account can supply read-only quotes without a live-session Review or approval. Ambiguous
 account selection is rejected; existing reviewed account choices are preserved. Optional public news,
@@ -287,17 +290,20 @@ public Bluesky search and a named local Ollama model are available for broker-qu
 the demo rejects these options. Social results are unverified, and Ollama receives only research
 observations and configured source excerpts. No X API or paid social connector is included.
 
-The simulation cannot reach order-placement methods. `stop_research` or **Stop paper** stops the
+The simulation cannot reach order-placement methods. `stop_research` or **End** stops the
 simulation and discards pending virtual intents; existing virtual fills and positions remain in
 the local paper journal. Reopening the desktop reconnects to an existing worker's reported
 paper journal; a fresh worker does not resume paper automatically and forgets the briefs and
 symbols set through MCP.
 
-The demo uses the existing legacy rules. A broker-quote paper run uses `adaptive-trend-v1`: it requires
+An ETF rule sells only when its signal ends. Its demo takes random steps for QQQ and three times each step for the funds. Of
+200 such walks it shows the one on which all rules come closest to their average result, which is about minus the costs.
+
+**Stocks and crypto** have test rules of their own. With broker quotes these are `adaptive-trend-v1`: it requires
 distinct-quote warm-up, a rising fast trend, a breakout, and estimated movement above spread,
-slippage and observed-noise costs. Paper exits
+slippage and observed-noise costs. Its exits
 include modeled loss, trailing, target, trend-reversal and time rules. These are not broker-held
-stops. Fills require a later valid quote. A repeated quote leaves a pending virtual order waiting;
+stops. For every rule, fills require a later valid quote. A repeated quote leaves a pending virtual order waiting;
 a stale, wide or invalid quote cancels a pending buy, while a pending exit waits up to 10 minutes
 for a usable quote. Fills apply 5 basis points of adverse slippage. The model
 omits commissions, market impact, partial fills and settlement constraints, so it can overstate
@@ -314,7 +320,7 @@ behavior require separate evidence.
 
 ### Local desk chat
 
-**AI chat** is a plain-text conversation beside the shared worker. An explicit Send
+**Ask your team** is a plain-text conversation beside the shared worker. An explicit Send
 uses `http://127.0.0.1:11434/api/chat`, with redirects and environment proxies disabled.
 It sends only bounded paper metrics, six module stages, recent research events and up to four
 conversation messages. Broker account identifiers, real balances/positions/orders, credentials,

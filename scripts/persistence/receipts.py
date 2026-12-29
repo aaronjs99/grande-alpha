@@ -3,16 +3,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .base import Repository
 
-
-class ReceiptsRepository(Repository):
+class ReceiptsMethods:
     def receipt(self, category: str, summary: str, payload: Any = None, severity: str = "info") -> None:
         with self.transaction():
             cursor = self._connection.execute(
                 "INSERT INTO receipts(created_at,category,severity,summary,payload_json) VALUES(?,?,?,?,?)",
                 (
-                    self._store._now().isoformat(),
+                    self._now().isoformat(),
                     category,
                     severity,
                     summary,
@@ -22,7 +20,7 @@ class ReceiptsRepository(Repository):
             if severity in {"warning", "error", "critical"}:
                 self._connection.execute(
                     "INSERT INTO device_notifications(receipt_id,created_at,severity,summary) VALUES(?,?,?,?)",
-                    (cursor.lastrowid, self._store._now().isoformat(), severity, summary),
+                    (cursor.lastrowid, self._now().isoformat(), severity, summary),
                 )
 
     def device_notifications(
@@ -45,7 +43,7 @@ class ReceiptsRepository(Repository):
         with self.transaction():
             row = self._connection.execute(
                 "UPDATE device_notifications SET acknowledged_at=COALESCE(acknowledged_at,?) WHERE id=?",
-                (self._store._now().isoformat(), notification_id),
+                (self._now().isoformat(), notification_id),
             )
             if row.rowcount != 1:
                 raise ValueError("Notification not found")

@@ -33,10 +33,6 @@ class CryptoPairRules:
     halted: bool
     min_quantity: Decimal
     max_quantity: Decimal
-    quantity_increment: Decimal
-    price_increment: Decimal
-    min_notional: Decimal | None
-    market_orders_only: bool
     account_type_overrides: tuple[tuple[str, str], ...] = ()
 
     def restriction(self, side: str, account_type: str = "") -> str:
