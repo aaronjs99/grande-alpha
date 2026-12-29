@@ -46,7 +46,7 @@ const DO = {
     const mine = ++links, before = stops;
     signIn = form.address = "";
     if (lifted) DO.leave(); else draw();
-    try { connected(await ask("connect")); } catch (error) { if (mine === links && before === stops) signInOver(error.message); }
+    try { connected(await ask("connect")); } catch (error) { if (mine === links && (before === stops || !message)) signInOver(error.message); }
   }),
   async sendLink() {
     if (sending) return;
@@ -162,7 +162,7 @@ function started() { underway = "started"; judge(known); }
 
 /** STOP or exit, whatever else is going on. Without an answer the phone's own record blocks new orders, and Today says so. */
 async function end(operation, words, page) {
-  if (busy === "connect" && (signIn || operation === "shutdown")) busy = "";  // The sign-in may still end; the page does not wait for it.
+  if (busy === "connect" && signIn || operation === "shutdown" && /^(connect|signedIn)$/.test(busy)) busy = "";  // The sign-in may still end; the page does not wait for it.
   const { starting } = device, real = atWork(), answer = ask(operation);  // It goes out before anything is drawn.
   let text, saved;
   stops++;

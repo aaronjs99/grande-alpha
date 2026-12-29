@@ -112,7 +112,7 @@ class PhoneKeyring(keyring.backend.KeyringBackend):
 def _sign_in_answer(text: str, state: str) -> dict:
     """What Robinhood answered to the link with this state. An answer counts only once, so an uncertain one is refused, to be corrected."""
     reason = "That is not the whole address"
-    for address in text.replace("&amp;", "&").split("callback?")[1:]:  # A mail may hold an older address or other links as well.
+    for address in re.split(r"\s*".join([*"callback", r"\?"]), text.replace("&amp;", "&"))[1:]:  # A mail may hold others, and break each.
         given: dict[str, str] = {}
         for part in re.split('[#<>"]', address)[0].split("&"):
             name, _, value = part.partition("=")
@@ -122,8 +122,9 @@ def _sign_in_answer(text: str, state: str) -> dict:
         if came and name:
             if not came.startswith(state):  # Words of the mail may follow.
                 reason = "That address is cut short or from an earlier link"
-            elif list(given).index("state") < list(given).index(name) and len(given[name].split()) > 1:
-                reason = "Paste the address alone"  # Nothing tells a broken code from a word behind it.
+            elif not given[name].isascii() or (list(given).index("state") < list(given).index(name)
+                                               and not re.fullmatch(r"\s*\S*[\w%=~-]\s*", given[name], re.ASCII)):
+                reason = "Paste the address alone, without spaces"  # Nothing tells a broken code from a word behind it.
             else:
                 return {name: unquote_plus("".join(given[name].split())), "state": state}
     raise ValueError(reason)

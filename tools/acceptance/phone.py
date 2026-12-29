@@ -529,11 +529,12 @@ def _check_sign_in(app: PhoneApp, until) -> None:
         first = begin()
         for wrong, reason in (("", "not the whole address"), ("https://example.com/?state=STATE-1", "not the whole address"), ("localhost/callback?code=1", "not the whole address"),
                               ("callback?code= &state=STATE-1", "not the whole address"), ("http://localhost:37654/callback?code=1&state=STATE-0", "an earlier link"),
-                              ("callback?code=\u00e9&state=\u00e9", "an earlier link"), ("callback?state=STATE-1&code=A\n\nSent from my PC", "the address alone")):
+                              ("callback?code=\u00e9&state=\u00e9", "an earlier link"), ("callback?state=STATE-1&code=A\n\nSent from my PC", "the address alone"),
+                              ("callback?state=STATE-1&code=A.", "the address alone"), ("callback?code=A\u200bB&state=STATE-1", "the address alone")):
             require(reason in str(bring(wrong).get("error")) and first.is_alive(), f"{wrong!r} was not refused: {outcomes}")
         # A mail may break the line, write & as &amp;, quote other links or put words around it, and a browser an anchor. The answer is the connection's own.
         answer = {"connected": True, "accounts": ["A+B/1"]}
-        require(bring("https://example.com/?code=SALE&utm=1\nlocalhost:37654/callback?code=OLD&state=STATE-0\nSign-in #2: <localhost:37654/callback?code=A%2BB\n%2F1"
+        require(bring("https://example.com/?code=SALE&utm=1\nlocalhost:37654/callback?code=OLD&state=STATE-0\nSign-in #2: <localhost:37654/call\nback?code=A%2BB\n%2F1"
                       "&amp;state=STATE-1>. Did it work?\n> https://example.com/?response_type=code&state=STATE-0 #_ ") == answer, "The right address did not end the sign-in")
         first.join(5)
         require(outcomes[0] == answer and app.app_now()["sign_in"] == "", f"The sign-in did not end: {outcomes}")

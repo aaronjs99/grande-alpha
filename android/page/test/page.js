@@ -476,6 +476,27 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
     assert.match(await app.focus(), /^H1/);
     assert.deepEqual(await app.page.evaluate(() => [location.hash, form.address, busy]), ["#live", "", ""]);
   }
+  // Neither STOP nor exit hides why a sign-in failed, or loses its own words to it.
+  await app.tap("do-connect");
+  await app.tap("stop");
+  await app.tab("live");
+  await reply("connect", { ok: false, error: "The sign-in port 37654 is in use by another program" });
+  await app.has("#message", "Sign-in blocked by another app");
+  await app.tap("do-connect");
+  await open_("https://example.com/closing");
+  await app.has("h1", "Sign in on a PC");
+  await app.sheet("live/address");
+  await app.type("address", "http://localhost:37654/callback?code=1&state=5");
+  await app.tap("do-signedIn");
+  await app.page.waitForFunction(() => asked.app_signed_in?.length);
+  await app.page.evaluate(() => { DO.shutdown(); });
+  await app.has("#message", "Nothing was running");
+  for (const name of ["app_signed_in", "connect"]) await reply(name, { ok: false, error: "The broker runtime is closing" });
+  await open_("");
+  await app.page.waitForTimeout(300);
+  await app.has("#message", "Nothing was running");
+  await app.tab("live");
+  await app.gone("#sheet section");
   // A time that runs out is told also after a wrong address.
   await app.tap("do-connect");
   await open_("https://example.com/slow");
@@ -543,7 +564,7 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.leave();
   // Play money that STOP overtakes ends as soon as it has begun.
   await app.page.evaluate(() => { document.getElementById("do-paperStart").click(); stop(); });
-  await app.page.waitForFunction(() => sent.filter(request => request.operation === "stop").length === 5 && !busy && !paperOn());
+  await app.page.waitForFunction(() => sent.filter(request => request.operation === "stop").length === 6 && !busy && !paperOn());
   // Play money does not wait for a sign-in.
   await app.tab("live");
   await app.tap("do-connect");
