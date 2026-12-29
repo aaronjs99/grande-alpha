@@ -305,6 +305,9 @@ async def check_transport(directory: Path) -> None:
                     time.sleep(refresh_delay)
                     if refresh_status != 200 or form["refresh_token"] != [refreshable]:
                         return self.reply({"error": "invalid_grant"}, max(refresh_status, 400))
+                elif form["code"] != ["CODE"]:
+                    grants.pop()
+                    return self.reply({"error": "invalid_grant"}, 400)
                 accepted = f"ACCESS-{len(grants)}"
                 if grant != "refresh_token":
                     refreshable = "REFRESH"
@@ -352,9 +355,22 @@ async def check_transport(directory: Path) -> None:
         def log_message(self, *_args):
             return
 
+    limits, send = {}, httpx.AsyncHTTPTransport.handle_async_request
+
+    async def limited(self, request):
+        renewal = request.url.path == "/oauth2/token/" and b"refresh_token" in request.content
+        limits.setdefault("renewal" if renewal else request.url.path, set()).add(request.extensions["timeout"]["read"])
+        return await send(self, request)
+
     browser, port_held = [], []
     callback = SimpleNamespace(start=lambda: port_held.append(True), stop=port_held.clear,
                                wait=lambda _timeout: ("CODE", callback.state))
+    def ended(reason: str) -> oauth.OAuthCallbackServer:
+        page = oauth.OAuthCallbackServer(0)
+        page.data["error"] = reason
+        page._event.set()
+        return page
+
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.handle_error = lambda *_args: None  # The timed-out request below drops its connection.
     threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
@@ -377,6 +393,7 @@ async def check_transport(directory: Path) -> None:
               patch.object(oauth.keyring, "set_password", save),
               patch.object(oauth.keyring, "delete_password", lambda service, name: vault.pop((service, name), None)),
               patch.object(oauth, "data_dir", lambda: directory),
+              patch.object(httpx.AsyncHTTPTransport, "handle_async_request", limited),
               patch.object(robinhood_transport, "OAuthCallbackServer", lambda: callback),
               patch.object(robinhood_transport.webbrowser, "open", lambda url, _new: browser.append(url) or True),
               patch.object(robinhood_transport, "DEFAULT_TOOL_TIMEOUT_SECONDS", .3),
@@ -386,6 +403,17 @@ async def check_transport(directory: Path) -> None:
                     await local_broker(True).connect()
                 except LocalBrokerError as error:
                     require("No browser" in str(error), f"A sign-in without a browser was explained wrongly: {error}")
+            for wait, words in ((lambda _timeout: ("LATE", callback.state), "did not accept this sign-in"),
+                                (ended("access_denied").wait, "cancelled on Robinhood's page"), (ended("server_error").wait, "with an error (server_error);"),
+                                (ended("<b>PRIVATE").wait, "with an error;")):
+                with patch.object(callback, "wait", wait):
+                    try:
+                        await local_broker(True).connect()
+                    except LocalBrokerError as error:
+                        require(words in str(error), f"A failed sign-in was explained wrongly: {error}")
+                    else:
+                        raise AssertionError("A failed sign-in connected")
+            browser.clear()
             await connected(interactive=True)
             accepted = ""
             await asyncio.sleep(.6)
@@ -398,6 +426,9 @@ async def check_transport(directory: Path) -> None:
             await broker.get_accounts()
             await connected()
             require(len(grants) == 3 and len(browser) == 1, "A valid sign-in was refreshed or prompted again")
+            # A silent server may not hold a sign-in up, a slow renewal is waited for, and no request of a connection is cut shorter.
+            require(limits.pop("/mcp") == {300} and limits.pop("renewal") == {120} and {"/register", "/oauth2/token/"} <= limits.keys()
+                    and set().union(*limits.values()) == {30}, f"The requests wait too long or not long enough: {limits}")
 
             calls.clear()
             slow.set()

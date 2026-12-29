@@ -21,6 +21,7 @@ import keyring
 
 import grande_alpha
 from grande_alpha.broker.base import BrokerError
+from grande_alpha.broker.oauth import SIGN_IN_SECONDS, OAuthCallbackServer
 from grande_alpha.data.live_data import LiveDataService
 from grande_alpha.domain.policy import EASTERN
 from grande_alpha.execution.candidate_profile import SESSION_FIELDS, example_candidate, validate_candidate
@@ -47,10 +48,10 @@ from .engine import _EngineFixture
 
 
 class _Shell:
-    """What the Android side offers: a visible service, an encrypted store and the phone's browser."""
+    """What the Android side offers: a visible service and an encrypted store."""
 
     def __init__(self) -> None:
-        self.services, self.shown, self.alerts, self.text, self.secrets, self.pages, self.hindered = 0, [], [], "", {}, [], ""
+        self.services, self.shown, self.alerts, self.text, self.secrets, self.hindered = 0, [], [], "", {}, ""
 
     def serve(self) -> None:
         self.services += 1
@@ -67,10 +68,6 @@ class _Shell:
 
     def hindrance(self) -> str:
         return self.hindered
-
-    def browse(self, url: str) -> bool:
-        self.pages.append(url)
-        return True
 
     def read(self, name: str) -> str | None:
         return self.secrets.get(name)
@@ -497,6 +494,71 @@ async def _check_unsold(directory: Path) -> None:
     require(not steps, f"The session ended {len(steps)} checks too early")
 
 
+def _check_sign_in(app: PhoneApp, until) -> None:
+    """The link goes to a PC, and what comes back from there ends the sign-in: only the right address, and only once."""
+    servers: list[OAuthCallbackServer] = []
+    ports: list[int] = []
+
+    def connect(_operation: str, _payload: dict, **_options) -> dict:  # As the engine does, up to its answer.
+        servers.append(server := OAuthCallbackServer(0))
+        server.start()
+        ports.append(server._server.server_port)
+        server.state = f"STATE-{len(servers)}"
+        require(app.sign_in == "", "The link of an older sign-in is still offered")
+        webbrowser.open(f"https://example.com/?state={server.state}", 2)
+        try:
+            return {"connected": True, "accounts": [server.wait(10)[0]]}
+        finally:
+            server.stop()
+
+    def begin() -> threading.Thread:
+        outcomes.append({})
+        thread = threading.Thread(target=lambda mine=outcomes[-1]: mine.update(_outcome(lambda: app.worker("connect", {}))))
+        number = len(servers) + 1
+        thread.start()
+        until(lambda: app.sign_in == f"https://example.com/?state=STATE-{number}", "The link of the sign-in is not offered")
+        require(app.app_now()["sign_in"] == app.sign_in, "The page is not told of the link")
+        return thread
+
+    def bring(address: str) -> dict:
+        with patch("grande_alpha.interfaces.phone.CALLBACK_PORT", ports[-1]):
+            return _outcome(lambda: app.app_signed_in(address))
+
+    outcomes: list[dict] = []
+    with patch.object(app, "_launch", return_value=SimpleNamespace(request=connect)):
+        first = begin()
+        for wrong, reason in (("", "not the whole address"), ("https://example.com/?state=STATE-1", "not the whole address"), ("localhost/callback?code=1", "not the whole address"),
+                              ("callback?code= &state=STATE-1", "not the whole address"), ("http://localhost:37654/callback?code=1&state=STATE-0", "an earlier link"),
+                              ("callback?code=\u00e9&state=\u00e9", "an earlier link"), ("callback?state=STATE-1&code=A\n\nSent from my PC", "the address alone"),
+                              ("callback?state=STATE-1&code=A.", "the address alone"), ("callback?code=A\u200bB&state=STATE-1", "the address alone")):
+            require(reason in str(bring(wrong).get("error")) and first.is_alive(), f"{wrong!r} was not refused: {outcomes}")
+        # A mail may break the line, write & as &amp;, quote other links or put words around it, and a browser an anchor. The answer is the connection's own.
+        answer = {"connected": True, "accounts": ["A+B/1"]}
+        require(bring("https://example.com/?code=SALE&utm=1\nlocalhost:37654/callback?code=OLD&state=STATE-0\nSign-in #2: <localhost:37654/call\nback?code=A%2BB\n%2F1"
+                      "&amp;state=STATE-1>. Did it work?\n> https://example.com/?response_type=code&state=STATE-0 #_ ") == answer, "The right address did not end the sign-in")
+        first.join(5)
+        require(outcomes[0] == answer and app.app_now()["sign_in"] == "", f"The sign-in did not end: {outcomes}")
+        require("is over" in str(bring("localhost/callback?code=1&state=STATE-1").get("error")), "A finished sign-in took another address")
+        # A newer link takes over, and the end of the older one leaves it alone. Then the owner cancels at Robinhood.
+        older, newer = begin(), begin()
+        servers[1].stop()
+        older.join(5)
+        require("error" in outcomes[1] and app.sign_in.endswith("STATE-3"), f"The end of an older sign-in took the newer link away: {outcomes}")
+        cancelled = bring("<http://localhost:37654/callback?state=STA\nTE-3&error=access_denied>\n\nSent from my PC. A & B")
+        newer.join(5)
+        require("cancelled on Robinhood's page" in str(cancelled["error"]) and not app.sign_in, f"A cancelled sign-in is told as {cancelled}")
+        unasked = _outcome(lambda: webbrowser.open("https://example.com/", 2))  # By a review or a start, which no address would reach.
+        require("sign-in ended" in str(unasked["error"]) and not app.sign_in, f"A link that nobody waits for was offered: {unasked}")
+        require(SIGN_IN_SECONDS >= 900, "The way to a PC and back needs its time")
+
+
+def _outcome(job) -> dict:
+    try:
+        return job()
+    except Exception as error:
+        return {"error": error}
+
+
 def _check_answer(app: PhoneApp) -> None:
     """What the page draws comes ready from here: the words of the desktop, in a phone's words, and only what is true now."""
     at = datetime(2026, 12, 28, 17, 50, tzinfo=UTC)
@@ -604,8 +666,6 @@ def check_phone(directory: Path) -> None:
          patch("grande_alpha.interfaces.phone.keep_log"):  # Never attach this temporary file to the host logger.
         try:
             app.prepare()
-            require(webbrowser.open("https://example.com/", 2) and shell.pages == ["https://example.com/"],
-                    "The sign-in page did not go to the phone's browser")
             keyring.set_password("service", "name", "secret")
             require(shell.secrets == {"service\nname": "secret"} and keyring.get_password("service", "other") is None,
                     "The sign-in did not go to Android's store")
@@ -630,6 +690,7 @@ def check_phone(directory: Path) -> None:
             _check_can_buy(directory / "can-buy")
             asyncio.run(_check_unsold(directory))
             _check_answer(app)
+            _check_sign_in(app, until)
 
             # The form: a draft has gaps, a contradiction is refused, and what was saved comes back.
             app.candidate.write_text("{")

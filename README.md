@@ -20,7 +20,7 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 .\grande.ps1 run
 ```
 
-**Android** 8 or later: [build the app](android/README.md). It was tested in an emulator only, so read [what differs](docs/USER_GUIDE.md#on-an-android-phone).
+**Android** 8 or later: [build the app](android/README.md). It has not traded with Robinhood yet, so read [what differs](docs/USER_GUIDE.md#on-an-android-phone).
 
 **Command line**, after the same setup: `.\grande.ps1 cli --help`
 

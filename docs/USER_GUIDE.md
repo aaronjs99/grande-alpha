@@ -125,7 +125,8 @@ uses only the list of accounts and what the chosen one needs, and it can trade o
 
 Press **Go live** and follow **Connect → Limits → Approve**:
 
-1. **Connect** opens the sign-in of Robinhood in your browser.
+1. **Connect** opens the sign-in of Robinhood in your browser; a phone [needs a PC](#on-an-android-phone) for it. You have 15
+   minutes. If Robinhood opens an account for the agent then and offers margin, decline it, because GRANDE needs a cash account.
 2. **Set limits** opens a form. **Example** fills in $10 per order, $100 in total, $200 traded a day, a $5 daily loss stop, five
    orders a day, one a minute and one hour. This is no advice. Enter your account number, tick the funds that GRANDE may buy, and
    **Save**. Without a ticked fund or a stock nothing can be approved. **Edit limits** changes them later.
@@ -240,9 +241,9 @@ still happen.
 Quotes that stay too wide bar every purchase and count as missing: with Recent move after about 90 minutes, with a rule that reads
 bars after one and a half bars. One faulty wide quote can still make Recent move sell and buy again.
 
-If a connection is lost, GRANDE connects again by itself and asks again, but never sends an order twice. If the sign-in can no
-longer be renewed, or Robinhood has changed its trading tools, the session ends and asks you to connect. A browser sign-in opens
-only while GRANDE connects.
+If a connection is lost, GRANDE connects again by itself and asks again, but never sends an order twice. If the sign-in can
+no longer be renewed, or Robinhood has changed its trading tools, the session ends and asks you to connect. A new sign-in
+begins only while GRANDE connects.
 
 While one of its orders is open, GRANDE sends no other, not even a sale. If you cancel that order in the Robinhood app, GRANDE
 sends it again while it is still due, so press **STOP** first. A holding that cannot be sold or priced does not hold up the sale
@@ -250,11 +251,16 @@ of another one, but nothing is bought until that clears. After five minutes the 
 
 ## On an Android phone
 
-The app runs the same engine as the desktop inside the phone, with the same ETF rules, limits and approval. It was tested in an
-emulator with a stand-in broker, **not on a real phone and not with Robinhood**, so begin with play money. It needs a 64-bit phone
-with Android 8 or later, and you [build it yourself](../android/README.md). Older paper runs, single stocks, Robinhood's CSV
-files, strategy comparison, news and AI exist only on the PC.
+The app runs the same engine as the desktop inside the phone, with the same ETF rules, limits and approval. It has started on a
+real phone, but its sign-in and its sessions were tested only with a stand-in, **not with Robinhood**, so begin with play money.
+It needs a 64-bit phone with Android 8 or later, and you [build it yourself](../android/README.md). Older paper runs, single
+stocks, Robinhood's CSV files, strategy comparison, news and AI exist only on the PC.
 
+- **Sign in on a PC.** Robinhood refuses its sign-in page on phones. In **Live** choose **Connect Robinhood** and **Send link**,
+  for example by mail to yourself. Open it in the browser of your PC and sign in. The last page cannot open, and that is right:
+  send its whole address, which begins with `localhost:37654`, back to the phone, choose **Paste** and **Finish**. You have 15
+  minutes in all; **New link** in **Details** begins again. The address works once and only on this phone, but show it to nobody.
+  If Robinhood ends the sign-in later, you need a PC again. Until then GRANDE cannot sell; use the Robinhood app.
 - **Let only one device trade an account.** The PC and the phone do not know about each other: each has its own records, approval,
   daily limits and loss stop. The other device does not know what this one bought, so its sessions end at the first check, and
   nobody manages the holding. Change only while GRANDE holds nothing and no order is open, and choose **Stop and exit** on the one
@@ -367,7 +373,7 @@ Robinhood or a professional. Its confirmations and tax forms count, not GRANDE's
 | Live TQQQ, SQQQ and earnings stocks within one approved scope | Implemented | A real session. No reliable advantage was found on past prices |
 | Recorded orders, partial fills, uncertain orders and recovery | Implemented, tested with a simulated broker | The real answers of Robinhood |
 | Daily loss stop and recovery | Implemented | Changes in the account from outside |
-| Android app with the same worker and alarms | Implemented | A real phone, the Robinhood sign-in and a real session |
+| Android app with the same worker and alarms | Implemented | The Robinhood sign-in through a PC, and a real session |
 | Trade history from GRANDE's fills or Robinhood files | Implemented, read only | A real file with splits and transfers |
 | Paper trading, comparison and the AI connection | Implemented, research only | No advantage shown |
 | Daily trend study and decision log (command line) | Implemented, research only | A real Yahoo download or your own prices, and enough decisions |
@@ -379,7 +385,8 @@ The old attended ETF and live-shadow routes are gone.
 
 | Symptom | First check |
 |---|---|
-| The browser sign-in does not finish | Sign in only on Robinhood's own page, then return to GRANDE. If you closed that page, choose **Sign in again**. Close a second GRANDE. |
+| The browser sign-in does not finish | Sign in only on Robinhood's own page, then return to GRANDE. If you closed that page, choose **Sign in again**, on the phone **New link** in **Details**. Close a second GRANDE. |
+| Robinhood says **Use your desktop web browser** | Open the link of the phone app [on a PC](#on-an-android-phone). |
 | Account or buying power looks wrong | Compare the Agentic account in the Robinhood app. |
 | Quotes are missing | The clock of the PC or phone: if it is more than two seconds slow, or fast by more than **Oldest price**, no quote can be used, not even to sell. In Windows Settings open Time & language, Date & time and choose Sync now. What GRANDE does meanwhile: [missing prices](#missing-prices-and-lost-connections). |
 | A stock is never bought | [Single stocks](#single-stocks): the estimate must be saved before the report. |

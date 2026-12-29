@@ -46,11 +46,12 @@ def command_broker_forget(_args: Any) -> int:
 
 def command_engine_inspect(args: Any) -> int:
     from grande_alpha.broker import RobinhoodMCPBroker
+    from grande_alpha.broker.oauth import SIGN_IN_SECONDS
 
     if not args.connect:
         raise ValueError("Pass --connect to authorize MCP metadata inspection")
     broker = RobinhoodMCPBroker(allow_interactive_auth=args.authenticate)
-    snapshot = asyncio.run(inspect_broker_contract(broker, timeout=300 if args.authenticate else 30))
+    snapshot = asyncio.run(inspect_broker_contract(broker, timeout=SIGN_IN_SECONDS if args.authenticate else 30))
     snapshot["total_tools"] = len(snapshot["tools"])
     if args.tool:
         wanted = set(args.tool)

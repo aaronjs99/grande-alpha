@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.30.2 - 2026-12-29
+
+- Robinhood refuses its sign-in page on phones. The Android app now sends the link to your PC. Sign in there, bring the address of
+  the last page back, and GRANDE runs without the PC ([how](docs/USER_GUIDE.md#on-an-android-phone)). Tested with a stand-in, not
+  yet with Robinhood. On the phone **New link** in **Details** replaces **Sign in again**.
+- You have 15 minutes to sign in, not five. If you do not want to wait for an open sign-in page on the desktop, press **STOP**.
+- A sign-in that you cancel, that Robinhood refuses, or that gets no answer for half a minute is told as such.
+
 ## 0.30.1 - 2026-12-29
 
 - If you close Robinhood's sign-in page, choose **Sign in again**. Before, GRANDE waited up to five minutes for the closed page.

@@ -275,7 +275,7 @@ class SessionStatus:
         self.connect_button.setText(
             "Sign in again" if again else "Connecting…" if self._busy == "connect" else "Try again" if self._failure == "Could not connect" else "Connect")
         if self._busy == "connect" and not running:
-            self.connect_detail.setText("Your browser may open the Robinhood page behind this window. Sign in there within five minutes.")
+            self.connect_detail.setText("Your browser may open the Robinhood page behind this window. Sign in there.")
         fixed = self._terms_fixed()
         if self._next_candidate and not fixed:
             self._load_candidate(self._next_candidate)

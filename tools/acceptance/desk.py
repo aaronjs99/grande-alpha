@@ -62,9 +62,9 @@ TABLE = (
     ("before the opening", STOPPED, {"now": NOW.replace(hour=14, minute=18)}, "GRANDE Alpha", "12", "minutes until the market opens", ""),
     ("after the close", STOPPED, {"now": NOW.replace(hour=22)}, "GRANDE Alpha", "Market closed", f"Opens tomorrow {MORNING}", ""),
     ("ready", {**READY, "connected": False}, {}, "GRANDE Alpha", "Ready", OPEN, ""),
-    ("sign-in", {**READY, "connected": False}, {"moment": "connecting"}, "GRANDE Alpha", "Sign in", "in your browser, within five minutes", ""),
+    ("sign-in", {**READY, "connected": False}, {"moment": "connecting"}, "GRANDE Alpha", "Sign in", "in your browser", ""),
     ("sign-in beside an order", {**READY, "connected": False, "order_unresolved": True}, {"moment": "connecting"}, "One order has no answer", "Sign in",
-     "in your browser, within five minutes", "order"),
+     "in your browser", "order"),
     ("connected", READY, {}, "GRANDE Alpha", "Connected", "Not trading", ""),
     ("stopped", {**READY, "phase": "Stopped"}, {}, "GRANDE Alpha", "Stopped", "Not trading", ""),
     ("failed action", READY, {"error": "Could not connect"}, "GRANDE Alpha", "Connected", "Could not connect", ""),
@@ -515,7 +515,8 @@ async def check_stop(directory) -> None:
         await stop(wanted, "Again")
     # While the browser waits for the sign-in, STOP answers there. A session that was ended together with its worker is stopped for certain.
     window._busy, answers["stop"] = "connect", {**ended, "generation": 7}
-    await stop("Sign in. Nothing was running")
+    await stop("Nothing was running", "Again")
+    require(not window._busy and window._can_start_paper(), "After STOP a sign-in still holds up play money")
     window._busy, window._last_worker_status, answers["stop"] = "", {}, WorkerNotRunning()
     with contextlib.closing(WorkerControlStore(directory / "grande_alpha.db")) as control:
         control.review(**dict.fromkeys(("account", "scope_digest", "candidate_path", "authorization_path", "earnings_database"), "x"), poll_seconds=5)

@@ -9,14 +9,6 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <queries>
-        <intent> <!-- To find the browser for the sign-in. -->
-            <action android:name="android.intent.action.VIEW" />
-            <category android:name="android.intent.category.BROWSABLE" />
-            <data android:scheme="https" />
-        </intent>
-    </queries>
-
     <application
         android:label="@string/app"
         android:icon="@mipmap/icon"
@@ -29,7 +21,7 @@
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
         <meta-data android:name="android.webkit.WebView.EnableSafeBrowsing" android:value="false" />
 
-        <!-- Not singleTask: opening the app from its icon would close the browser tab of a sign-in. -->
+        <!-- Not singleTask: opening the app from its icon would close what stands on top of it, such as a mail with the link of the sign-in. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

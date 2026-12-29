@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from grande_alpha import __version__
+from grande_alpha.broker.oauth import SIGN_IN_SECONDS
 from grande_alpha.execution.day_records import open_records
 from grande_alpha.execution.situation import may_trade
 from grande_alpha.execution.worker_ipc import LocalControlClient, WorkerNotRunning
@@ -316,7 +317,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPa
         self._log("info", "Starting or finding the local worker…")
         try:
             await self._launch()
-            result = await self._request("connect", {"authenticate": True}, timeout_seconds=300)
+            result = await self._request("connect", {"authenticate": True}, timeout_seconds=SIGN_IN_SECONDS)
             if turn is not self._sign_in:
                 return
             self._busy = "read"
@@ -514,6 +515,8 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPa
                     )
         finally:
             self._stop_in_flight = False
+            if self._busy == "connect" and not self._launch_in_progress:
+                self._sign_in, self._busy = None, ""  # The sign-in may still end; nothing here waits for it any longer.
             if clear and not self._starting():
                 self._stop_requested = False
             if answer:

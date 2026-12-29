@@ -42,7 +42,8 @@ properties the file stays unsigned:
     ./gradlew assembleRelease
     adb install -r build/outputs/apk/release/grande-alpha-release.apk
 
-An update ends a running session: choose **Stop and exit** in the app first.
+An update ends a running session: choose **Stop and exit** in the app first. Signing in to Robinhood
+[needs a PC](../docs/USER_GUIDE.md#on-an-android-phone).
 
 Keep the key: Android accepts an update only with the same one. An app signed with another key, such as a debug build, must be
 uninstalled first, which deletes its sign-in, setup and records. Do that only while GRANDE holds nothing: a new installation does not

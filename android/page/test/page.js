@@ -359,36 +359,181 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.has("h1", "Stopped");
   await app.close();
 
-  // STOP does not wait for a sign-in that is still open in the browser, and Live can begin another one. Settings have a quiet night.
+  // Robinhood refuses its sign-in page on a phone, so the link goes to a PC and the address of its last page comes back. Neither STOP nor
+  // anything else waits for that, and another link can be asked for. The first one then ends without a word and leaves the second one alone.
   app = await open("first");
   await app.tab("live");
-  await app.page.evaluate(() => { const send = GrandeHost.postMessage; window.asked = []; GrandeHost.postMessage = text => /"connect"/.test(text) ? asked.push(JSON.parse(text).id) : send(text); });
-  const signedIn = (number, answer) => app.page.evaluate(([number, answer]) => GrandeHost.onmessage({ data: JSON.stringify({ id: asked[number], ...answer }) }), [number, answer]);
-  await app.tap("do-connect");
-  await app.has("#do-connect", "Connecting");
-  await app.page.evaluate(() => document.getElementById("do-connect").click());  // A second tap before the sign-in page opens.
-  assert.equal(await app.page.evaluate(() => asked.length), 1, "A double tap begins two sign-ins");
-  const covered = () => app.page.evaluate(() => {  // As by the browser, and then the page is back.
-    for (const hidden of [true, false]) {
-      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
-      document.dispatchEvent(new Event("visibilitychange"));
-    }
+  await app.page.evaluate(() => {
+    const send = GrandeHost.postMessage;
+    window.asked = {};
+    GrandeHost.postMessage = text => { const { id, operation, payload } = JSON.parse(text); if (/connect|link|signed/.test(operation)) (asked[operation] = asked[operation] || []).push({ id, ...payload }); else send(text); };
   });
-  await covered();
-  await app.has("#do-connect", "Sign in again");
-  // Whoever closed the sign-in page begins again at once. The first sign-in ends without a word and leaves the second one alone.
+  const asked = name => app.page.evaluate(name => asked[name]?.length || 0, name), reply = (name, answer) => app.page.evaluate(([name, answer]) =>
+    GrandeHost.onmessage({ data: JSON.stringify({ id: asked[name].shift().id, ...answer }) }), [name, answer]);
+  const open_ = link => app.change("app_now", { sign_in: link });
   await app.tap("do-connect");
-  await app.page.waitForFunction(() => asked.length === 2);
-  await signedIn(0, { ok: false, error: "Another sign-in has taken over" });
-  await app.page.waitForTimeout(300);
   await app.has("#do-connect", "Connecting");
-  await covered();
+  await app.page.evaluate(() => document.getElementById("do-connect").click());
+  assert.equal(await asked("connect"), 1, "A double tap begins two sign-ins");
+  await open_("https://example.com/first");
+  await app.has("h1", "Sign in on a PC");
+  await app.has("#page .slip", "Send link");
+  assert.match(await app.focus(), /^H1/);
+  const few = async () => { const { words } = await look(app.page); assert.ok(words.length <= 25, `${words.length} words: ${words.join(" ")}`); };
+  await few();
+  await app.tap("do-sendLink");
+  assert.equal(await app.page.evaluate(() => asked.app_send_link[0].link), "https://example.com/first");
+  await reply("app_send_link", { ok: false, error: "This phone has nothing to send the link with" });
+  await app.has("#message", "nothing to send the link with");
+  await app.has("#page .slip", "Send link");  // Nothing was sent.
+  const twice = () => app.page.evaluate(() => { for (let i = 0; i < 2; i++) document.querySelector("#page .slip").click(); });
+  await twice();
+  assert.equal(await asked("app_send_link"), 1, "A double tap sends the link twice");
+  await reply("app_send_link", { ok: true, result: {} });
+  await twice();
+  assert.deepEqual([await asked("app_send_link"), await app.page.evaluate(() => location.hash)], [0, "#live"], "A double tap goes on to Paste");
+  await app.has("#page .slip", "Paste");
   assert.equal(await app.page.innerText("#message"), "");
+  await few();
+  await app.sheet("live/details");
+  await app.has("#sheet", "GRANDE needs a cash account");
+  await app.page.evaluate(() => { changed.app_now = { sign_in: "" }; document.getElementById("do-connect").click(); });  // A new link. The old one is of no use any more.
+  await app.gone("#sheet section");
+  await app.has("#do-connect", "Connecting");
+  await reply("connect", { ok: false, error: "Another sign-in has taken over" });
+  await app.page.waitForTimeout(300);
+  assert.equal(await app.page.innerText("#message"), "");
+  await open_("https://example.com/second");
+  await app.has("#page .slip", "Send link");
+  // The share list answers only after a newer link was made. That one has not been sent.
+  await app.tap("do-sendLink");
+  await app.sheet("live/details");
+  await app.page.evaluate(() => { changed.app_now = { sign_in: "" }; document.getElementById("do-connect").click(); });
+  await app.has("#do-connect", "Connecting");
+  await open_("https://example.com/newer");
+  await app.has("#page .slip", "Send link");
+  await reply("app_send_link", { ok: true, result: {} });
+  await app.page.waitForFunction(() => !sending);
+  await app.has("#page .slip", "Send link");
+  await reply("connect", { ok: false, error: "Another sign-in has taken over" });
+  await app.sheet("live/address");
+  assert.ok(await app.page.isDisabled("#do-signedIn"));
+  await app.type("address", "https://robinhood.com/");
+  await app.tap("do-signedIn");
+  await app.has("#do-signedIn", "Connecting");
+  await reply("app_signed_in", { ok: false, error: "That is not the whole address" });
+  await app.refused("address", "That is not the whole address.");
   await app.tap("stop");
   await app.has("#message", "Nothing was running");
   await app.tab("live");
-  await app.has("#do-connect", "Connect Robinhood");
+  await app.has("h1", "Sign in on a PC");  // STOP blocks orders; the link still waits.
+  await app.sheet("live/address");
+  assert.equal(await app.page.inputValue("#address"), "https://robinhood.com/");
+  await app.type("address", "http://localhost:37654/callback?code=1&state=2");
+  await app.tap("do-signedIn");
+  await app.page.waitForFunction(() => asked.app_signed_in?.length);
+  assert.equal(await app.page.evaluate(() => asked.app_signed_in[0].address), "http://localhost:37654/callback?code=1&state=2");
+  await open_("");
+  await app.page.evaluate(() => refresh(true));
+  await app.has("#do-signedIn", "Connecting");  // It waits for its own answer.
+  await reply("app_signed_in", { ok: true, result: { connected: true, accounts: [{ masked: "4821", agentic_allowed: true }] } });
+  await app.gone("#sheet section");
+  await app.has("#do-connect", "Connect Robinhood");  // The made-up engine knows nothing of it.
+  assert.deepEqual(await app.page.evaluate(() => [accounts.length, form.address, busy]), [1, "", ""]);
+  await reply("connect", { ok: true, result: { connected: true, accounts: [{ masked: "4821", agentic_allowed: true }] } });
+  // STOP before the link is there leaves this sign-in alone, and no second one begins beside it. Cancelled, it takes the address along.
+  await app.tap("do-connect");
+  await app.tap("stop");
+  await app.has("#message", "Nothing was running");
+  await app.tab("live");
+  await app.has("#do-connect", "Connecting");
+  await open_("https://example.com/third");
+  await app.sheet("live/address");
+  await app.type("address", "http://localhost:37654/callback?error=access_denied&state=3");
+  await app.tap("do-signedIn");
+  await app.page.waitForFunction(() => asked.app_signed_in?.length);
+  await open_("");
+  await reply("app_signed_in", { ok: false, error: "The sign-in was cancelled on Robinhood's page; connect again" });
+  await app.has("#message", "Sign-in cancelled");
+  await app.gone("#sheet section");
+  assert.match(await app.focus(), /^H1/);
+  assert.equal(await app.page.evaluate(() => form.address), "");
+  assert.ok(await app.page.evaluate(() => SECONDS.connect) > 900);
+  await reply("connect", { ok: false, error: "The sign-in was cancelled on Robinhood's page; connect again" });
   assert.equal(await app.page.getAttribute("#do-connect", "aria-disabled"), null);
+  // The phone's own browser may bring the address. Then nothing waits for it here, also after a STOP.
+  for (const stopped of [false, true]) {
+    await app.tap("do-connect");
+    await open_("https://example.com/other");
+    await app.has("h1", "Sign in on a PC");
+    if (stopped) await app.tap("stop");
+    await app.tab("live");
+    await app.sheet("live/address");
+    await app.type("address", "half");
+    await open_("");
+    await reply("connect", { ok: true, result: { connected: true, accounts: [{ masked: "4821", agentic_allowed: true }] } });
+    await app.gone("#sheet section");
+    assert.match(await app.focus(), /^H1/);
+    assert.deepEqual(await app.page.evaluate(() => [location.hash, form.address, busy]), ["#live", "", ""]);
+  }
+  // Neither STOP nor exit hides why a sign-in failed, or loses its own words to it.
+  await app.tap("do-connect");
+  await app.tap("stop");
+  await app.tab("live");
+  await reply("connect", { ok: false, error: "The sign-in port 37654 is in use by another program" });
+  await app.has("#message", "Sign-in blocked by another app");
+  await app.tap("do-connect");
+  await open_("https://example.com/closing");
+  await app.has("h1", "Sign in on a PC");
+  await app.sheet("live/address");
+  await app.type("address", "http://localhost:37654/callback?code=1&state=5");
+  await app.tap("do-signedIn");
+  await app.page.waitForFunction(() => asked.app_signed_in?.length);
+  await app.page.evaluate(() => { DO.shutdown(); });
+  await app.has("#message", "Nothing was running");
+  for (const name of ["app_signed_in", "connect"]) await reply(name, { ok: false, error: "The broker runtime is closing" });
+  await open_("");
+  await app.page.waitForTimeout(300);
+  await app.has("#message", "Nothing was running");
+  await app.tab("live");
+  await app.gone("#sheet section");
+  // A time that runs out is told also after a wrong address.
+  await app.tap("do-connect");
+  await open_("https://example.com/slow");
+  await app.has("h1", "Sign in on a PC");
+  await app.sheet("live/address");
+  await app.type("address", "half");
+  await app.tap("do-signedIn");
+  await reply("app_signed_in", { ok: false, error: "That is not the whole address" });
+  await app.refused("address", "That is not the whole address.");
+  await open_("");
+  await reply("connect", { ok: false, error: "Request deadline expired" });
+  await app.has("#message", "Sign-in took too long");
+  await app.gone("#sheet section");
+  // An answer that was asked for before a new link says nothing of it. Whoever comes back too late is told so.
+  await open_("https://example.com/fourth");
+  await app.has("h1", "Sign in on a PC");
+  await app.page.evaluate(() => {
+    const answer = GrandeHost.onmessage;
+    GrandeHost.onmessage = event => {
+      const { id } = JSON.parse(event.data);
+      if (window.late || sent.find(request => request.id === id).operation !== "app_now") return answer(event);
+      window.late = () => answer(event);
+    };
+    refresh();
+  });
+  await app.page.waitForFunction(() => window.late);
+  await app.sheet("live/details");
+  assert.equal(await app.page.evaluate(async () => {
+    document.getElementById("do-connect").click();
+    late();
+    changed.app_now = { sign_in: "" };
+    await new Promise(done => setTimeout(done));
+    return signIn;
+  }), "", "The link before is offered again");
+  await app.has("#do-connect", "Connecting");
+  await reply("connect", { ok: false, error: "timed out" });
+  await app.has("#message", "Sign-in took too long");
   await app.page.click(".gear");
   await app.has("h1", "Settings");
   assert.deepEqual(await app.page.evaluate(() => [goal.view.light, goal.view.at]), ["none", -.35]);
@@ -419,10 +564,11 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.leave();
   // Play money that STOP overtakes ends as soon as it has begun.
   await app.page.evaluate(() => { document.getElementById("do-paperStart").click(); stop(); });
-  await app.page.waitForFunction(() => sent.filter(request => request.operation === "stop").length === 3 && !busy && !paperOn());
-  // Play money does not wait for a sign-in that is open in the browser.
+  await app.page.waitForFunction(() => sent.filter(request => request.operation === "stop").length === 6 && !busy && !paperOn());
+  // Play money does not wait for a sign-in.
   await app.tab("live");
   await app.tap("do-connect");
+  await app.has("#do-connect", "Connecting");
   await app.tab("paper");
   await app.tap("do-paperStart");
   await app.page.waitForFunction(() => paperOn() && !busy);

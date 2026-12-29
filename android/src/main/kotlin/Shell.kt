@@ -17,8 +17,6 @@ class Shell(private val context: Context) {
         else -> ""
     }
 
-    fun browse(url: String): Boolean = MainActivity.browse(url)
-
     fun read(name: String): String? = vault.read(name)
     fun write(name: String, value: String) = vault.write(name, value)
     fun remove(name: String): Boolean = vault.remove(name)

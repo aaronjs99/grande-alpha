@@ -23,7 +23,7 @@ from mcp.shared.auth import OAuthClientMetadata
 from mcp.types import CONNECTION_CLOSED
 
 from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError, TicketRefused
-from grande_alpha.broker.oauth import OAuthCallbackServer, StoredOAuthProvider
+from grande_alpha.broker.oauth import CALLBACK_PORT, SIGN_IN_SECONDS, OAuthCallbackServer, StoredOAuthProvider
 from grande_alpha.broker.robinhood_contract import _exception_details, _tool_contract
 
 TOOL_PRIORITIES = {
@@ -243,14 +243,14 @@ class RobinhoodTransport:
                     "This non-interactive connection cannot receive a new OAuth callback"
                 )
             try:
-                return await asyncio.to_thread(callback.wait, 300.0)
+                return await asyncio.to_thread(callback.wait, SIGN_IN_SECONDS)
             finally:
                 self.sign_in_page_open = False
 
         metadata = OAuthClientMetadata.model_validate(
             {
                 "client_name": "GRANDE Alpha",
-                "redirect_uris": ["http://localhost:37654/callback"],
+                "redirect_uris": [f"http://localhost:{CALLBACK_PORT}/callback"],
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "none",
@@ -262,7 +262,7 @@ class RobinhoodTransport:
             storage=self.storage,
             redirect_handler=redirect_handler,
             callback_handler=callback_handler,
-            timeout=300.0,
+            timeout=SIGN_IN_SECONDS,
         )
         try:
             if interactive:

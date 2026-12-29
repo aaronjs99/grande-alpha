@@ -166,8 +166,10 @@ def _review_payload(args) -> dict:
 
 def command_worker_run(args) -> int:
     """Review and approve an exact scope, then leave its worker running."""
+    from grande_alpha.broker.oauth import SIGN_IN_SECONDS
+
     client = _client(launch=True)
-    review = client.request("review", _review_payload(args), timeout_seconds=300)
+    review = client.request("review", _review_payload(args), timeout_seconds=SIGN_IN_SECONDS)
     _show(review)
     phrase = f"AUTHORIZE {review['scope_digest']}"
     _approval(
@@ -216,12 +218,11 @@ def command_worker_control(args) -> int:
             return 1
         _show_status(status)
         return 0
-    if operation == "connect":
-        _show(_client(launch=True).request("connect", {"authenticate": bool(args.authenticate)},
-                                          timeout_seconds=300))
-        return 0
-    if operation == "review":
-        _show(_client(launch=True).request("review", _review_payload(args), timeout_seconds=300))
+    if operation in {"connect", "review"}:
+        from grande_alpha.broker.oauth import SIGN_IN_SECONDS
+
+        payload = {"authenticate": bool(args.authenticate)} if operation == "connect" else _review_payload(args)
+        _show(_client(launch=True).request(operation, payload, timeout_seconds=SIGN_IN_SECONDS))
         return 0
     if operation == "authorize":
         client = _client(launch=False)
