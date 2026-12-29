@@ -83,7 +83,7 @@ function paint(page, sheet) {
   edges();
   if (goal.view && document.activeElement?.matches("input:not([type=checkbox])") && goal.page === page && goal.sheet === sheet && goal.width === innerWidth) return;  // The keyboard is only a guest.
   const root = document.documentElement, canvas = $("sky"), edge = (selector, side) => document.querySelector(selector).getBoundingClientRect()[side] + scrollY;
-  root.style.setProperty("--high", `${innerHeight}px`);
+  root.style.setProperty("--high", innerHeight ? `${innerHeight}px` : "");  // Without a height yet, as behind a locked screen, the style asks the window.
   edges();
   const beside = canvas.offsetLeft > 0, width = canvas.offsetWidth, height = sheet || beside ? innerHeight : Math.max(innerHeight, document.body.offsetHeight), head = $("top").offsetHeight;
   canvas.style.height = `${height}px`;

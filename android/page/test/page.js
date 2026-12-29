@@ -870,6 +870,11 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
     await refresh(true);
     return [before, now()];
   }), ["7:00 AM", "9:00 PM"], "The page keeps the time of the zone that was left");
+  assert.ok(await app.page.evaluate(() => {
+    innerHeight = 0;
+    draw();
+    return document.body.offsetHeight >= document.documentElement.clientHeight;
+  }), "A page that was drawn behind a locked screen is too short when it is shown");
   await app.close();
 
   // ---------- What cannot be read or drawn is never shown as calm ----------
