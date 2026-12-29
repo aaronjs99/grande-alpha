@@ -386,8 +386,12 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await reply("app_send_link", { ok: false, error: "This phone has nothing to send the link with" });
   await app.has("#message", "nothing to send the link with");
   await app.has("#page .slip", "Send link");  // Nothing was sent.
-  await app.tap("do-sendLink");
+  const twice = () => app.page.evaluate(() => { for (let i = 0; i < 2; i++) document.querySelector("#page .slip").click(); });
+  await twice();
+  assert.equal(await asked("app_send_link"), 1, "A double tap sends the link twice");
   await reply("app_send_link", { ok: true, result: {} });
+  await twice();
+  assert.deepEqual([await asked("app_send_link"), await app.page.evaluate(() => location.hash)], [0, "#live"], "A double tap goes on to Paste");
   await app.has("#page .slip", "Paste");
   assert.equal(await app.page.innerText("#message"), "");
   await few();
@@ -439,10 +443,26 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await reply("app_signed_in", { ok: false, error: "The sign-in was cancelled on Robinhood's page; connect again" });
   await app.has("#message", "Sign-in cancelled");
   await app.gone("#sheet section");
+  assert.match(await app.focus(), /^H1/);
   assert.equal(await app.page.evaluate(() => form.address), "");
   assert.ok(await app.page.evaluate(() => SECONDS.connect) > 900);
   await reply("connect", { ok: false, error: "The sign-in was cancelled on Robinhood's page; connect again" });
   assert.equal(await app.page.getAttribute("#do-connect", "aria-disabled"), null);
+  // The phone's own browser may bring the address. Then nothing waits for it here, also after a STOP.
+  for (const stopped of [false, true]) {
+    await app.tap("do-connect");
+    await open_("https://example.com/other");
+    await app.has("h1", "Sign in on a PC");
+    if (stopped) await app.tap("stop");
+    await app.tab("live");
+    await app.sheet("live/address");
+    await app.type("address", "half");
+    await open_("");
+    await reply("connect", { ok: true, result: { connected: true, accounts: [{ masked: "4821", agentic_allowed: true }] } });
+    await app.gone("#sheet section");
+    assert.match(await app.focus(), /^H1/);
+    assert.deepEqual(await app.page.evaluate(() => [location.hash, form.address, busy]), ["#live", "", ""]);
+  }
   // An answer that was asked for before a new link says nothing of it. Whoever comes back too late is told so.
   await open_("https://example.com/fourth");
   await app.has("h1", "Sign in on a PC");
@@ -497,7 +517,7 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.leave();
   // Play money that STOP overtakes ends as soon as it has begun.
   await app.page.evaluate(() => { document.getElementById("do-paperStart").click(); stop(); });
-  await app.page.waitForFunction(() => sent.filter(request => request.operation === "stop").length === 4 && !busy && !paperOn());
+  await app.page.waitForFunction(() => sent.filter(request => request.operation === "stop").length === 5 && !busy && !paperOn());
   // Play money does not wait for a sign-in.
   await app.tab("live");
   await app.tap("do-connect");

@@ -102,6 +102,7 @@ async function read() {
     forgetReview();
     if (!live() && !busy) say(CHANGED);
   }
+  if (lifted === "address" && !signIn && busy !== "signedIn") signInOver();  // The phone's own browser may have opened the address.
   draw();
   if (signIn && !earlierLink && shown === "live" && !lifted) next();  // The button that had the focus is gone.
   readFiles();

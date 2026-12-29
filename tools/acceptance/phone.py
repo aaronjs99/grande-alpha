@@ -541,7 +541,7 @@ def _check_sign_in(app: PhoneApp, until) -> None:
         servers[1].stop()
         older.join(5)
         require("error" in outcomes[1] and app.sign_in.endswith("STATE-3"), f"The end of an older sign-in took the newer link away: {outcomes}")
-        cancelled = bring("http://localhost:37654/callback?error=access_denied&state=STATE-3")
+        cancelled = bring("<http://localhost:37654/callback?state=STA\nTE-3&error=access_denied>\n\nSent from my PC. A & B")
         newer.join(5)
         require("cancelled on Robinhood's page" in str(cancelled["error"]) and not app.sign_in, f"A cancelled sign-in is told as {cancelled}")
         unasked = _outcome(lambda: webbrowser.open("https://example.com/", 2))  # By a review or a start, which no address would reach.

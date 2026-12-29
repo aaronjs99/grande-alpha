@@ -2,7 +2,7 @@
 const NEVER_WAITS = new Set(["close", "shutdown"]);
 /** One thing at a time. A sign-in waits for a PC and holds nothing up; another one can begin as soon as its link is there. */
 const waits = action => busy && !NEVER_WAITS.has(action) && (busy !== "connect" || action === "connect" && !signIn);
-let stops = 0, turns = 0;
+let stops = 0, turns = 0, sending;
 const go = to => { location.hash = to; };
 /** The next screen of the same page. */
 const next = () => { draw(); const title = document.querySelector("#page h1"); scrollTo(0, 0); title.scrollIntoView({ block: "nearest" }); title.focus({ preventScroll: true }); };
@@ -47,7 +47,18 @@ const DO = {
     if (lifted) DO.leave(); else draw();
     connected(await ask("connect"));
   }, signInOver),
-  sendLink: () => ask("app_send_link", { link: signIn }).then(() => { sentLink = signIn; say(""); draw(); }, error => refuse(error.message)),
+  async sendLink() {
+    if (sending) return;
+    const link = sending = signIn;
+    try {
+      await ask("app_send_link", { link });
+      await new Promise(done => setTimeout(done, 600));  // Paste takes this button's place, but not under a double tap.
+      sentLink = link;
+      say("");
+    } catch (error) { refuse(error.message); }
+    sending = "";
+    draw();
+  },
   signedIn: () => run("signedIn", async () => {
     connected(await ask("app_signed_in", { address: form.address }));
     await refresh(true);
@@ -135,8 +146,8 @@ const DO = {
 /** Only a wrong address can be corrected. Else what was pasted is of no more use, and the owner stays on the page where he is by now. */
 function signInOver(text) {
   if (/address/.test(text)) return refuse(text, "address", "live/address");
-  form.address = "";
-  if (lifted === "address") DO.leave();
+  signIn = form.address = "";
+  if (lifted === "address") location.replace("#live");  // Not Back, because this may be found out twice.
   if (text) refuse(text === "timed out" ? "Sign-in took too long" : text);
 }
 

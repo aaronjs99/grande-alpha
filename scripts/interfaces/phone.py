@@ -458,9 +458,12 @@ class PhoneApp:
 
     def app_signed_in(self, address: str) -> dict:
         """Take the address at which the PC's browser ended to the server that waits for it here, and wait for the connection."""
-        text = "".join(address.split()).replace("&amp;", "&")
-        given = {name: re.search(f"[?&]{name}=([^&#]+)", text) for name in ("code", "error", "state")}
-        answer = {name: unquote_plus(found[1]) for name, found in given.items() if found}
+        whole, answer = address.replace("&amp;", "&"), {}
+        joined = "".join(whole.split())
+        for name in ("code", "error", "state"):  # A mail may break the address anywhere, but behind its last part a gap ends it.
+            if (found := re.search(rf'[?&]{name}=([^&#<>"]+)(?=&\w+=)', joined)
+                    or re.search(rf'[?&]{name}=([^\s&#<>"]+)', joined if name == "state" else whole)):
+                answer[name] = unquote_plus(found[1])
         if "state" not in answer or len(answer) < 2:
             raise ValueError("That is not the whole address")
         if not (link := self.sign_in):
