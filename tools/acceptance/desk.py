@@ -789,6 +789,30 @@ async def check_session(window, sent) -> None:
     window._apply_status({**READY, "scope_digest": ""})
     window._load_candidate(path)
     window._show_setup("broker")
+    # Whoever closed the sign-in page can begin again, and nothing of the first one is told any more.
+    asked: list[asyncio.Future] = []
+
+    async def signing_in(operation, _payload, **_options):
+        if operation != "connect":
+            return {**READY, "scope_digest": ""}
+        asked.append(asyncio.get_running_loop().create_future())
+        return await asked[-1]
+
+    window._apply_status({**READY, "connected": False, "scope_digest": ""})
+    with patch.object(window, "_request", signing_in), patch.object(window, "_show_error") as told:
+        rounds = []
+        for number in (1, 2):
+            rounds.append(asyncio.create_task(window._connect()))
+            async with asyncio.timeout(5):
+                while len(asked) < number:
+                    await asyncio.sleep(.01)
+            require(window.connect_button.isEnabled() and window.connect_button.text() == "Sign in again", "A closed sign-in page left nothing to press")
+        asked[0].set_exception(RuntimeError("fixture"))
+        await rounds[0]
+        require(window._busy == "connect" and not told.called, "The sign-in that was given up ended or alarmed the new one")
+        asked[1].set_result({"accounts": [{"masked": "FIXTURE", "agentic_allowed": True}]})
+        await rounds[1]
+        require(not window._busy and not told.called and window.setup_dialog.accounts == ["FIXTURE"], "The second sign-in did not count")
     # An open approval comes back instead of a new sign-in.
     review = {"account": "FIXTURE", "scope_digest": "a", "generation": 2, "limits": {"max_exposure_usd": 100}}
     window._review_result, window._approval_dialog = review, StartApprovalDialog(window, review)

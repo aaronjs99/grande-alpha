@@ -154,6 +154,7 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
                 (1412, status(1412, **lost), [], "Live |"), (1416, status(1416, **lost), ["Robinhood is silent"], "is silent"),
                 (1500, status(28, phase="Waiting for market"), [], f" on {(start + timedelta(minutes=28)).astimezone():%A}"),
                 (1501, status(1501, running=False, phase="Error", error="Fixture"), ["Ended by itself"], "Ended by itself | Nothing is bought or sold now"),
+                (1501.5, {**status(1501.5, phase="Waiting for market"), "last_cycle": {}}, [], "Live. Waiting for market | \n"),
                 (1502, {**status(1502), "last_cycle": {}}, [], "Live | First check is running"),
                 (1503, status(1503, running=False, phase="Connected"), ["Ended by itself"], "Not trading | Connected"),
                 # This session began and ended between two looks. Its end is told once.
@@ -163,7 +164,7 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
             answer.side_effect = [answered]
             shell.alerts.clear()
             watch.look()
-            require(shell.alerts == told and line in shell.shown[-1],
+            require(shell.alerts == told and line in f"{shell.shown[-1]}\n",
                     f"Minute {minute}: the owner would hear {shell.alerts} instead of {told}, and read {shell.shown[-1]}")
         with patch.multiple("grande_alpha.interfaces.phone", open_records=lambda _directory: contextlib.nullcontext(), loss_stop=lambda *_: None,
                             read_day=lambda _directory: {"approval": {"starts_at": None, "expires_at": moment(1530)}}):

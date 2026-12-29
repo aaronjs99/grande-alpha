@@ -99,7 +99,7 @@ function bought({ side, symbol, state, quantity, dollars, number, reasons }) {
 /** Each kind of interruption of four minutes or more, at its first time. */
 function interruptions() {
   const kinds = {};
-  for (const check of day.checks) if (/BLOCKED|UNAVAILABLE|WAITING|WITHOUT|NOT_VALID/.test(check.status) && ms(check.to) - ms(check.from) >= 4 * MINUTE) (kinds[check.said] ||= { ...check }).to = check.to;
+  for (const check of day.checks) if (/BLOCKED|UNAVAILABLE|WAITING|WITHOUT|NOT_VALID/.test(check.status) && ms(check.to) - ms(check.from) >= 4 * MINUTE) (kinds[check.said] = kinds[check.said] || { ...check }).to = check.to;
   return Object.values(kinds);
 }
 

@@ -9,7 +9,10 @@ import com.chaquo.python.android.AndroidPlatform
 
 /** GRANDE's Python code, which lives as long as this process. */
 object Engine {
-    private var app: PyObject? = null
+    @Volatile private var app: PyObject? = null
+
+    /** Nothing of GRANDE can trade before this. */
+    val running get() = app != null
 
     /** Answers one request of the page, JSON in and out. The first one starts Python, which takes seconds. */
     @WorkerThread

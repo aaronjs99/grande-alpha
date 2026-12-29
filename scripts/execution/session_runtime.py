@@ -42,6 +42,7 @@ from grande_alpha.strategy.mixed_portfolio import ETFS, approval_evidence
 
 CONNECT_CLOSE_SECONDS = 12.0
 CONNECT_AGAIN_SECONDS = 10.0
+NEWER_SIGN_IN = "Another sign-in has taken over"
 # The broker's order list may trail an attempt that did arrive.
 RESOLVE_MINIMUM_AGE = timedelta(minutes=1)
 # An order the broker accepted may only be listed late; a day order can no longer fill after this.
@@ -138,6 +139,8 @@ class BrokerSessionRuntime:
         self._waiting = False
         self._connect_lock = asyncio.Lock()
         self._connect_task: asyncio.Task | None = None
+        self._signing_in = False
+        self._sign_in: object = None
         self._closing = False
         self._research_enable_lock = asyncio.Lock()
 
@@ -163,10 +166,18 @@ class BrokerSessionRuntime:
     async def connect(self, authenticate: bool = True) -> dict:
         if self._closing:
             raise RuntimeError("The broker runtime is closing")
+        mine = None
+        if authenticate:  # Whoever asks again has closed the page of the last sign-in, so that one is not waited for.
+            if self._signing_in and not self._connect_task.cancelling():
+                self._connect_task.cancel()
+            mine = self._sign_in = object()
         async with self._connect_lock:
             if self._closing:
                 raise RuntimeError("The broker runtime is closing")
+            if mine not in (None, self._sign_in):
+                raise RuntimeError(NEWER_SIGN_IN)
             self._connect_task = asyncio.create_task(self._connect_once(authenticate))
+            self._signing_in = authenticate
             try:
                 result = await self._connect_task
                 if self._closing:
@@ -174,8 +185,12 @@ class BrokerSessionRuntime:
                         await self._disconnect_broker()
                     raise RuntimeError("The broker runtime is closing")
                 return result
+            except asyncio.CancelledError:
+                if mine in (None, self._sign_in) or asyncio.current_task().cancelling():
+                    raise
+                raise RuntimeError(NEWER_SIGN_IN) from None
             finally:
-                self._connect_task = None
+                self._connect_task, self._signing_in = None, False
 
     def allow_reopen(self, allowed: bool) -> None:
         """Stop forbids reopening a lost connection until the next command that uses the broker."""

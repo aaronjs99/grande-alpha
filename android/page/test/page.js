@@ -8,7 +8,7 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
 
   /** Open a situation and return short ways to look at the page and to use it. */
   async function open(scene, zone = "America/New_York", file = "demo/index.html") {
-    const context = await browser.newContext({ viewport: { width: 360, height: 780 }, timezoneId: zone }), page = await context.newPage();
+    const context = await browser.newContext({ viewport: { width: 360, height: 780 }, timezoneId: zone, hasTouch: true }), page = await context.newPage();
     page.on("pageerror", error => { throw error; });
     page.on("console", note => { if (note.type() === "error" && !/fixture/.test(note.text())) throw Error(note.text()); });
     await page.goto(`${dist(file)}?scene=${scene}&seed=1`);
@@ -362,9 +362,17 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   // STOP does not wait for a sign-in that is still open in the browser, and Live can begin another one. Settings have a quiet night.
   app = await open("first");
   await app.tab("live");
-  await app.page.evaluate(() => { const send = GrandeHost.postMessage; GrandeHost.postMessage = text => /"connect"/.test(text) || send(text); });
+  await app.page.evaluate(() => { const send = GrandeHost.postMessage; window.asked = []; GrandeHost.postMessage = text => /"connect"/.test(text) ? asked.push(JSON.parse(text).id) : send(text); });
+  const signedIn = (number, answer) => app.page.evaluate(([number, answer]) => GrandeHost.onmessage({ data: JSON.stringify({ id: asked[number], ...answer }) }), [number, answer]);
   await app.tap("do-connect");
-  await app.has("#do-connect", "Connecting");
+  await app.has("#do-connect", "Sign in again");
+  // Whoever closed the sign-in page begins again at once. The first sign-in ends without a word and leaves the second one alone.
+  await app.tap("do-connect");
+  await app.page.waitForFunction(() => asked.length === 2);
+  await signedIn(0, { ok: false, error: "Another sign-in has taken over" });
+  await app.page.waitForTimeout(300);
+  await app.has("#do-connect", "Sign in again");
+  assert.equal(await app.page.innerText("#message"), "");
   await app.tap("stop");
   await app.has("#message", "Nothing was running");
   await app.tab("live");
@@ -383,6 +391,20 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.leave();
   await app.sheet("paper/details");
   await app.has("#sheet", "The rule is the same as in live trading");
+  // With the keyboard open, a sheet stays in its place and the first tap on Done counts, also in a sheet that was opened from another one.
+  await app.page.click('#sheet [href="#paper/rule"]');
+  await app.page.click("#paper-rule-opening_breakout-settings summary");
+  await app.page.waitForTimeout(500);
+  await app.page.focus("#paper-rule-opening_breakout-opening_range_minutes");
+  await app.page.setViewportSize({ width: 360, height: 480 });
+  await app.page.waitForTimeout(300);
+  assert.equal(await app.page.evaluate(() => document.documentElement.style.getPropertyValue("--high")), "780px", "The keyboard squeezes a sheet");
+  await app.page.keyboard.type("1");
+  await app.page.evaluate(() => scrollTo(0, 0));
+  const { x, y } = await (await app.page.$("#do-leave")).boundingBox();
+  await app.page.touchscreen.tap(x + 20, y + 20);
+  await app.page.waitForSelector('#sheet [data-k="paper/details"]', { timeout: 5e3 });
+  await app.page.setViewportSize({ width: 360, height: 780 });
   await app.leave();
   // Play money that STOP overtakes ends as soon as it has begun.
   await app.page.evaluate(() => { document.getElementById("do-paperStart").click(); stop(); });
@@ -787,6 +809,49 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
     return [document.getElementById("strip").innerText, document.querySelector("#page .sr").textContent.slice(0, 9)];
   }), ["GRANDE Alpha", "Held from"], "Before the first answer STOP calls it trading, or the market is told without its hours");
   assert.deepEqual(await app.page.evaluate(() => [spent(6, 5, String, " orders"), spent(60, 200, cap), shares(17585.3302)]), ["6 orders, only sales after 5", "$60 of $200", "17,585.3302"]);
+  assert.deepEqual(await app.page.evaluate(async () => {
+    const { postMessage: send } = GrandeHost, wait = seconds => new Promise(done => setTimeout(done, seconds * 1e3)), seen = [];
+    await refresh(true);
+    GrandeHost.postMessage = text => /app_now/.test(text) || send(text);
+    SECONDS.app_now = .1;
+    for (const starting of [true, false]) {
+      changed.app_device = { starting };
+      reading = known = undefined;
+      refresh();
+      await wait(.5);
+      for (const { fail } of waiting.values()) fail(Error("GRANDE's engine did not answer in time"));  // As after minutes behind another app.
+      await wait(.1);
+      seen.push(known?.words);
+    }
+    return seen;
+  }), [undefined, "No contact"], "While the engine still starts, nothing trades and nobody is alarmed");
+  // STOP has nothing to stop as long as nothing ever ran, and does not say that it failed.
+  assert.deepEqual(await app.page.evaluate(async () => {
+    const { postMessage: send } = GrandeHost;
+    GrandeHost.postMessage = text => {
+      const { id, operation } = JSON.parse(text);
+      if (/stop/.test(operation)) GrandeHost.onmessage({ data: JSON.stringify({ id, ok: false, error: "Nothing was running" }) });
+      else if (operation !== "app_now") send(text);
+    };
+    changed.app_device = { starting: true };
+    device = { ...device, starting: true };
+    told = known = reading = undefined;
+    const ended = end("stop", () => "");
+    await new Promise(done => setTimeout(done, 300));
+    const seen = [failed, $("message").innerText.trim()];
+    changed.app_device = {};
+    GrandeHost.postMessage = send;
+    for (const { fail } of waiting.values()) fail(Error("fixture"));
+    await ended;
+    return seen;
+  }), ["", "Nothing was running"], "STOP fails before anything has run");
+  // The owner may travel while the page is open.
+  assert.deepEqual(await app.page.evaluate(() => {
+    const now = () => clock(Date.UTC(2026, 0, 5, 12)), { DateTimeFormat } = Intl, before = now();
+    Intl.DateTimeFormat = function (tongue, parts) { return new DateTimeFormat(tongue, { ...parts, timeZone: parts.timeZone || "Asia/Tokyo" }); };
+    dispatchEvent(new Event("grandedevice"));
+    return [before, now()];
+  }), ["7:00 AM", "9:00 PM"], "The page keeps the time of the zone that was left");
   await app.close();
 
   // ---------- What cannot be read or drawn is never shown as calm ----------

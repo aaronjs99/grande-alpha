@@ -1,21 +1,24 @@
 // ---------- Actions ----------
 const NEVER_WAITS = new Set(["close", "shutdown"]);
-let stops = 0;
+/** One thing at a time, but a sign-in whose page was closed can be begun again. */
+const waits = action => busy && !NEVER_WAITS.has(action) && !(busy === "connect" && action === "connect");
+let stops = 0, turns = 0;
 const go = to => { location.hash = to; };
 /** The next screen of the same page. */
 const next = () => { draw(); const title = document.querySelector("#page h1"); scrollTo(0, 0); title.scrollIntoView({ block: "nearest" }); title.focus({ preventScroll: true }); };
 
 /** Only one at a time, except STOP and exit, which never wait. The job may return a sentence for the owner. */
 async function run(name, job, refused = refuse) {
-  if (busy) return;
+  if (waits(name)) return;
   busy = name;
+  const turn = ++turns, current = () => turn === turns && busy === name;
   fault = undefined;
   say("");
   draw();
   try {
     const text = await job();
     if (text) say(text);
-  } catch (error) { refused(error.message); } finally { if (busy === name) busy = ""; }
+  } catch (error) { if (current()) refused(error.message); } finally { if (current()) busy = ""; }
   draw();
   await refresh(true);
 }
@@ -128,7 +131,7 @@ function started() { underway = "started"; judge(known); }
 /** STOP or exit, whatever else is going on. Without an answer the phone's own record blocks new orders, and Today says so. */
 async function end(operation, words, page) {
   if (busy === "connect") busy = "";  // The sign-in may still end in the browser; the page does not wait for it.
-  const real = atWork(), answer = ask(operation);  // It goes out before anything is drawn.
+  const { starting } = device, real = atWork(), answer = ask(operation);  // It goes out before anything is drawn.
   let text, saved;
   stops++;
   underway = "stopping";
@@ -146,7 +149,7 @@ async function end(operation, words, page) {
       failed = "";
       saved = true;
     } catch (fallback) {
-      if (!real && /^Nothing was running/.test(fallback.message)) text = "Nothing was running";
+      if ((!real || starting) && /^Nothing was running/.test(fallback.message)) text = "Nothing was running";
       else {
         failed = `${sentence(fallback.message)} Use the Robinhood app now.`;
         judge(known);
@@ -248,12 +251,16 @@ for (const kind of ["input", "change"]) addEventListener(kind, ({ target }) => {
   if (id.startsWith("word-")) typed[id] = target.value; else form[id] = target.type === "checkbox" ? target.checked : target.value;
   if (target.type === "datetime-local") unfinished[target.validity.badInput ? "add" : "delete"](target.id.slice(2));
   if (fault?.id === id) fault = undefined;
-  draw();
+  kind === "change" ? setTimeout(draw) : draw();  // The tap that ends the typing still has to meet its button.
 });
-addEventListener("grandedevice", () => refresh(true));
+addEventListener("grandedevice", () => {
+  for (const kept in formats) delete formats[kept];  // The time zone may be another one.
+  refresh(true);
+});
 let resized;
 addEventListener("resize", () => {
   if (document.activeElement.matches("input")) document.activeElement.scrollIntoView({ block: "nearest" });  // The keyboard has come.
+  if (goal.width !== innerWidth) put($("labels"), "");  // After a turn its place may lie outside.
   clearTimeout(resized);
   resized = setTimeout(draw, 120);
 });

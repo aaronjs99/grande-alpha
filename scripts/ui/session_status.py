@@ -268,10 +268,12 @@ class SessionStatus:
         connected = self._status.get("connected") is True
         running = self._status.get("running") is True
         transition_busy = self._busy or self._stop_in_flight or self._exit_in_flight or self._paper_busy
+        again = self._busy == "connect" and not (self._launch_in_progress or self._stop_in_flight or self._exit_in_flight)
         for part in (self.connect_button, self._connect_action):
-            part.setEnabled(not transition_busy and self._can_connect())
+            part.setEnabled((again or not transition_busy) and self._can_connect())
         self._refresh_action.setEnabled(not self._exit_in_flight)  # Not during a check: it would flicker.
-        self.connect_button.setText("Connecting…" if self._busy == "connect" else "Try again" if self._failure == "Could not connect" else "Connect")
+        self.connect_button.setText(
+            "Sign in again" if again else "Connecting…" if self._busy == "connect" else "Try again" if self._failure == "Could not connect" else "Connect")
         if self._busy == "connect" and not running:
             self.connect_detail.setText("Your browser may open the Robinhood page behind this window. Sign in there within five minutes.")
         fixed = self._terms_fixed()

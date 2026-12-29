@@ -59,7 +59,7 @@ function dress(old, next) {
 
 /** A button that runs DO[action](extra). While something else runs it only looks disabled, so that it keeps the focus. */
 const button = (action, text, { kind = "link", off, extra } = {}) =>
-  h`<button class="${kind}" id="do-${action}${extra && "-" + extra}" data-do="${action}" data-extra="${extra}" ${off && "disabled"} ${busy && !NEVER_WAITS.has(action) && h`aria-disabled="true"`}>${text}</button>`;
+  h`<button class="${kind}" id="do-${action}${extra && "-" + extra}" data-do="${action}" data-extra="${extra}" ${off && "disabled"} ${waits(action) && h`aria-disabled="true"`}>${text}</button>`;
 const link = (to, text, kind = "link") => h`<a class="${kind}" href="#${to}">${text}</a>`;
 const row = (...buttons) => h`<div class="acts">${buttons}</div>`;
 const more = (id, title, inside) => h`<details id="${id}"><summary>${title}</summary><div>${inside}</div></details>`;
@@ -87,7 +87,10 @@ const sentence = text => text && capital(text).replace(/[^.!?]$/, "$&.");
 const MINUTE = 6e4, NEW_YORK = "America/New_York";
 const ms = iso => iso ? Date.parse(iso) : null;
 const formats = {};
-const stamp = (at, zone, parts) => (formats[`${zone}${JSON.stringify(parts)}`] ||= new Intl.DateTimeFormat("en-US", { timeZone: zone, ...parts })).format(at);
+const stamp = (at, zone, parts) => {
+  const kept = `${zone}${JSON.stringify(parts)}`;
+  return (formats[kept] = formats[kept] || new Intl.DateTimeFormat("en-US", { timeZone: zone, ...parts })).format(at);
+};
 /** Without a zone, the phone's own time. */
 const clock = (at, zone) => stamp(at, zone, { hour: "numeric", minute: "2-digit" });
 const yearOf = (at, zone) => stamp(at, zone, { year: "numeric" });

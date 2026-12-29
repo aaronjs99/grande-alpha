@@ -290,9 +290,11 @@ files, strategy comparison, news and AI exist only on the PC.
   | **STOP is saved** or **STOP not confirmed** | The engine did not confirm your STOP. Check your orders in the Robinhood app |
   | **STOP failed** | GRANDE may still trade. Use the Robinhood app at once |
 
-- **Android can end the app**, for example when memory is short; so do a restart of the phone and an update. Then nothing trades,
-  nobody manages what GRANDE bought, and no alarm comes. **Live session interrupted** tells you afterwards, but it can come late
-  or not at all. Press **Resume** and type `RESUME`, or press **STOP**. Choose **Stop and exit** before you install an update.
+- **Android can end the app**, for example when memory is short; so do a restart of the phone and an update of GRANDE, or of
+  **Android System WebView** (on Android 8 and 9 **Chrome**), which the Play Store can install by itself. Then nothing trades,
+  nobody manages what GRANDE bought, and no alarm comes. **Live session interrupted** tells you afterwards, but it can come late or
+  not at all. Press **Resume** and type `RESUME`, or press **STOP**. Look for these updates before a session, and choose **Stop and
+  exit** before you install one.
 - **Keep the phone on its charger.** A session goes on while the screen is off, and keeps the phone awake.
 - **Buttons instead of commands.** In the **Details** of **Live**, **Withdraw the approval** stands for `session revoke` and
   **Order without an answer** for `session resolve-order`; **Today** offers **Resolve the order** while one waits. **Clear pause**
@@ -377,9 +379,9 @@ The old attended ETF and live-shadow routes are gone.
 
 | Symptom | First check |
 |---|---|
-| The browser sign-in does not finish | Sign in only on Robinhood's own page, then return to GRANDE. Close a second GRANDE. |
+| The browser sign-in does not finish | Sign in only on Robinhood's own page, then return to GRANDE. If you closed that page, choose **Sign in again**. Close a second GRANDE. |
 | Account or buying power looks wrong | Compare the Agentic account in the Robinhood app. |
-| Quotes are missing | The PC's clock: if it runs more than two seconds slow, no quote can be used, not even to sell. In Windows Settings open Time & language, Date & time and choose Sync now. What GRANDE does meanwhile: [missing prices](#missing-prices-and-lost-connections). |
+| Quotes are missing | The clock of the PC or phone: if it is more than two seconds slow, or fast by more than **Oldest price**, no quote can be used, not even to sell. In Windows Settings open Time & language, Date & time and choose Sync now. What GRANDE does meanwhile: [missing prices](#missing-prices-and-lost-connections). |
 | A stock is never bought | [Single stocks](#single-stocks): the estimate must be saved before the report. |
 | The rule stays idle | **Details**, like `last_cycle` in `session status`, names what it waits for. This is often normal. If reading the account takes longer than **Oldest price**, nothing can be sold either; a higher value in a new approval also accepts older quotes. |
 | STOP leaves a holding | STOP does not sell. Sell it in the Robinhood app, and see [an account for GRANDE alone](#an-account-for-grande-alone). |

@@ -2,6 +2,7 @@ package io.github.aaronjs99.grandealpha
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -18,6 +19,7 @@ import android.os.Build
 import android.os.ConditionVariable
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -99,12 +101,15 @@ class EngineService : Service() {
                 throw refusal
             }
             foreground.block()
+            watch(context)
         }
 
         @Synchronized
         fun rest(context: Context) {
             workers -= 1
-            if (workers == 0) context.stopService(Intent(context, EngineService::class.java))
+            if (workers > 0) return
+            context.stopService(Intent(context, EngineService::class.java))
+            watch(context)
         }
 
         /** After the battery setting "Restricted" is lifted, only this brings a running service back to the foreground. */
@@ -112,8 +117,17 @@ class EngineService : Service() {
             if (workers > 0) context.startService(Intent(context, EngineService::class.java))
         }
 
+        /** Android may end the process without a word, as at an update of its WebView. An alarm that outlives it asks after the session. */
+        private fun watch(context: Context) {
+            val ask = PendingIntent.getBroadcast(context, 0, Intent(context, AfterRestart::class.java), PendingIntent.FLAG_IMMUTABLE)
+            val alarms = context.getSystemService(AlarmManager::class.java)
+            if (workers == 0) return alarms.cancel(ask)
+            alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 15 * 60_000, ask)
+        }
+
         /** Only the owner continues a session, so this just calls him. It reads the record itself, because starting Python takes long. */
         fun tellIfInterrupted(context: Context) {
+            watch(context)
             if (workers > 0) return
             val records = File(context.filesDir, "GRANDEAlpha/grande_alpha.db").path
             val running = try {
@@ -151,6 +165,9 @@ class EngineService : Service() {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
                 .build()
+            // Android silently drops new ones when too many wait unread.
+            context.notifications.activeNotifications.filter { it.id != SESSION }.sortedBy { it.postTime }.dropLast(20)
+                .forEach { context.notifications.cancel(it.id) }
             // Not counted from one: alerts of an earlier process may still be unread.
             context.notifications.notify(System.currentTimeMillis().toInt(), alert)
         }
@@ -195,7 +212,7 @@ class EngineService : Service() {
     }
 }
 
-/** An update of the app and a restart of the phone end a session without starting the service again. */
+/** Asked after what ends a session without starting the service again: an update of the app, a restart of the phone, and by the alarm of `watch`. */
 @SuppressLint("UnsafeProtectedBroadcastReceiver") // Not exported, so only Android can call it.
 class AfterRestart : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) = EngineService.tellIfInterrupted(context)
