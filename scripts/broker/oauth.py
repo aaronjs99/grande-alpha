@@ -253,7 +253,8 @@ class StoredOAuthProvider(OAuthClientProvider):
             while True:
                 renewal = outgoing is self._refresh_request
                 refreshing = refreshing or renewal
-                # The SDK gives its own requests no limit. A renewal given up too early can lose the stored sign-in.
+                # The SDK gives its own requests no limit. A renewal given up too early can lose the stored sign-in, so a
+                # new connection waits longer for it. In an open one the shorter limits of the tools still apply.
                 outgoing.extensions.setdefault("timeout", httpx.Timeout(30, read=120 if renewal else 30).as_dict())
                 response = yield outgoing
                 outgoing = await flow.asend(response)

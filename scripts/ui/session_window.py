@@ -353,7 +353,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPa
             "poll_seconds": self.poll_seconds.value(),
         }
         try:
-            result = await self._request("review", payload, timeout_seconds=SIGN_IN_SECONDS)
+            result = await self._request("review", payload, timeout_seconds=300)
             self._worker_seen = True
             self._status_epoch += 1
             self._review_result = result

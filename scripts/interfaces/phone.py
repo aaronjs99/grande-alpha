@@ -109,6 +109,26 @@ class PhoneKeyring(keyring.backend.KeyringBackend):
             raise keyring.errors.PasswordDeleteError("No such record")
 
 
+def _sign_in_answer(text: str, state: str) -> dict:
+    """What Robinhood answered to the link with this state. An answer counts only once, so an uncertain one is refused, to be corrected."""
+    reason = "That is not the whole address"
+    for address in text.replace("&amp;", "&").split("callback?")[1:]:  # A mail may hold an older address or other links as well.
+        given: dict[str, str] = {}
+        for part in re.split('[#<>"]', address)[0].split("&"):
+            name, _, value = part.partition("=")
+            given.setdefault("".join(name.split()), value)
+        came = unquote_plus("".join(given.get("state", "").split()))
+        name = next((name for name in given if name in ("code", "error") and given[name].strip()), "")
+        if came and name:
+            if not came.startswith(state):  # Words of the mail may follow.
+                reason = "That address is cut short or from an earlier link"
+            elif list(given).index("state") < list(given).index(name) and len(given[name].split()) > 1:
+                reason = "Paste the address alone"  # Nothing tells a broken code from a word behind it.
+            else:
+                return {name: unquote_plus("".join(given[name].split())), "state": state}
+    raise ValueError(reason)
+
+
 class PCBrowser(webbrowser.BaseBrowser):
     """Keep the link of the sign-in for the page, which lets the owner send it to a PC."""
 
@@ -458,23 +478,13 @@ class PhoneApp:
 
     def app_signed_in(self, address: str) -> dict:
         """Take the address at which the PC's browser ended to the server that waits for it here, and wait for the connection."""
-        whole, answer = address.replace("&amp;", "&"), {}
-        joined = "".join(whole.split())
-        for name in ("code", "error", "state"):  # A mail may break the address anywhere, but behind its last part a gap ends it.
-            if (found := re.search(rf'[?&]{name}=([^&#<>"]+)(?=&\w+=)', joined)
-                    or re.search(rf'[?&]{name}=([^\s&#<>"]+)', joined if name == "state" else whole)):
-                answer[name] = unquote_plus(found[1])
-        if "state" not in answer or len(answer) < 2:
-            raise ValueError("That is not the whole address")
         if not (link := self.sign_in):
             raise RuntimeError("This sign-in is over; connect again")
-        state = parse_qs(link.partition("?")[2])["state"][0]
-        if answer["state"].startswith(state):  # A mail or a chat may have put something behind it.
-            answer["state"] = state
+        answer = _sign_in_answer(address, parse_qs(link.partition("?")[2])["state"][0])
         with closing(HTTPConnection("127.0.0.1", CALLBACK_PORT, timeout=10)) as waiting:
             waiting.request("GET", f"/callback?{urlencode(answer)}")
-            if waiting.getresponse().status == 404:
-                raise ValueError("That address is cut short or from an earlier link")
+            if waiting.getresponse().status == 404:  # Another link has just taken over.
+                raise RuntimeError("This sign-in is over; connect again")
         return self.connecting.result()
 
     def app_stop_fallback(self) -> dict:

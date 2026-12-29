@@ -405,6 +405,17 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   assert.equal(await app.page.innerText("#message"), "");
   await open_("https://example.com/second");
   await app.has("#page .slip", "Send link");
+  // The share list answers only after a newer link was made. That one has not been sent.
+  await app.tap("do-sendLink");
+  await app.sheet("live/details");
+  await app.page.evaluate(() => { changed.app_now = { sign_in: "" }; document.getElementById("do-connect").click(); });
+  await app.has("#do-connect", "Connecting");
+  await open_("https://example.com/newer");
+  await app.has("#page .slip", "Send link");
+  await reply("app_send_link", { ok: true, result: {} });
+  await app.page.waitForFunction(() => !sending);
+  await app.has("#page .slip", "Send link");
+  await reply("connect", { ok: false, error: "Another sign-in has taken over" });
   await app.sheet("live/address");
   assert.ok(await app.page.isDisabled("#do-signedIn"));
   await app.type("address", "https://robinhood.com/");
@@ -423,6 +434,8 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.page.waitForFunction(() => asked.app_signed_in?.length);
   assert.equal(await app.page.evaluate(() => asked.app_signed_in[0].address), "http://localhost:37654/callback?code=1&state=2");
   await open_("");
+  await app.page.evaluate(() => refresh(true));
+  await app.has("#do-signedIn", "Connecting");  // It waits for its own answer.
   await reply("app_signed_in", { ok: true, result: { connected: true, accounts: [{ masked: "4821", agentic_allowed: true }] } });
   await app.gone("#sheet section");
   await app.has("#do-connect", "Connect Robinhood");  // The made-up engine knows nothing of it.
@@ -463,6 +476,19 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
     assert.match(await app.focus(), /^H1/);
     assert.deepEqual(await app.page.evaluate(() => [location.hash, form.address, busy]), ["#live", "", ""]);
   }
+  // A time that runs out is told also after a wrong address.
+  await app.tap("do-connect");
+  await open_("https://example.com/slow");
+  await app.has("h1", "Sign in on a PC");
+  await app.sheet("live/address");
+  await app.type("address", "half");
+  await app.tap("do-signedIn");
+  await reply("app_signed_in", { ok: false, error: "That is not the whole address" });
+  await app.refused("address", "That is not the whole address.");
+  await open_("");
+  await reply("connect", { ok: false, error: "Request deadline expired" });
+  await app.has("#message", "Sign-in took too long");
+  await app.gone("#sheet section");
   // An answer that was asked for before a new link says nothing of it. Whoever comes back too late is told so.
   await open_("https://example.com/fourth");
   await app.has("h1", "Sign in on a PC");

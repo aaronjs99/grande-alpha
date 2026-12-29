@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = ("sky", "tools", "host", "words", "state", "forms", "rule", "today", "paper", "live", "others", "picture", "main")
-MAX_BYTES = 142_800  # More than a quarter is the painter, a seventh the font.
+MAX_BYTES = 143_000  # More than a quarter is the painter, a seventh the font.
 
 
 def source(name: str) -> str:
