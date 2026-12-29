@@ -492,6 +492,7 @@ async def _check_unsold(directory: Path) -> None:
              patch.multiple(runtime, connect=AsyncMock(), permit=MagicMock(), _verify_live_account=AsyncMock()), patch.object(desk.engine, "arm"), \
              contextlib.suppress(IndexError):  # After the last step.
             await runtime.run(control.current(), recover=False)
+    desk.close()
     control.close()
     require(not steps, f"The session ended {len(steps)} checks too early")
 
