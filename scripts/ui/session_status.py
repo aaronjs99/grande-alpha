@@ -3,28 +3,55 @@
 from __future__ import annotations
 
 import asyncio
-import re
-from datetime import UTC, datetime
+import sqlite3
+from contextlib import suppress
+from datetime import datetime
 from html import escape
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
+from grande_alpha.domain.clock import utc_now
+from grande_alpha.execution.check_words import said
+from grande_alpha.execution.day_records import read_day
 from grande_alpha.execution.equity_execution import CASH_FUND_YIELD
+from grande_alpha.execution.situation import (
+    UNATTENDED,
+    Situation,
+    can_connect,
+    clock,
+    dollars,
+    holdings,
+    idle,
+    instant,
+    may_trade,
+    rule_waits,
+    sentence,
+    shares,
+    situation,
+    span,
+)
 from grande_alpha.execution.worker_ipc import WorkerNotRunning
 from grande_alpha.execution.worker_status import (
-    broker_silent,
     disconnected_worker_status,
-    leftover_text,
     outdated_worker,
     refused_order,
     session_end,
 )
-from grande_alpha.ui.research_desk import money
-from grande_alpha.ui.session_components import display_value
-from grande_alpha.ui.session_panels import SIGN_IN_PROMPT
-from grande_alpha.ui.themes import color
+from grande_alpha.ui.candidate_editor import LIMITS
+from grande_alpha.ui.file_window import close_files
+from grande_alpha.ui.research_desk import live_view, moments, paper_view
+from grande_alpha.ui.session_components import limit_text, usd
+from grande_alpha.ui.themes import COLORS, current_theme, stylesheet
 
-LOG_COLORS = {"success": "#127350", "warning": "#825a12", "error": "#a83f57"}
+FIRST_LIMITS = ("max_order_usd", "max_exposure_usd", "max_daily_notional_usd", "max_orders", "max_daily_loss_usd")
+USED = {"max_daily_notional_usd": ("Traded today", "traded"), "max_orders": ("Orders today", "orders")}
+# What an action that failed says, and when a later status shows that it is over.
+OVERCOME = {"Live did not start": "running", "No answer to the start": "running", "Could not connect": "connected",
+            "Play money did not start": "paper", "Nothing was running": "running", "Stopped": "running"}
+PAPER_FAILURES = {"Write it without a comma", "Play money did not start", "Play money did not stop"}
+RESEARCH_OFF = "The MCP connection for other AI programs is off. It cannot place orders and needs a connected account."
+BROKEN = Situation("broken", "GRANDE Alpha", "Picture failed", "Look at your account in the Robinhood app")
 
 
 class SessionStatus:
@@ -39,7 +66,30 @@ class SessionStatus:
     def _schedule_status(self) -> None:
         if self._status_in_flight or self._closing:
             return
-        self._spawn(self._refresh_status(show_errors=False))
+        self._spawn(self._poll())
+
+    async def _poll(self) -> None:
+        await self._refresh_status(show_errors=False)
+        await self._refresh_day()
+
+    async def _refresh_day(self) -> None:
+        """Read today's records for the picture of real money: after a new check, else once a minute."""
+        if not (may_trade(self._status, self._last_worker_status) or self._status.get("held")):
+            self._day = {}
+            return
+        check, now = (self._status.get("last_cycle") or {}).get("at"), monotonic()
+        if self._day_in_flight or self._day and check == self._day_check and now - self._day_read < 60:
+            return
+        self._day_in_flight, self._day_check, self._day_read = True, check, now
+        try:
+            before, self._day = self._day, await asyncio.to_thread(read_day, self.data_dir)
+            if self._trades_dialog is not None and any(before.get(key) != self._day.get(key) for key in ("last_order_at", "held")):
+                self._trades_dialog.read_own()
+        except (OSError, sqlite3.Error, ValueError):
+            pass  # The last picture stays; what is wrong with the records is told by the status.
+        finally:
+            self._day_in_flight = False
+        self._refresh_controls()
 
     async def _refresh_status(self, *, show_errors: bool) -> None:
         if self._status_in_flight:
@@ -67,53 +117,23 @@ class SessionStatus:
             self._refresh_controls()
 
     def _idle(self, status: dict[str, Any]) -> bool:
-        """Whether nothing can be running or open, which is calm. After a STOP, only a worker's answer is."""
-        return status.get("control_record") == "missing" or status.get("idle") is True and not self._stop_requested
+        return idle(status, self._stop_requested)
 
     def _apply_disconnected_status(self, status: dict[str, Any]) -> None:
         was_reachable = self._status.get("worker_reachable") is True
         self._status_epoch += 1
         self._status = status
-        self._invalidate_review("Worker status is unverified; review again after reconnecting")
-        self.worker_card.value.setText("OFFLINE")
-        phase = str(status["phase"])
-        self.session_card.value.setText("Unknown" if phase.startswith("Unknown") else phase)
-        self.session_card.value.setToolTip(phase)
-        self.session_card.value.setAccessibleDescription(phase)
-        self.account_card.value.setText("Unverified")
-        self.coverage_card.value.setText("Unverified")
-        self.coverage_card.setToolTip("The worker is unreachable; previous data coverage may be stale.")
+        self._invalidate_review("Not connected", "Not connected, nothing approved")
         age = self._age_text(self._last_status_at)
-        previous = f"Last worker response {age}. " if age is not None else ""
-        guidance = previous + status["guidance"]
-        first_run = self._last_status_at is None and self._idle(status) and not status.get("held")
-        self._set_status_notice("○ Not started yet" if first_run else "Worker unavailable · " + (
-            "an order is unresolved" if status.get("order_unresolved") is True else
-            "a holding is not managed" if status.get("held") else
-            "trading unverified" if status.get("local_stop_recorded") is not True else "local stop saved"
-        ), attention=not first_run)
-        self.status_notice.setToolTip(guidance)
-        self.recovery_detail.setText(guidance)
         self.connect_detail.setText(status["guidance"])
         self._render_research_status(None)
-        self._update_monitor(self._last_worker_status, str(self._last_worker_status.get("phase", "")))
-        self.monitor_summary.setText(previous + status["guidance"])
-        self.monitor_cycle.setText("Last reported: " + self.monitor_cycle.text())
-        self.monitor_cycle_time.setText("Unverified — " + told if (told := self.monitor_cycle_time.text()) else "")
-        self.monitor_data.setText("Last reported: " + self.monitor_data.text())
-        self._show_live(status.get("local_stop_recorded") is not True and (  # A new window knows it only from the records.
-            self._last_worker_status.get("running") is True or status.get("recorded_running") is True))
-        self._apply_responsive_layout(self.width())
+        self._update_monitor(self._last_worker_status)
+        self.monitor_summary.setText(f"Last answer {age}." if age is not None else "")
+        self.monitor_cycle.setText(f"Last reported: {told}" if (told := self.monitor_cycle.text()) else "")
+        self.monitor_records.setText(f"Unverified. {told}" if (told := self.monitor_records.text()) else "")
         if was_reachable:
             self._log("warning", "Worker is unreachable; trading and broker state are unverified.")
         self._refresh_controls()
-
-    def _set_status_notice(self, text: str, *, attention: bool = False) -> None:
-        self.status_notice.setText(text)
-        if self.status_notice.property("attention") != attention:
-            self.status_notice.setProperty("attention", attention)
-            self.status_notice.style().unpolish(self.status_notice)
-            self.status_notice.style().polish(self.status_notice)
 
     def _apply_status(self, status: dict[str, Any]) -> None:
         current_generation = self._status.get("generation")
@@ -126,12 +146,17 @@ class SessionStatus:
         previous_phase = self._status.get("phase")
         previous_error = self._status.get("error")
         self._status_epoch += 1
-        self._status = {**status, "worker_reachable": True, "status_source": "worker"}
+        shown = (self._review_result or self._last_worker_status).get("scope_digest")
+        same = (status.get("last_cycle") or {}).get("at") == (self._status.get("last_cycle") or {}).get("at")
+        if not (same and was_running and status.get("phase") == "Running"):
+            self._checked_at = monotonic()
+        self._status = {**status, "worker_reachable": True}
         self._last_worker_status = dict(status)
-        self._last_status_at = datetime.now(UTC).isoformat()
-        self.status_notice.setToolTip("Worker status received just now. Broker confirmations remain authoritative.")
-        self.recovery_detail.clear()
-        running = status.get("running") is True
+        self._last_status_at = utc_now().isoformat()
+        running, connected = status.get("running") is True, status.get("connected") is True
+        paper = ((status.get("research") or {}).get("paper") or {}).get("active") is True
+        if {"running": running, "connected": connected, "paper": paper}.get(OVERCOME.get(self._failure)):
+            self._clear_banner()  # It happened after all.
         if self._review_result is not None:
             same_scope = self._review_result.get("scope_digest") == status.get("scope_digest")
             if running and same_scope:
@@ -141,269 +166,250 @@ class SessionStatus:
             elif not same_scope or self._review_result.get("generation") != incoming_generation:
                 self._invalidate_review("Worker scope or control generation changed; review again")
         if running:
-            self.start_summary.setText("Real money · Session running · STOP blocks new orders")
-        elif was_running:
-            self._invalidate_review("Session ended")
-        connected = status.get("connected") is True
-        phase = str(status.get("phase") or ("Running" if running else "Stopped"))
-        self.worker_card.value.setText("RUNNING" if running else "READY")
-        self.session_card.value.setText(phase)
-        self.session_card.value.setToolTip(phase)
-        self.session_card.value.setAccessibleDescription(phase)
-        account = status.get("account_masked") or ""
-        if account:
-            self.account_card.value.setText(str(account))
-        elif connected:
-            self.account_card.value.setText("Connected")
+            if shown != status.get("scope_digest"):  # A session that was started elsewhere.
+                self._day = {}
+                self._tell_terms("", "")
+            self._tell_approved("A session is running under the terms you approved. STOP blocks new orders.")
         else:
-            self.account_card.value.setText("Not connected")
+            self._stop_failed = self._stop_failed and paper
+            if was_running:
+                self._invalidate_review("Session ended")
+                self._day_check = None  # Its last order may be newer than what was read of today.
+                self._spawn(self._refresh_day())
+        phase = str(status.get("phase") or ("Running" if running else "Stopped"))
+        account = status.get("account_masked") or ""
         if connected:
             self.connect_detail.setText(f"Connected to Robinhood{f' account {account}' if account else ''}.")
         else:
             self.connect_detail.setText("Not connected to Robinhood.")
         error = str(status.get("error") or "")
         self._render_research_status(status.get("research"))
-        if outdated := outdated_worker(status):
-            self._set_status_notice(f"{self.status_notice.text()} · earlier version", attention=True)
-            self.status_notice.setToolTip(outdated)
-            if not self.banner.text():
-                self._show_error(outdated)
-        coverage = status.get("data_coverage")
-        if isinstance(coverage, dict) and coverage:
-            market = "market ready" if coverage.get("market_history_ready") is True else "market warming"
-            events = coverage.get("stock_events", 0)
-            missing = coverage.get("missing")
-            missing_count = len(missing) if isinstance(missing, list) else 0
-            self.coverage_card.value.setText(
-                f"{market} · {events} events · {missing_count} missing"
-            )
-            self.coverage_card.setToolTip(display_value(coverage))
-        else:
-            self.coverage_card.value.setText("Awaiting first cycle")
-            self.coverage_card.setToolTip("The worker has not reported a completed data snapshot.")
-        self._update_monitor(status, phase)
-        self._show_live(running)
-        if running != was_running or was_offline:
-            self._apply_responsive_layout(self.width())
+        if (outdated := outdated_worker(status)) and not self.banner.text():
+            self._show_error(outdated)
+        self._update_monitor(status)
         if was_offline:
             self._log("info", "Worker status is available again. Review the session before another Start.")
         order = (status.get("last_cycle") or {}).get("order")
         if order and order != self._logged_order:
-            sent = datetime.fromisoformat(order["at"]).astimezone().strftime("%b %d at %I:%M %p")
-            self._log("info", f"Order sent on {sent}: {order['text']}. Check the fill in the Robinhood app.")
+            sent = datetime.fromisoformat(order["at"]).astimezone()
+            self._log("info", f"Order sent on {sent:%b %d} at {clock(sent)}: {order['text']}. Check the fill in the Robinhood app.")
         self._logged_order = order
         if phase != previous_phase and previous_phase is not None:  # After the order: it went out before a stop.
             self._log("info", f"Status: {phase}")
         if error and error != previous_error:
-            self._show_error(session_end(status) or f"Worker reported: {error}")
+            if ended := session_end(status):
+                self._log("error", ended)
+            else:
+                self._show_error(f"Worker reported: {error}")
         refused = refused_order(status)
         day = str(status["last_cycle"].get("at"))[:10] if refused else ""
-        if refused and day != self._refusal_day:  # Once a trading day; the amber notice stays.
+        if refused and day != self._refusal_day:  # Once a trading day; the desk goes on saying it.
             self._log("warning", f"Robinhood refused an order that is due. {refused}. GRANDE asks again at every check; "
                                  "if this lasts, look at the account in the Robinhood app.")
         self._refusal_day = day or (self._refusal_day if running else "")
         self._refresh_controls()
 
-    def _show_live(self, live: bool) -> None:
-        if not live:
-            self.desk.show_live()
-            return
-        details = [self.monitor_cycle_time.text(), self.monitor_data.text()]
-        if self._status.get("phase") != "Running" or not self._status.get("worker_reachable"):
-            details.append(self.monitor_summary.text())
-        self.desk.show_live(self.monitor_cycle.text(), "\n".join(filter(None, details)))
-
-    def _update_monitor(self, status: dict[str, Any], phase: str) -> None:
-        running = status.get("running") is True
-        cycle = status.get("last_cycle")
-        spare = cycle.get("spare_cash") if isinstance(cycle, dict) else None
-        self.monitor_idle.setText(
-            f"When GRANDE last read the account, about ${spare:,.0f} of the cash was more than the session's limits let it "
-            "use at one time. Robinhood pays no interest on it without Gold; in SGOV it would earn about "
-            f"${spare * CASH_FUND_YIELD:,.0f} a year at the 4 % of December 2026. See Idle money in the user guide, and buy "
-            "it only while no session runs."
-            if isinstance(spare, (int, float)) and spare * CASH_FUND_YIELD >= 1 else "")
+    def _update_monitor(self, status: dict[str, Any]) -> None:
+        """The last check in one sentence and the exact records for the log. What is wrong stands in the list of troubles."""
+        cycle = status.get("last_cycle") or {}
+        self.monitor_idle.setText(self._idle_money(cycle.get("spare_cash")))
         self.monitor_idle.setVisible(bool(self.monitor_idle.text()))
-        if self._paper_only_worker():
-            self.monitor_summary.setText("No broker session")
-            self.monitor_cycle.setText("—")
-            self.monitor_cycle_time.setText("")
-            self.monitor_data.setText("Broker market data not requested")
-            return
-        if not running:
-            self.monitor_summary.setText(" ".join(filter(None, (session_end(status), leftover_text(status))))
-                                         or ("No session is running. This was its last check." if isinstance(cycle, dict) and cycle
-                                             else "Start a session to monitor it here."))
-        elif phase == "Waiting for market":
-            self.monitor_summary.setText(
-                "The market is closed. GRANDE stays ready, but reads no prices and sends no orders until it opens."
-            )
-        elif phase == "Waiting for Robinhood":
-            self.monitor_summary.setText(
-                "Robinhood cannot be reached, so nothing is bought or sold. GRANDE tries again until it answers, your approved time ends or you press STOP."
-            )
-        else:
-            self.monitor_summary.setText(
-                "GRANDE compares new prices with the rules and limits you approved. STOP prevents new orders."
-            )
+        self.monitor_summary.clear()
+        label = said(cycle)
+        self.monitor_cycle.setText(f"Checked {self._age_text(cycle.get('at')) or 'before'}. {label}." if label else "")
+        read = self._age_text(status.get("last_data_at"))
+        held = ", ".join(f"{quantity:.6f} {symbol}" for symbol, quantity in (cycle.get("holdings") or {}).items() if round(quantity, 6))
+        self.monitor_records.setText("" if self._paper_only_worker() else " ".join(filter(None, (
+            f"Prices read {read}." if read else "No prices read yet.",
+            f"GRANDE recorded these holdings: {held or 'none'}." if "holdings" in cycle else "",
+            f"Last order: {cycle['order']['text']}." if cycle.get("order") else "",
+            "Robinhood's answer does not confirm a fill." if cycle.get("submitted") is True else "This check sent no order." if label else ""))))
 
-        if isinstance(cycle, dict) and isinstance(cycle.get("status"), str):
-            labels = {
-                "NO_TICKET": "Nothing to buy or sell",
-                "THESIS_NOT_VALID": "Entry skipped — research condition not met",
-                "BELOW_MINIMUM": "No order — below the minimum size",
-                "RISK_BLOCKED": "Risk controls blocked an order",
-                "RESPONSE_RECORDED": "Broker response recorded",
-                "WAITING_ON_ORDER": "Waiting for an open order to finish",
-                "WAITING_ON_POSITION": "Waiting for a fill to appear in holdings",
-                "WAITING_ON_DATA": "Waiting for newer market data",
-                "HOLDING_WITHOUT_DATA": "Market data missing — holding, no new entries",
-                "READ_UNAVAILABLE": "Broker read failed — will retry",
-                "BUSY": "A strategy check is already in progress",
-            }
-            label = labels.get(cycle["status"], "Strategy check completed")
-            if cycle["status"] in {"NO_TICKET", "HOLDING_WITHOUT_DATA"} and (
-                    status.get("data_coverage") or {}).get("collecting_prices") is True:
-                label = "Collecting 30 minutes of QQQ prices · ETF buys paused"
-            self.monitor_cycle.setText(label)
-            cycle_time = self._age_text(cycle.get("at"))
-            reasons = "; ".join(str(reason) for reason in cycle.get("reasons") or ())
-            # Codes such as TQQQ: QUOTE_NOT_EXECUTABLE become words; the symbol stays as it is.
-            why = re.sub(r"[A-Z]+(?:_[A-Z]+)+", lambda code: code[0].lower(), reasons).replace("_", " ")
-            self.monitor_cycle_time.setText(
-                (f"Reason: {why}. " if why else "")
-                + ("Nothing is bought for the rest of that day, then until the recovery delay ends or, with manual recovery, "
-                   "until you run `session recovery-ack` in the command line. Sales can still run. "
-                   if "DAILY_LOSS_STOP" in reasons else "")
-                + ("There is not enough free cash for this purchase. Money in SGOV or BIL, or from a sale that has not "
-                   "settled, cannot be used. "
-                   if "INSUFFICIENT_SETTLED_BUYING_POWER" in reasons and "_CAP" not in reasons else "")
-                + ("If Robinhood asks you to approve this order, approve or cancel it in the Robinhood app: until it ends, "
-                   "GRANDE sends no other order, not even a sale. If you cancel it, GRANDE sends it again while it is still "
-                   "due; press STOP first to prevent that. " if cycle["status"] == "WAITING_ON_ORDER" else "")
-                + ("Holdings · " + (", ".join(
-                    f"{quantity:.6f} {symbol}" for symbol, quantity in cycle["holdings"].items() if round(quantity, 6)) or "none")
-                   + ". " if "holdings" in cycle else "")
-                + (f"Last order: {cycle['order']['text']}. " if cycle.get("order") else "")
-                + (f"Checked {cycle_time}. " if cycle_time else "")
-                + (
-                    "Robinhood's answer does not confirm a fill."
-                    if cycle.get("submitted") is True
-                    else "This check sent no order."
-                )
-            )
-        else:
-            self.monitor_cycle.setText("No check yet")
-            self.monitor_cycle_time.setText("")
-
-        data_time = self._age_text(status.get("last_data_at"))
-        coverage = status.get("data_coverage")
-        rule = coverage.get("strategy") if isinstance(coverage, dict) else None
-        self.monitor_data.setText(
-            "This computer's clock is slow, so current quotes cannot be used. Synchronize it now."
-            if isinstance(coverage, dict) and coverage.get("clock_slow") is True
-            else "No prices read yet"
-            if data_time is None
-            else f"Prices read {data_time}" + (f" · {rule}" if rule else "")
-        )
-        self.monitor_data.setToolTip(str(coverage.get("signal") or "") if isinstance(coverage, dict) else "")
+    @staticmethod
+    def _idle_money(spare: Any) -> str:
+        if not isinstance(spare, (int, float)) or spare * CASH_FUND_YIELD < 1:
+            return ""
+        return (f"When GRANDE last read the account, about ${spare:,.0f} of the cash was more than the session's limits let it "
+                "use at one time. Robinhood pays no interest on it without Gold; in SGOV it would earn about "
+                f"${spare * CASH_FUND_YIELD:,.0f} a year at the 4 % of December 2026. See Idle money in the user guide, and buy "
+                "it only while no session runs.")
 
     @staticmethod
     def _age_text(value: Any) -> str | None:
-        if not isinstance(value, str) or not value:
+        if not value:
             return None
-        try:
-            instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if instant.tzinfo is None:
-                return "time unavailable (no timezone)"
-            seconds = (datetime.now().astimezone() - instant.astimezone()).total_seconds()
-        except (TypeError, ValueError, OverflowError):
-            return "time unavailable"
+        if (at := instant(value)) is None:
+            return "at an unknown time"
+        seconds = (utc_now() - at).total_seconds()
         if seconds < -5:
-            return "time unavailable (device clock differs)"
-        seconds = max(0, seconds)
-        if seconds < 60:
-            return "just now" if seconds < 5 else f"{int(seconds)} seconds ago"
-        if seconds < 3600:
-            minutes = int(seconds // 60)
-            return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        return f"{hours}h {minutes}m ago" if minutes else f"{hours}h ago"
+            return "at an unknown time (this PC's clock differs)"
+        return "just now" if seconds < 5 else f"{int(seconds)} seconds ago" if seconds < 60 else f"{span(seconds)} ago"
+
+    def _unready(self) -> tuple[str, str] | None:
+        """What keeps Robinhood from checking the opened setup, in a few words; nothing when it can."""
+        if not self._candidate_ready:
+            return self._candidate_told
+        ends = instant(self._candidate_document["scope"]["expires_at"])
+        why = ("Their time has ended" if ends and ends <= utc_now() else
+               "Their file is gone, save them again" if not Path(self.candidate_edit.text()).is_file() else
+               "Details need a file for your approval" if not self.authorization_edit.text().strip() else
+               "Details need a file for earnings data" if not self.earnings_edit.text().strip() else "")
+        return ("Your limits", why) if why else None
 
     def _can_review(self) -> bool:
-        if self._candidate_editor is not None or self._candidate_document is None or not self._candidate_ready:
-            return False
-        candidate = Path(self.candidate_edit.text().strip()) if self.candidate_edit.text().strip() else None
-        return bool(
-            self._status.get("connected") is True
-            and self._status.get("worker_reachable") is True
-            and not self._status.get("running")
-            and not outdated_worker(self._status)
-            and candidate is not None
-            and candidate.is_file()
-            and self.authorization_edit.text().strip()
-            and self.earnings_edit.text().strip()
-        )
+        return (self._candidate_editor is None and self._candidate_document is not None and not self._unready()
+                and self._status.get("connected") is True and self._status.get("worker_reachable") is True
+                and not self._status.get("running") and not outdated_worker(self._status))
 
     def _can_connect(self) -> bool:
-        if self._status.get("worker_reachable") is False:
-            return self._status.get("control_record") == "missing" or self._status.get("local_stop_recorded") is True
-        return self._status.get("running") is not True
+        return can_connect(self._status)
 
     def _refresh_controls(self) -> None:
         connected = self._status.get("connected") is True
         running = self._status.get("running") is True
-        reviewed_scope = self._review_result.get("scope_digest") if self._review_result else ""
         transition_busy = self._busy or self._stop_in_flight or self._exit_in_flight or self._paper_busy
-        can_connect = not transition_busy and self._can_connect()
-        self.connect_button.setEnabled(can_connect)
-        if getattr(self, "_connect_action", None) is not None:
-            self._connect_action.setEnabled(can_connect)
-        self.refresh_status_button.setEnabled(not self._exit_in_flight)  # Not during a check: it would flicker.
-        self.connect_button.setText("Connecting…" if self._connecting else "Connect again" if connected else "Connect Robinhood")
-        if self.connect_button.objectName() != (name := "" if connected else "primary"):
-            self.connect_button.setObjectName(name)
-            self.connect_button.style().unpolish(self.connect_button)
-            self.connect_button.style().polish(self.connect_button)
-        if self._connecting and not running:
-            self.connect_detail.setText(SIGN_IN_PROMPT)
-            self._set_status_notice("○ Connecting · finish signing in to Robinhood in your browser")
-        can_prepare = not running and not transition_busy and self._candidate_editor is None
+        for part in (self.connect_button, self._connect_action):
+            part.setEnabled(not transition_busy and self._can_connect())
+        self._refresh_action.setEnabled(not self._exit_in_flight)  # Not during a check: it would flicker.
+        self.connect_button.setText("Connecting…" if self._busy == "connect" else "Try again" if self._failure == "Could not connect" else "Connect")
+        if self._busy == "connect" and not running:
+            self.connect_detail.setText("Your browser may open the Robinhood page behind this window. Sign in there within five minutes.")
+        fixed = self._terms_fixed()
+        if self._next_candidate and not fixed:
+            self._load_candidate(self._next_candidate)
+            return
+        can_prepare = not fixed and not transition_busy
+        if fixed:
+            close_files(self.setup_dialog)  # What is chosen there would stand beside the terms of this session.
         self.limits_group.setEnabled(can_prepare)
+        for part in (self.limits_group, self.candidate_limits):  # They are those of a file, and a session has its own.
+            part.setHidden(may_trade(self._status, self._last_worker_status))
         self.new_candidate_button.setEnabled(can_prepare)
-        self.edit_candidate_button.setEnabled(can_prepare and self._candidate_document is not None)
+        self.edit_candidate_button.setEnabled(can_prepare and (self._candidate_document or self._candidate_editor) is not None)
         self.review_button.setEnabled(not transition_busy and self._can_review())
-        self.start_button.setEnabled(
-            bool(reviewed_scope) and connected and not running and not transition_busy
-        )
-        self.start_button.setText("Running" if running else "Approve and start" if reviewed_scope else "Review first")
-        self.research_button.setEnabled(
-            connected and bool(self._status.get("account")) and not transition_busy
-            and not self._research_busy and not self._status.get("running")
-        )
-        research = self._status.get("research")
-        paper = research.get("paper") if isinstance(research, dict) else None
-        paper_active = isinstance(paper, dict) and paper.get("active") is True
-        paper_only = self._paper_only_worker()
-        # Never hide a potential broker session on an unverified connection.
-        self.monitor_panel.setVisible(not paper_only)
-        for card in (self.coverage_card, self.account_card, self.session_card):
-            card.setVisible(not paper_only)
-        self.recovery_detail.setVisible(bool(self.recovery_detail.text()))
-        self.research_button.setVisible(not paper_only)
-        self.desk_start_button.setVisible(not paper_active and not running)
-        self.paper_start_button.setVisible(not paper_active)
-        self.desk_stop_button.setVisible(paper_active)
-        self.paper_stop_button.setVisible(paper_active)
+        self.research_button.setVisible(connected and bool(self._status.get("account")) and not running)
+        self.research_button.setEnabled(not transition_busy and not self._research_busy)
+        research = self._status.get("research") or {}
+        paper_active = (research.get("paper") or {}).get("active") is True
         self.paper_strategy.setEnabled(not paper_active and not self._paper_busy)
-        self.paper_source.setEnabled(not paper_active and not self._paper_busy)
         self.paper_start_button.setEnabled(self._can_start_paper())
         self.paper_stop_button.setEnabled(paper_active and not self._paper_busy and not transition_busy)
-        self.desk_start_button.setEnabled(not paper_active and can_connect)
-        self.desk_stop_button.setEnabled(self.paper_stop_button.isEnabled())
         # Stop remains visible and actionable even when status probing failed. It never starts a worker.
-        self.stop_button.setEnabled(not self._stop_in_flight and not self._exit_in_flight)
+        self.stop_button.setEnabled(not self._stop_in_flight)
+        self._show_situation()
+
+    def _show_situation(self) -> None:
+        """Draw what is true now. A picture that fails must never hold up STOP or the next look at the worker."""
+        try:
+            self._draw()
+            self._undrawn = ""
+        except Exception as error:
+            self.desk.action.hide()
+            with suppress(Exception):
+                self.desk.tell(BROKEN, {"light": "unknown"})
+            if self._undrawn != (told := f"The picture could not be drawn ({type(error).__name__}: {error})"):
+                self._undrawn = told
+                self._log("error", told)
+
+    def _draw(self) -> None:
+        """Say on the desk what is true now, paint it, and tell the rest in Details."""
+        status, last, now = self._status, self._last_worker_status, utc_now()
+        told = situation(
+            status, last, self._day, now=now, seen=instant(self._last_status_at), error=self._failure, stop_failed=self._stop_failed,
+            stop_requested=self._stop_requested, unchecked=int(monotonic() - self._checked_at),
+            moment="closing" if self._exit_in_flight else "stopping" if self._stop_in_flight else "connecting" if self._busy == "connect" else "")
+        source = last if status.get("worker_reachable") is False else status
+        research, live, held = source.get("research") or {}, may_trade(status, last), holdings(status, last, self._day)
+        team, check = research.get("desk") or {}, (status.get("last_cycle") or {}).get("at")
+        self._offer(told, live)
+        self.desk.tell(told, paper_view(research, trouble=told.key in {"paper-error", "paper-lost", "lost"}) if told.paper else live_view(
+            self._day, held, now, running=status.get("running") is True, light=told.light),
+            team=told.paper or not told.trouble and not live, checked=check if live else None)
+        self.desk.follow(team.get("team_events") or [], team.get("team_status") or {}, working=told.key == "paper")
+        self._tell_details(told, research, live, held)
+        self.setup_dialog.refresh()
+
+    def _offer(self, told: Situation, live: bool) -> None:
+        """The slip is the one thing that is due, and never touches real money. The links go to the other places."""
+        keys, desk = {trouble.key for trouble in told.troubles}, self.desk
+        active = told.key == "paper"
+        self._due = ("" if told.key in {"unchecked", "connecting", "stopping", "closing", "stop"} else
+                     "order" if "order" in keys and not active else
+                     "approve" if keys & UNATTENDED and "differs" not in keys and not active else
+                     "ask" if told.trouble and self._status.get("worker_reachable") is False and self._status.get("absent") is not True else
+                     "" if live or active or told.trouble and not told.paper else "start")
+        desk.action.setText({"order": "Resolve the order", "approve": "Approve again", "ask": "Try again"}.get(
+            self._due, "Again" if told.paper else "Try play money"))
+        desk.action.setVisible(bool(self._due))
+        desk.action.setEnabled(self._due != "start" or not (self._busy or self._paper_busy) and self._can_connect())
+        desk.end.setText(f"End {told.mark.lower()}")
+        desk.end.setVisible(active)
+        desk.end.setEnabled(self.paper_stop_button.isEnabled())
+        desk.trades.setText("Real trades" if told.paper else "Trades")
+        desk.live.setText("Approve again" if active and keys & UNATTENDED and "differs" not in keys else "Limits" if live else "Go live")
+
+    def _tell_details(self, told: Situation, research: dict[str, Any], live: bool, held: dict[str, float] | None) -> None:
+        """All troubles and the facts of this kind of money; the engine's own words are in the log."""
+        style = "" if told.paper else stylesheet("night")
+        if self.details_dialog.styleSheet() != style:
+            self.details_dialog.setStyleSheet(style)
+            self._show_activity()
+        paper, team, status = research.get("paper") or {}, research.get("desk") or {}, self._status
+        real = not self._paper_only_worker() and (live or bool(status.get("last_cycle") or status.get("account") or told.trouble))
+        self.details_mark.setText(told.mark)
+        self.trouble_list.setText("".join(
+            f"<p style='margin: 0 0 8px 0'><b>{escape(trouble.words)}</b>{escape(sentence(trouble.words, trouble.line)[len(trouble.words):])} {escape(trouble.text)}</p>"
+            for trouble in told.troubles))
+        waits = "" if any(trouble.key in {"prices", "judging"} for trouble in told.troubles) else rule_waits(status, held, utc_now(), self._day)[2]
+        self.facts.show_lines([*(self._live_facts(held, waits) if real else ()), *(() if live else self._paper_facts(paper))])
+        self.chart.show_points([] if live else moments(paper.get("equity_history")), demo=paper.get("source") == "demo")
+        self.team.show_team({name for name, stage in (team.get("team_status") or {}).items() if told.key == "paper" and stage != "Off"})
+        self.team.setVisible(bool(told.paper))
+        self.team_events.setText("\n".join(
+            f"{clock(at)}  {event['from']} to {event['to']}: {event['message']}"
+            for event in reversed(team.get("team_events") or ()) if (at := instant(event.get("at")))))
+        coverage = status.get("data_coverage") or {} if status.get("phase") == "Running" else {}  # After STOP or the close it is old.
+        limits = (self._day.get("limits") or {}) if real else {}
+        self.coverage.show_lines([
+            ("Signal", str(coverage.get("signal") or "")), ("Stock events", str(coverage.get("stock_events", ""))), ("Missing data", ", ".join(map(str, coverage.get("missing") or ()))),
+            *((name, limit_text(key, limits[key])) for key, name in LIMITS.items() if key in limits and key not in FIRST_LIMITS)])
+        self.monitor_note.setVisible(real)
+        for text in (self.trouble_list, self.monitor_summary, self.monitor_cycle, self.monitor_records, self.team_events):
+            text.setVisible(bool(text.text()))
+        self.details_empty.setHidden(any(not part.isHidden() for part in (
+            self.trouble_list, self.banner, self.monitor_summary, self.facts, self.chart, self.team, self.monitor_cycle)))
+
+    def _live_facts(self, held: dict[str, float] | None, waits: str) -> list[tuple]:
+        """What is held, what the rule waits for, until when, how much of the day's limits is used up, and the other limits."""
+        day, coverage = self._day, self._status.get("data_coverage") or {}
+        used, limits, live = day.get("used") or {}, day.get("limits") or {}, may_trade(self._status, self._last_worker_status)
+        ends = instant((day.get("approval") or {}).get("expires_at")) if live else None  # Later the file may hold what nobody approved.
+        bought = {item["symbol"]: item["quantity"] for item in day.get("held") or ()}
+        paid = f", {dollars(sum(item['cost'] for item in day['held']))}" if held and shares(bought) == shares(held) else ""
+        lines = [("Held", "Not known, look at the Robinhood app" if held is None else f"{shares(held)}{paid}" if held else "Nothing"),
+                 ("ETF rule", str(coverage.get("strategy") or "") if coverage.get("rule_state") else ""), ("Signal", waits),
+                 ("Approved until", f"{ends.astimezone():%b} {ends.astimezone().day}, {clock(ends)}" if ends else "")]
+        for key, name in LIMITS.items():
+            if used and limits.get(key) and key in USED:
+                name, spent = USED[key][0], used[USED[key][1]]
+                said = f"{usd(round(spent, 2)) if key.endswith('_usd') else spent}{', only sales after' if spent > limits[key] else ' of'} {limit_text(key, limits[key])}"
+                lines.append((name, said, spent / limits[key]))
+            elif key in limits and key in FIRST_LIMITS:
+                lines.append((name, limit_text(key, limits[key])))
+        return lines
+
+    @staticmethod
+    def _paper_facts(paper: dict[str, Any]) -> list[tuple[str, str]]:
+        if not paper:
+            return []
+        count = paper.get("position_count", 0)
+        return [
+            ("Rule", paper.get("strategy_label") or ""), ("Result", dollars(paper.get("total_pnl"), signed=True)), ("Trades", str(paper.get("fill_count", 0))),
+            ("Closed with a gain", f"{float(paper['win_rate']):.0f} %" if dollars(paper.get("win_rate")) else "None closed yet"),
+            ("Held", f"{count} holding{'' if count == 1 else 's'}" if count else "Nothing"),
+            ("Prices", {"demo": "Made up", "broker_quotes": "Real"}.get(paper.get("source"), "")
+             + (", old" if paper.get("stale_marks") else "")),
+        ]
 
     def _can_start_paper(self) -> bool:
         research = self._status.get("research") or {}
@@ -419,91 +425,56 @@ class SessionStatus:
         )
 
     def _render_research_status(self, research: Any) -> None:
-        reachable = self._status.get("worker_reachable") is True
-        self.desk.render(research if reachable else self._last_worker_status.get("research"), reachable=reachable)
-        if reachable:
-            report = research if isinstance(research, dict) else {}
-            paper = report.get("paper") or {}
-            mode = "Paper" if paper.get("active") is True else "Research"
-            trading = self._status.get("running") is True
-            active = trading or report.get("running") is True
-            ended = not active and bool(session_end(self._status))
-            refused, silent = bool(refused_order(self._status)), broker_silent(self._status)
-            behind = not active and bool(leftover_text(self._status))
-            self._set_status_notice(
-                "● Trading · Robinhood refuses an order · check session details" if refused else
-                "● Trading · Robinhood cannot be reached · check session details" if silent else
-                f"● Trading · {self._status.get('phase') or 'Running'}" if trading else
-                # Between two checks a paper session is "Waiting", which looks like a stop.
-                f"● {mode} · {'Running' if report.get('phase') in {None, '', 'Working', 'Waiting'} else report['phase']}" if report.get("running") is True else
-                "○ Trading ended by itself · check session details" if ended else
-                "○ Trading stopped · an order is unresolved · check session details" if behind and self._status["order_unresolved"] else
-                "○ Trading stopped · a holding is not managed · check session details" if behind else
-                "○ Paper error · check session details" if paper and report.get("phase") == "Error" else
-                "○ Paper ended · Robinhood disconnected, results saved" if paper and report.get("phase") == "Disconnected" else
-                "○ Demo complete · paper saved" if paper.get("source") == "demo" and report.get("phase") == "Demo complete" else
-                "○ Paper stopped · saved" if paper.get("session_id") else
-                "○ Connected · trading stopped" if self._status.get("connected") is True else
-                "○ Worker ready · broker not connected",
-                attention=ended or refused or silent or behind or not active and bool(paper) and report.get("phase") in {"Error", "Disconnected"},
-            )
-        if self._status.get("worker_reachable") is False:
-            self.research_status.setText("Research and paper status unverified · worker unreachable")
-            self.research_button.setText("Enable research MCP")
-            return
-        if not isinstance(research, dict):
-            self.research_status.setText("Research MCP off · broker orders unavailable")
-            self.research_button.setText("Enable research MCP")
-            return
-        enabled = research.get("enabled") is True
-        phase = research.get("phase") or ("Running" if research.get("running") else "Stopped")
-        bridge = research.get("bridge_path") or ("MCP connection off" if not enabled else "Local bridge path pending")
-        paper = research.get("paper")
-        paper_status = ""
-        if isinstance(paper, dict):
-            state = "running" if paper.get("active") else "saved"
-            paper_status = (
-                f"Paper {state} · "
-                + (f"{paper['strategy_label']} · " if paper.get("strategy_label") else "") +
-                f"{money(paper.get('equity'))} · "
-                f"P&L {money(paper.get('total_pnl'), signed=True)} · "
-                f"{paper.get('position_count', 0)} virtual holdings"
-            )
-        self.research_status.setText("\n".join(filter(None, (
-            paper_status or f"Research · {phase}", research.get("error"), bridge if enabled else "",
-        ))))
+        silent, research = self._status.get("worker_reachable") is False, research if isinstance(research, dict) else {}
+        enabled = not silent and research.get("enabled") is True
+        if silent:
+            told = ["Unverified, because the worker does not answer."]
+        elif not enabled and research.get("running") is not True:
+            told = [RESEARCH_OFF, research.get("error")]
+        else:
+            told = [f"{research.get('phase') or ('Running' if research.get('running') else 'Stopped')}. It cannot place orders.",
+                    research.get("error"), research.get("bridge_path") or ("The local bridge starts." if enabled else "The MCP connection is off.")]
+        self.research_status.setText("\n".join(filter(None, told)))
         self.research_button.setText("Disable research MCP" if enabled else "Enable research MCP")
 
-    def _set_busy(self, busy: bool) -> None:
+    def _set_busy(self, busy: str) -> None:
         self._busy = busy
         self._refresh_controls()
 
     def _log(self, level: str, message: str) -> None:
         timestamp = datetime.now().strftime("%I:%M:%S %p")
-        self._activity_log.appendleft((LOG_COLORS.get(level, "#27343e"), f"{timestamp}  {message}"))
+        loud = level in {"warning", "error"}
+        self._activity_log.appendleft(("gold" if loud else "ink", f"{timestamp}  {message}"))
         self._show_activity()
-        self.event_card.value.setText(message[:48] + ("…" if len(message) > 48 else ""))
-        self.event_card.value.setToolTip(message.replace("<", "‹"))  # Qt would render HTML in a tooltip.
-        self.desk.record_event({"error": "WARN", "warning": "WARN", "success": "BOOK"}.get(level, "INFO"), message)
-        if level in {"warning", "error"} and self._tray_icon is not None and not self.isVisible():
+        if loud and self._tray_icon is not None and not self.isVisible():
             self._tray_icon.showMessage("GRANDE Alpha", message)
 
     def _show_activity(self) -> None:
-        """Draw the newest-first log in the current theme's colours."""
+        """Draw the newest-first log in the colours of Details, which are the night's for real money."""
+        shades = COLORS["night" if self.details_dialog.styleSheet() else current_theme()]
         position = self.activity.verticalScrollBar().value()
         self.activity.setHtml("".join(
-            f'<p style="margin: 0 0 7px 0; white-space: pre-wrap; color: {color(shade)}">{escape(line)}</p>'
+            f'<p style="margin: 0 0 7px 0; white-space: pre-wrap; color: {shades[shade]}">{escape(line)}</p>'
             for shade, line in self._activity_log
         ))
         self.activity.verticalScrollBar().setValue(position)
 
-    def _show_error(self, message: str) -> None:
+    def _failed(self, page: str) -> str:
+        """What the last action could not do, for the page of the setup that it belongs to."""
+        return self._failure if (self._failure in PAPER_FAILURES) is (page == "paper") else ""
+
+    def _show_error(self, message: str, phrase: str = "") -> None:
+        """Tell the whole message where there is room for it, and `phrase`, what did not work, on the desk."""
+        self._failure_page = "" if not phrase else "paper" if phrase in PAPER_FAILURES else "broker"
+        self._failure = phrase or self._failure  # A report of the worker does not take back what the owner's last action could not do.
         for banner in (self.banner, self.setup_banner):
             banner.setText(message)
-            banner.setVisible(True)
+            banner.show()
         self._log("error", message)
+        self._show_situation()
 
     def _clear_banner(self) -> None:
+        self._failure = self._failure_page = ""
         for banner in (self.banner, self.setup_banner):
             banner.clear()
-            banner.setVisible(False)
+            banner.hide()

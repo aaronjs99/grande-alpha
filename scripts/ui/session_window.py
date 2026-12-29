@@ -8,45 +8,42 @@ messages through :class:`LocalControlClient`.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from functools import partial
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
-from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QAction, QResizeEvent
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
-    QDialogButtonBox,
     QFormLayout,
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
     QMainWindow,
-    QMessageBox,
-    QPushButton,
-    QScrollArea,
+    QMenu,
     QSystemTrayIcon,
-    QTabWidget,
-    QVBoxLayout,
-    QWidget,
 )
 
 from grande_alpha import __version__
-from grande_alpha.execution.worker_ipc import LocalControlClient
+from grande_alpha.execution.day_records import open_records
+from grande_alpha.execution.situation import may_trade
+from grande_alpha.execution.worker_ipc import LocalControlClient, WorkerNotRunning
 from grande_alpha.execution.worker_process import launch_worker
-from grande_alpha.execution.worker_status import stop_existing_worker
+from grande_alpha.execution.worker_status import NeverRun, disconnected_worker_status, stop_existing_worker
+from grande_alpha.ui.approval import StartApprovalDialog
 from grande_alpha.ui.desk_chat import DeskChatDialog
+from grande_alpha.ui.message_window import MessageWindow
+from grande_alpha.ui.picture_window import bring_up
 from grande_alpha.ui.research_desk import ResearchDesk
-from grande_alpha.ui.session_components import (
-    StartApprovalDialog,
-    StatusCard,
-    review_text,
-)
+from grande_alpha.ui.session_components import limit_lines, review_text
 from grande_alpha.ui.session_lifecycle import SessionWindowLifecycle
-from grande_alpha.ui.session_panels import REVIEW_PROMPT, START_PROMPT, SessionPanelBuilder
+from grande_alpha.ui.session_panels import SessionPanelBuilder
 from grande_alpha.ui.session_setup import SessionSetup
 from grande_alpha.ui.session_status import SessionStatus
+from grande_alpha.ui.setup_window import SetupPages, SetupWindow
 from grande_alpha.ui.themes import (
     appearance_settings,
     apply_application_theme,
@@ -55,12 +52,14 @@ from grande_alpha.ui.themes import (
     level_labels,
 )
 
+NOTHING_RAN, STOPPED = "Nothing was running", "Stopped"  # STOP says it for a moment.
 
-class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SessionPanelBuilder, QMainWindow):
+
+class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPages, SessionPanelBuilder, QMainWindow):
     """One guided UI for the independently running local worker.
 
-    ``launcher`` and ``client_factory`` are injectable so the desktop contract
-    can be tested without a broker, subprocess, or network connection.
+    ``launcher`` is injectable so the desktop contract can be tested without a
+    broker, subprocess, or network connection.
     """
 
     def __init__(
@@ -68,24 +67,34 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         runtime_data_dir: Path,
         *,
         launcher: Callable[..., LocalControlClient] = launch_worker,
-        client_factory: Callable[[Path], LocalControlClient] = LocalControlClient,
         auto_probe: bool = True,
     ) -> None:
         super().__init__()
         self.data_dir = Path(runtime_data_dir)
+        self.setup_file = self.data_dir / "session-candidate.json"  # The limits; Save writes them here.
         self._launcher = launcher
-        self._client_factory = client_factory
-        self._client: LocalControlClient | None = client_factory(self.data_dir)
+        self._client = LocalControlClient(self.data_dir)
         self._status: dict[str, Any] = {"worker_reachable": False, "control_record": "unchecked"}
         self._last_worker_status: dict[str, Any] = {}
         self._refusal_day = ""  # The trading day of the last reported refusal.
         self._logged_order = None  # The last order named in Activity.
+        self._day: dict[str, Any] = {}  # Today's records of a live session.
+        self._day_check, self._day_read, self._day_in_flight = None, 0.0, False
+        self._checked_at = monotonic()  # When the last check changed, for a check whose own time cannot be used.
+        self._undrawn = ""  # Why the picture could not be drawn.
+        self._due = ""  # What the slip on the desk offers.
+        self._failure = ""  # What the last action could not do, in a few words.
+        self._failure_page = ""  # The page of the setup that the last message belongs to; without one it is for both.
+        self._stop_failed = False
+        self._stoppers = ThreadPoolExecutor(thread_name_prefix="stop")  # STOP never waits for a thread that other work holds.
         self._last_status_at: str | None = None
         self._status_epoch = 0
         self._review_result: dict[str, Any] | None = None
         self._candidate_document: dict[str, Any] | None = None
         self._candidate_ready = False
-        self._busy = False
+        self._candidate_told: tuple[str, str] | None = None  # Why the opened setup cannot be checked yet.
+        self._busy = ""  # "connect", "read", "check" or "start" while that goes on.
+        self._next_candidate: Path | None = None  # The setup that was saved or chosen beside the terms of a session.
         self._stop_in_flight = False
         self._stop_requested = False
         self._exit_in_flight = False
@@ -94,7 +103,6 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._status_in_flight = False
         self._worker_seen = False
         self._launch_in_progress = False
-        self._connecting = False
         self._closing = False
         self._tray_icon: QSystemTrayIcon | None = None
         self._approval_dialog: StartApprovalDialog | None = None
@@ -102,16 +110,16 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._strategy_dialog: QDialog | None = None
         self._journal_dialog: QDialog | None = None
         self._trades_dialog: QDialog | None = None
-        self._exit_warning_box: QMessageBox | None = None
+        self._exit_warning_box: MessageWindow | None = None
         self._tasks: set[asyncio.Task] = set()
 
         self.setWindowTitle(f"GRANDE Alpha {__version__}")
-        self.setMinimumSize(360, 420)
-        fit_screen(self, 1120, 780)
+        self.setMinimumSize(390, 420)
+        fit_screen(self, 1280, 800)
         self._build_ui()
-        self._build_menus()
-        self._apply_responsive_layout(self.width())
         self._refresh_controls()
+        if (limits := self._last_limits()).is_file():
+            self._load_candidate(limits)
 
         self.status_timer = QTimer(self)
         self.status_timer.setInterval(2500)
@@ -120,145 +128,57 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         if auto_probe:
             QTimer.singleShot(0, self._schedule_status)
 
+    def _last_limits(self) -> Path:
+        """The file that was checked last, unless Save wrote newer limits after its approval. It can have any name."""
+        with suppress(OSError, sqlite3.Error, TypeError), open_records(self.data_dir) as db:
+            checked, approval = map(Path, db.execute("SELECT candidate_path, authorization_path FROM worker_control").fetchone())
+            if checked.is_file() and not (self.setup_file.is_file() and self.setup_file.stat().st_mtime > approval.stat().st_mtime):
+                return checked
+        return self.setup_file
+
     # ---------- UI construction ----------
     def _build_ui(self) -> None:
-        root = QWidget()
-        root.setObjectName("agentCanvas")
-        self.setCentralWidget(root)
-        self.outer = QVBoxLayout(root)
-        self.outer.setContentsMargins(18, 15, 18, 18)
-        self.outer.setSpacing(10)
-        self.header = QWidget()
-        self.header_layout = QGridLayout(self.header)
-        self.header_layout.setContentsMargins(0, 0, 0, 0)
-        self.brand_panel = QWidget()
-        brand_layout = QVBoxLayout(self.brand_panel)
-        brand_layout.setContentsMargins(0, 0, 0, 0)
-        brand_layout.setSpacing(0)
-        eyebrow = QLabel("GRANDE ALPHA")
-        eyebrow.setObjectName("eyebrow")
-        title = QLabel("AGENT DESK")
-        title.setObjectName("dashboardTitle")
-        brand_layout.addWidget(eyebrow)
-        brand_layout.addWidget(title)
-        self.toolbar = QWidget()
-        row = QHBoxLayout(self.toolbar)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
-        self.setup_button = QPushButton("Setup")
-        self.setup_button.setAccessibleName("Open session setup")
-        self.setup_button.clicked.connect(lambda: self._show_setup("paper"))
-        self.chat_button = QPushButton("AI chat")
-        self.chat_button.clicked.connect(self._show_chat)
-        self.stop_button = QPushButton("STOP")
-        self.stop_button.setObjectName("stopAgent")
-        self.stop_button.setMinimumHeight(32)
-        self.stop_button.setAccessibleName("Stop trading and paper research")
+        self.desk = ResearchDesk(self)
+        self.setCentralWidget(self.desk)
+        self.stop_button = self.desk.stop
         self.stop_button.setToolTip("Sends no new orders and stops research. Check orders already sent and your holdings in the Robinhood app.")
         self.stop_button.clicked.connect(lambda: self._spawn(self._stop()))
-        for button in (self.setup_button, self.chat_button, self.stop_button):
-            row.addWidget(button)
-        self.outer.addWidget(self.header)
+        self.desk.action.clicked.connect(self._act)
+        self.desk.details.clicked.connect(self._show_details)
+        self.desk.trades.clicked.connect(self._show_trade_history)
+        self.desk.live.clicked.connect(lambda: self._show_setup("broker"))
+        self.desk.end.clicked.connect(lambda: self._spawn(self._stop_paper()))
+        self._build_menu()
+        self.details_dialog = self._build_details()
+        self._log("info", "Ready. Connect to begin; no worker was started by opening this window.")
 
-        self.status_notice = QLabel("Checking worker…")
-        self.status_notice.setObjectName("deskHeartbeat")
-        self.status_notice.setWordWrap(True)
-        self.status_notice.setAccessibleName("Worker and trading status")
-        status_row = QHBoxLayout()
-        status_row.addWidget(self.status_notice, 1)
-        self.refresh_status_button = QPushButton("Refresh")
-        self.refresh_status_button.setAccessibleName("Refresh local worker status")
-        self.refresh_status_button.clicked.connect(lambda: self._spawn(self._refresh_status(show_errors=False)))
-        status_row.addWidget(self.refresh_status_button)
-        self.outer.addLayout(status_row)
-        self.banner = QLabel()
-        self.banner.setObjectName("validationWarning")
-        self.banner.setWordWrap(True)
-        self.banner.setTextFormat(Qt.TextFormat.PlainText)
-        self.banner.hide()
-        self.outer.addWidget(self.banner)
-
-        self.desk = ResearchDesk()
-        self.desk_scroll = QScrollArea()
-        self.desk_scroll.setWidgetResizable(True)
-        self.desk_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.desk_scroll.setWidget(self.desk)
-        self.outer.addWidget(self.desk_scroll, 1)
-        self.desk_scroll.setFocus()
-        self.desk_controls = QHBoxLayout()
-        self.desk_start_button = QPushButton("Start paper")
-        self.desk_start_button.setObjectName("primary")
-        self.desk_start_button.clicked.connect(lambda: self._show_setup("paper"))
-        self.desk_stop_button = QPushButton("Stop paper")
-        self.desk_stop_button.clicked.connect(lambda: self._spawn(self._stop_paper()))
-        self.details_button = QPushButton("Details")
-        self.details_button.setAccessibleName("Session details")
-        self.details_button.clicked.connect(lambda: self._show_setup("details"))
-        self.desk_controls.addWidget(self.desk_start_button)
-        self.desk_controls.addWidget(self.desk_stop_button)
-        self.desk_controls.addStretch()
-        self.desk_controls.addWidget(self.details_button)
-        self.outer.addLayout(self.desk_controls)
-
-        self.setup_dialog = QDialog(self)
-        self.setup_dialog.setWindowTitle("GRANDE · Session setup")
-        self.setup_dialog.setMinimumSize(340, 430)
-        setup_layout = QVBoxLayout(self.setup_dialog)
-        self.setup_tabs = QTabWidget()
         self._setup_forms: list[QFormLayout] = []
         self.flow_panel = self._build_flow_panel()
         self.paper_panel = self._build_paper_panel()
-        self.details_panel = QWidget()
-        details_layout = QVBoxLayout(self.details_panel)
-        self.status_panel = QWidget()
-        self.status_layout = QGridLayout(self.status_panel)
-        self.worker_card = StatusCard("Worker", "CHECKING")
-        self.account_card = StatusCard("Account", "Unverified")
-        self.session_card = StatusCard("Session", "Unverified")
-        self.coverage_card = StatusCard("Data coverage", "Awaiting first cycle")
-        self.event_card = StatusCard("Last control update", "Open the app")
-        self.status_cards = (self.worker_card, self.account_card, self.session_card,
-                             self.coverage_card, self.event_card)
-        self._reflow_grid(self.status_layout, self.status_cards, 2)
-        details_layout.addWidget(self.status_panel)
-        self.recovery_detail = QLabel("Checking the worker")
-        self.recovery_detail.setWordWrap(True)
-        self.recovery_detail.setTextFormat(Qt.TextFormat.PlainText)
-        details_layout.addWidget(self.recovery_detail)
-        self.monitor_panel = self._build_monitor_panel()
-        details_layout.addWidget(self.monitor_panel)
-        details_layout.addWidget(self.research_status)
-        details_layout.addWidget(self.research_button)
-        self.activity_panel = self._build_activity_panel()
-        details_layout.addWidget(self.activity_panel)
-        for title, widget in (("Paper", self.paper_panel), ("Broker session", self.flow_panel),
-                              ("Details", self.details_panel)):
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QFrame.Shape.NoFrame)
-            scroll.setWidget(widget)
-            self.setup_tabs.addTab(scroll, title)
-        self.setup_banner = QLabel()  # The main window's banner is behind this dialog.
-        self.setup_banner.setObjectName("validationWarning")
-        self.setup_banner.setWordWrap(True)
-        self.setup_banner.setTextFormat(Qt.TextFormat.PlainText)
-        self.setup_banner.hide()
-        setup_layout.addWidget(self.setup_banner)
-        setup_layout.addWidget(self.setup_tabs)
-        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        close.rejected.connect(self.setup_dialog.reject)
-        setup_layout.addWidget(close)
+        self.setup_dialog = SetupWindow(self)
+        self.setup_banner = self.setup_dialog.banner
         self.setup_dialog.installEventFilter(self)
         self._reflow_setup(self.setup_dialog.width())
         self._chat_dialog = DeskChatDialog(self)
         self._update_paper_options()
+        self.desk.setFocus()  # No button is chosen before the owner chooses one.
 
     def _show_setup(self, section: str = "paper") -> None:
-        self.setup_tabs.setCurrentIndex({"paper": 0, "broker": 1, "details": 2}[section])
-        self.setup_dialog.resize(min(720, self.width() - 20), min(740, self.height() - 40))
-        self.setup_dialog.show()
-        self.setup_dialog.raise_()
-        self.setup_dialog.activateWindow()
+        self.setup_dialog.tabs.setCurrentIndex({"paper": 0, "broker": 1}[section])
+        self._open(self.setup_dialog, 560, 740)
+
+    def _show_details(self) -> None:
+        self._open(self.details_dialog, 620, 780)
+        self.details_dialog.setFocus()  # Qt would go to STOP.
+
+    def _show_chat(self) -> None:
+        self._open(self._chat_dialog, 540, 640)
+
+    def _open(self, dialog: QDialog, width: int, height: int) -> None:
+        """Beside the desk, never modal: STOP must stay within reach."""
+        if not dialog.isVisible():
+            fit_screen(dialog, width, height)
+        bring_up(dialog)
 
     def _reflow_setup(self, width: int) -> None:
         for form in self._setup_forms:
@@ -267,122 +187,94 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
                 else QFormLayout.RowWrapPolicy.WrapLongRows
             )
             level_labels(form, beside=width >= 480)
-        self._reflow_grid(self.status_layout, self.status_cards, 1 if width < 560 else 2)
 
     def eventFilter(self, watched, event):  # noqa: N802 - Qt API
         if watched is getattr(self, "setup_dialog", None) and event.type() == QEvent.Type.Resize:
             self._reflow_setup(event.size().width())
         return super().eventFilter(watched, event)
 
-    def _show_chat(self) -> None:
-        self._chat_dialog.resize(min(540, self.width() - 20), min(640, self.height() - 40))
-        self._chat_dialog.show()
-        self._chat_dialog.raise_()
-        self._chat_dialog.activateWindow()
-
     def _toggle_theme(self) -> None:
         theme = "dark" if current_theme() == "light" else "light"
         apply_application_theme(theme)
         appearance_settings().setValue("theme", theme)
         self.desk.apply_theme()
+        self.chart.apply_theme()
         self._show_activity()
 
-    def _build_menus(self) -> None:
-        menu_bar = self.menuBar()
-        menu_bar.setNativeMenuBar(False)
-        session = menu_bar.addMenu("Session")
-        setup = session.addAction("Broker session setup…")
-        setup.triggered.connect(lambda: self._show_setup("broker"))
-        self._connect_action = QAction("Connect", self)
-        self._connect_action.triggered.connect(lambda: self._spawn(self._connect()))
-        session.addAction(self._connect_action)
-        stop = QAction("Stop trading", self)
-        stop.triggered.connect(lambda: self._spawn(self._stop()))
-        stop.setShortcut("Ctrl+Shift+S")
-        stop.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)  # Also while another window of the app is in front.
-        session.addAction(stop)
-        refresh = QAction("Refresh status", self)
-        refresh.setShortcut("F5")
-        refresh.triggered.connect(lambda: self._spawn(self._refresh_status(show_errors=False)))
-        session.addAction(refresh)
-        session.addSeparator()
-        exit_action = QAction("Exit…", self)
-        exit_action.setShortcut("Ctrl+Q")
-        exit_action.triggered.connect(self.close)
-        session.addAction(exit_action)
+    def _build_menu(self) -> None:
+        """One menu behind one symbol. The window holds its actions too, so that their keys work while it is closed."""
+        self.menu = QMenu(self.desk)  # In its colours.
 
-        appearance = menu_bar.addMenu("View")
-        theme = appearance.addAction("Switch light / dark")
-        theme.triggered.connect(self._toggle_theme)
-        strategies = menu_bar.addMenu("Research")
-        journal = strategies.addAction("Paper journal…")
-        journal.triggered.connect(self._show_paper_journal)
-        trades = strategies.addAction("Trade history…")
-        trades.triggered.connect(self._show_trade_history)
-        compare = strategies.addAction("Compare strategies…")
-        compare.triggered.connect(self._show_strategy_comparison)
-        help_menu = menu_bar.addMenu("Help")
-        about = QAction("About GRANDE Alpha", self)
-        about.triggered.connect(self._show_about)
-        help_menu.addAction(about)
+        def add(text, action, keys=""):
+            entry = self.menu.addAction(text)
+            entry.triggered.connect(lambda _checked=False: action())
+            entry.setShortcut(keys)
+            self.addAction(entry)
+            return entry
+
+        self._connect_action = add("Connect", lambda: self._spawn(self._connect()))
+        self._refresh_action = add("Refresh status", self._try_again, "F5")
+        add("Stop trading", lambda: self._spawn(self._stop()), "Ctrl+Shift+S")
+        QShortcut(QKeySequence("Ctrl+Shift+S"), self.menu, activated=self.stop_button.click)  # Those of the window are dead while it is open.
+        self.menu.addSeparator()
+        add("Paper setup…", lambda: self._show_setup("paper"))
+        add("Live setup…", lambda: self._show_setup("broker"))
+        self.menu.addSeparator()
+        add("Trades…", self._show_trade_history)
+        add("Journal…", self._show_paper_journal)
+        add("Ask your team…", self._show_chat)
+        add("Compare…", self._show_strategy_comparison)
+        self.menu.addSeparator()
+        add("Light or dark", self._toggle_theme)
+        add("About GRANDE Alpha", self._show_about)
+        add("Exit…", self.close, "Ctrl+Q")
+        self.desk.menu.clicked.connect(lambda: self.menu.popup(self.desk.menu.mapToGlobal(
+            self.desk.menu.rect().bottomRight()) - QPoint(self.menu.sizeHint().width(), -4)))
 
     def _show_about(self) -> None:
-        box = QMessageBox(QMessageBox.Icon.Information, "About GRANDE Alpha", f"GRANDE Alpha {__version__}\n"
-                          "Local worker · No guaranteed profits or fills.", parent=self)
-        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        box.setModal(False)  # STOP must stay within reach.
-        box.show()
+        about = MessageWindow(self, "About", "GRANDE Alpha", f"Version {__version__}",
+                              note="It runs on this PC and belongs to you.\nIt promises no profit, no fill and no uptime.", night=True)
+        about.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        about.show()  # Not modal: STOP must stay within reach.
+
+    def _show(self, name: str, make: Callable[[SessionWindow], QDialog]) -> None:
+        """Open a window that is built when it is first needed. Not modal: STOP must stay within reach."""
+        if getattr(self, name) is None:
+            setattr(self, name, make(self))
+        bring_up(getattr(self, name))
 
     def _show_paper_journal(self) -> None:
         from grande_alpha.ui.paper_journal import PaperJournalDialog
 
-        if self._journal_dialog is None:
-            self._journal_dialog = PaperJournalDialog(self)
-        self._journal_dialog.show()
-        self._journal_dialog.raise_()
+        self._show("_journal_dialog", PaperJournalDialog)
 
     def _show_trade_history(self) -> None:
         from grande_alpha.ui.trade_history import TradeHistoryDialog
 
-        if self._trades_dialog is None:
-            self._trades_dialog = TradeHistoryDialog(self)
-        self._trades_dialog.show()
-        self._trades_dialog.raise_()
+        self._show("_trades_dialog", TradeHistoryDialog)
 
     def _show_strategy_comparison(self) -> None:
         from grande_alpha.ui.strategy_comparison import StrategyComparisonDialog
-        if self._strategy_dialog is None:
-            self._strategy_dialog = StrategyComparisonDialog(self)
-        self._strategy_dialog.show()  # Not modal: STOP must stay within reach.
-        self._strategy_dialog.raise_()
 
-    # ---------- Responsive layout ----------
-    @staticmethod
-    def _reflow_grid(layout: QGridLayout, widgets: tuple[QWidget, ...], columns: int) -> None:
-        for widget in widgets:
-            layout.removeWidget(widget)
-        for column in range(len(widgets)):
-            layout.setColumnStretch(column, 0)
-        for index, widget in enumerate(widgets):
-            layout.addWidget(widget, index // columns, index % columns)
-        for column in range(columns):
-            layout.setColumnStretch(column, 1)
-
-    def _apply_responsive_layout(self, width: int) -> None:
-        narrow = width < 750
-        self.header_layout.removeWidget(self.brand_panel)
-        self.header_layout.removeWidget(self.toolbar)
-        self.header_layout.addWidget(self.brand_panel, 0, 0)
-        self.header_layout.addWidget(self.toolbar, 1 if narrow else 0, 0 if narrow else 1)
-        self.header_layout.setColumnStretch(0, 1)
-        self.outer.setContentsMargins(10 if narrow else 18, 10, 10 if narrow else 18, 12)
-        self.desk.reflow(width - (40 if narrow else 55))
-
-    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API
-        super().resizeEvent(event)
-        self._apply_responsive_layout(event.size().width())
+        self._show("_strategy_dialog", StrategyComparisonDialog)
 
     # ---------- Worker controls ----------
+    def _try_again(self) -> None:
+        self._spawn(self._refresh_status(show_errors=False))
+
+    def _act(self) -> None:
+        """What the one slip says. It never touches real money."""
+        if self._due == "ask":
+            self._try_again()
+        elif self._due == "approve":
+            self._show_setup("broker")
+        elif self._due == "order":
+            self._show_details()
+        elif self._can_start_paper():
+            self._spawn(self._start_paper())
+        else:
+            self._show_setup("paper")
+
     def _spawn(self, coroutine) -> asyncio.Task:
         task = asyncio.create_task(coroutine)
         self._tasks.add(task)
@@ -392,41 +284,41 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
     async def _request(
         self, operation: str, payload: dict[str, Any], *, timeout_seconds: float = 10
     ) -> dict[str, Any]:
-        if self._client is None:
-            self._client = self._client_factory(self.data_dir)
-        return await asyncio.to_thread(
-            self._client.request, operation, payload, timeout_seconds=timeout_seconds
-        )
+        call = partial(self._client.request, operation, payload, timeout_seconds=timeout_seconds)
+        return await asyncio.get_running_loop().run_in_executor(self._stoppers if operation in {"stop", "shutdown"} else None, call)
+
+    async def _launch(self) -> None:
+        """Start the worker, or find the one that runs."""
+        self._launch_in_progress = True
+        try:
+            self._client = await asyncio.to_thread(self._launcher, self.data_dir, recover_existing=False)
+        finally:
+            self._launch_in_progress = False
+        self._worker_seen = True
 
     def _write_durable_stop_fence(self) -> dict[str, Any]:
         """Emergency local fence used only when the authenticated IPC is unavailable."""
         return stop_existing_worker(self.data_dir)
 
     async def _durable_stop_fallback(self) -> dict[str, Any]:
-        return await asyncio.to_thread(self._write_durable_stop_fence)
+        return await asyncio.get_running_loop().run_in_executor(self._stoppers, self._write_durable_stop_fence)
 
     async def _connect(self) -> None:
-        if self._busy or self._paper_busy or self._stop_in_flight or self._exit_in_flight or not self._can_connect():
+        if (self._resume_approval() or self._busy or self._paper_busy or self._stop_in_flight or self._exit_in_flight
+                or not self._can_connect()):
             return
-        self._connecting = True
-        self._set_busy(True)
+        self._set_busy("connect")
         self._clear_banner()
         self._log("info", "Starting or finding the local worker…")
         try:
-            self._launch_in_progress = True
-            try:
-                self._client = await asyncio.to_thread(
-                    self._launcher, self.data_dir, recover_existing=False
-                )
-            finally:
-                self._launch_in_progress = False
-            self._worker_seen = True
+            await self._launch()
             result = await self._request(
                 "connect", {"authenticate": True}, timeout_seconds=300
             )
-            self._connecting = False
+            self._busy = "read"
             accounts = result.get("accounts") or []
             agentic = [item.get("masked", "") for item in accounts if item.get("agentic_allowed") is True]
+            self.setup_dialog.accounts = agentic
             self.connect_detail.setText(
                 "Agentic account available: " + ", ".join(filter(None, agentic))
                 if agentic
@@ -435,15 +327,16 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             self._log("success", self.connect_detail.text())
             await self._refresh_status(show_errors=True)
         except Exception as error:
-            self._show_error(f"Connection did not complete: {error}")
+            self._show_error(f"Connection did not complete: {error}", "Could not connect")
         finally:
-            self._connecting = False
-            self._set_busy(False)
+            self._set_busy("")
 
     async def _review(self) -> None:
-        if self._busy or not self._can_review():
+        """Let Robinhood check the setup, then ask for the approval of exactly what was checked."""
+        if self._resume_approval() or self._busy or not self._can_review():
             return
-        self._set_busy(True)
+        self._stop_requested = False  # An earlier STOP does not block a later approval; one from now on does.
+        self._set_busy("check")
         self._status_epoch += 1
         self._clear_banner()
         payload = {
@@ -462,44 +355,63 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             await self._refresh_status(show_errors=True)
         except Exception as error:
             self._invalidate_review("Review failed")
-            self._show_error(f"Review failed; Start remains locked: {error}")
+            self._show_error(f"Robinhood did not confirm this setup, nothing started: {error}", "Check failed, nothing started")
         finally:
-            self._set_busy(False)
+            self._set_busy("")
+        self._prompt_start()
 
     def _render_review(self, review: dict[str, Any]) -> None:
-        self.review_summary.setPlainText(review_text(review))
-        self.start_summary.setText("Real-money orders · Approval required")
+        self._tell_terms(review_text(review), "Checked, not approved yet:")
         self._refresh_controls()
 
+    def _tell_terms(self, terms: str, told: str) -> None:
+        """The complete reviewed terms, on the page only while there are some."""
+        self.start_summary.setText(told)
+        self.start_summary.setVisible(bool(told))
+        if terms != self.review_summary.toPlainText():  # Setting the same text again would scroll it to its top.
+            self.review_summary.setPlainText(terms)
+        self.review_summary.setVisible(bool(terms))
+
+    def _tell_approved(self, told: str) -> None:
+        """The terms of a running session stay. A window that was opened later knows its limits from the records of the day."""
+        self._tell_terms(self.review_summary.toPlainText() or "\n".join(limit_lines(self._day.get("limits") or {})), told)
+
+    def _resume_approval(self) -> bool:
+        """An open approval comes first: it names the terms that were checked."""
+        if self._approval_dialog is None:
+            return False
+        bring_up(self._approval_dialog)
+        return True
+
     def _prompt_start(self) -> None:
-        if not self._review_result or not self.start_button.isEnabled():
+        if (not self._review_result or self._stop_requested or self._approval_dialog is not None or not self._can_review()
+                or self._busy or self._stop_in_flight or self._exit_in_flight or self._paper_busy):
             return
-        # A previous completed Stop does not permanently block a later explicit
-        # approval. A Stop pressed while this dialog is open sets the flag again.
-        self._stop_requested = False
         dialog = StartApprovalDialog(self, self._review_result)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._approval_dialog = dialog
         dialog.accepted.connect(
-            lambda: self._spawn(self._authorize_and_start(dialog.entry.text().strip()))
+            lambda: self._spawn(self._authorize_and_start(dialog.authorization))
         )
         dialog.finished.connect(
             lambda _result: setattr(
                 self, "_approval_dialog", None
             ) if self._approval_dialog is dialog else None
         )
-        dialog.open()
+        dialog.show()
 
     async def _authorize_and_start(self, phrase: str) -> None:
-        if (self._busy or self._stop_in_flight or self._stop_requested or self._exit_in_flight
-                or not self._review_result or self._status.get("worker_reachable") is not True
+        if self._stop_in_flight or self._stop_requested or self._exit_in_flight:
+            return  # STOP says so itself.
+        if (self._busy or not self._review_result or self._status.get("worker_reachable") is not True
                 or self._status.get("connected") is not True):
+            self._show_error("Something changed while the approval was open. Nothing was approved.", "Nothing approved, check again")
             return
         scope = self._review_result.get("scope_digest")
         if not isinstance(scope, str) or phrase != f"AUTHORIZE {scope}":
-            self._show_error("The exact approval phrase did not match. Nothing was authorized.")
+            self._show_error("The exact approval phrase did not match. Nothing was authorized.", "Word differs, nothing approved")
             return
-        self._set_busy(True)
+        self._set_busy("start")
         self._clear_banner()
         try:
             # The dialog said so whenever an earlier approval would be withdrawn.
@@ -519,51 +431,95 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
                 self._apply_status(result)
                 self._log("warning", "STOP was pressed while the session started, so it was stopped again.")
                 return
-            self._worker_seen = True
+            self._worker_seen, self._stop_failed = True, False
             self._apply_status(result)
             self._log("success", "Session started. GRANDE trades only within the terms you approved.")
         except Exception as error:
-            self._show_error(f"Session did not start: {error}")
+            while self._status_in_flight:
+                await asyncio.sleep(.05)
+            await self._refresh_status(show_errors=False)  # It may have started all the same.
+            if self._status.get("worker_reachable") is not True:
+                self._show_error(f"GRANDE did not confirm the start: {error}", "No answer to the start")
+            elif self._status.get("running") is not True:
+                self._show_error(f"Session did not start: {error}", "Live did not start")
         finally:
-            self._set_busy(False)
+            self._set_busy("")
+
+    def _starting(self) -> bool:
+        """Whether something may begin that has to see a STOP. After a sign-in nothing does by itself."""
+        return self._busy in ("check", "start") or self._paper_busy
+
+    def _at_rest(self) -> int | None:
+        """The number of the next change to the control records, if by the last look nothing ran and nothing was about to."""
+        status = self._status
+        number = 0 if status.get("control_record") == "missing" else status.get("generation")
+        ran = status.get("running") is not False if status.get("worker_reachable") is True else not self._idle(status)
+        if ran or self._starting() or (status.get("research") or {}).get("running") is True or type(number) is not int:
+            return None
+        return number + 1
 
     async def _stop(self) -> None:
-        if self._stop_in_flight or self._exit_in_flight:
+        if self._stop_in_flight:
             return
+        rest = self._at_rest()
         self._stop_requested = True
         self._status_epoch += 1
         if self._approval_dialog is not None:
             self._approval_dialog.reject()
         self._stop_in_flight = True
-        self._refresh_controls()
-        self._clear_banner()
+        asked = self._spawn(self._request("stop", {}, timeout_seconds=8))  # First. Nothing that is drawn may hold it up.
+        clear, answer = False, ""  # Whether STOP leaves no question open, and what it says where the desk would not show it.
+        saved = 0  # The number of the stop that is saved beside a request without an answer.
         try:
-            result = await self._request("stop", {}, timeout_seconds=8)
-            self._worker_seen = True
+            self._refresh_controls()
+            self._clear_banner()
+            if not (await asyncio.wait({asked}, timeout=.5))[0]:  # A frozen worker finds the stop on disk when it wakes.
+                with suppress(Exception):
+                    saved = (await self._durable_stop_fallback())["generation"]
+                    rest = rest and rest + 1
+            result = await asked
+            self._worker_seen, self._stop_failed = True, False
             self._apply_status(result)
-            if self._paper_only_worker():
-                self._log('info', 'Local worker stopped. Saved paper records remain available.')
-            else:
-                self._log(
-                    "warning",
-                    "Trading stopped. GRANDE sends no new orders. Check open orders and holdings in the Robinhood app.",
-                )
+            clear, answer = True, NOTHING_RAN if max(result.get("generation") or 0, saved) == rest else STOPPED if self._busy == "connect" else ""
+            if answer != NOTHING_RAN:
+                self._log(*(("info", "Local worker stopped. Saved paper records remain available.") if self._paper_only_worker() else (
+                    "warning", "Trading stopped. GRANDE sends no new orders. Check open orders and holdings in the Robinhood app.")))
         except Exception as error:
             try:
                 fallback = await self._durable_stop_fallback()
+                self._stop_failed = False
+                if clear := isinstance(error, WorkerNotRunning):  # No worker is there that could still send an order.
+                    answer = NOTHING_RAN if fallback.get("generation") == rest else "" if self._starting() else STOPPED
+                    fallback = await asyncio.get_running_loop().run_in_executor(self._stoppers, partial(disconnected_worker_status, self.data_dir, absent=True))
                 self._apply_disconnected_status(fallback)
-                self._log(
-                    "warning",
-                    "The background worker did not answer. The stop is saved, so it sends no new orders; check orders and "
-                    "holdings in the Robinhood app.",
-                )
+                if answer != NOTHING_RAN:
+                    self._log(
+                        "warning",
+                        "The background worker did not answer. The stop is saved, so it sends no new orders; check orders and "
+                        "holdings in the Robinhood app.",
+                    )
             except Exception as fallback_error:
-                self._show_error(
-                    f"The stop could be neither confirmed ({error}) nor saved ({fallback_error}). "
-                    "Stop your orders in the Robinhood app now."
-                )
+                clear = isinstance(fallback_error, NeverRun) and not may_trade(self._status, self._last_worker_status)
+                answer, self._stop_failed = NOTHING_RAN if clear else "", not clear
+                if not clear:
+                    self._show_error(
+                        f"The stop could be neither confirmed ({error}) nor saved ({fallback_error}). "
+                        "Stop your orders in the Robinhood app now."
+                    )
         finally:
             self._stop_in_flight = False
+            if clear and not self._starting():
+                self._stop_requested = False
+            if answer:
+                self._failure = answer
+                QTimer.singleShot(10_000, self, self._forget_answer)
+            if answer == NOTHING_RAN:
+                self._log("info", "STOP was pressed while nothing was running.")
+            self._refresh_controls()
+
+    def _forget_answer(self) -> None:
+        if self._failure in (NOTHING_RAN, STOPPED):
+            self._failure = ""
             self._refresh_controls()
 
     async def _toggle_research(self) -> None:
@@ -595,35 +551,28 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             self._refresh_controls()
 
     async def _start_paper(self) -> None:
-        if self.paper_strategy.resume_edit() or not self._can_start_paper():
+        if self._resume_approval() or self.paper_strategy.resume_edit() or not self._can_start_paper():
             return
         self._stop_requested = False
         self._status_epoch += 1
         initial_cash = self.paper_initial_cash.text().strip()
         trade_cash = self.paper_trade_cash.text().strip()
-        if not initial_cash or not trade_cash:
-            self._show_error("Enter virtual starting cash and virtual cash per entry.")
+        if "," in initial_cash + trade_cash:
+            self._show_error("Write both amounts without a comma, for example 1000 or 2.50.", "Write it without a comma")
             return
-        profile = self.paper_strategy.profile
+        rule = self.paper_strategy.profile
         payload = {
             "source": self.paper_source.currentData(), "initial_cash": initial_cash, "trade_cash": trade_cash,
             "loop_demo": self.paper_loop_demo.isChecked(), "news_enabled": self.paper_news.isChecked(),
             "social_enabled": self.paper_social.isChecked(), "local_ai_enabled": self.paper_local_ai.isChecked(),
             "local_ai_model": self.paper_ai_model.text().strip() if self.paper_local_ai.isChecked() else "",
-        }
-        if profile:
-            payload["strategy"] = profile.as_dict()
+        } | ({"strategy": rule.as_dict()} if rule else {})
         self._paper_busy = True
         self._clear_banner()
         self._refresh_controls()
         try:
             if self._status.get("worker_reachable") is not True:
-                self._launch_in_progress = True
-                try:
-                    self._client = await asyncio.to_thread(self._launcher, self.data_dir, recover_existing=False)
-                finally:
-                    self._launch_in_progress = False
-                self._worker_seen = True
+                await self._launch()
             if self._stop_requested or self._exit_in_flight:
                 return
             result = await self._request("research_paper_start", payload, timeout_seconds=10)
@@ -631,14 +580,15 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
                 await self._request("stop", {}, timeout_seconds=8)
                 await self._refresh_status(show_errors=False)
                 return
+            self._stop_failed = False  # That was before this run.
             self._status_epoch += 1
             self._status["research"] = result
             self._render_research_status(result)
             self.setup_dialog.hide()
-            self._log("info", "Virtual paper session started; no broker orders are available.")
+            self._log("info", "Play money started. It sends no orders.")
             await self._refresh_status(show_errors=False)
         except Exception as error:
-            self._show_error(f"Paper session could not start: {error}")
+            self._show_error(f"Play money could not start: {error}", "Play money did not start")
         finally:
             self._paper_busy = False
             self._refresh_controls()
@@ -655,20 +605,23 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
             self._status_epoch += 1
             self._status["research"] = result
             self._render_research_status(result)
-            self._log("info", "Virtual paper session stopped; recorded fills and holdings remain saved.")
+            self._log("info", "Play money stopped. Its trades and holdings stay saved.")
             await self._refresh_status(show_errors=False)
         except Exception as error:
-            self._show_error(f"Paper session could not stop: {error}")
+            self._show_error(f"Play money could not stop: {error}", "Play money did not stop")
         finally:
             self._paper_busy = False
             self._refresh_controls()
 
     # ---------- State and messaging ----------
-    def _invalidate_review(self, reason: str) -> None:
+    def _invalidate_review(self, reason: str, phrase: str = "Nothing approved, check again") -> None:
         if self._approval_dialog is not None:
             self._approval_dialog.reject()
+            self._failure = phrase
         if self._review_result is not None:
             self._log("info", f"Previous review cleared: {reason.lower()}.")
+        elif may_trade(self._status, self._last_worker_status):  # These terms are approved, and a session may still trade under them.
+            self._tell_approved("It may still trade under the terms you approved.")
+            return
         self._review_result = None
-        self.review_summary.setPlainText(REVIEW_PROMPT)
-        self.start_summary.setText(START_PROMPT)
+        self._tell_terms("", "")

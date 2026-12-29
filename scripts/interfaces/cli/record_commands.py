@@ -5,17 +5,16 @@ import json
 from pathlib import Path
 
 from grande_alpha import __version__
+from grande_alpha.execution.process_lock import ProcessLock
 from grande_alpha.interfaces.cli.cli_table import format_table
 from grande_alpha.interfaces.cli.parser_common import output_options
 from grande_alpha.interfaces.cli.render import print_json as _json
 from grande_alpha.interfaces.cli.render import sandbox_metric_rows as _sandbox_metric_rows
 from grande_alpha.interfaces.cli.trade_commands import add_trade_command
-from grande_alpha.persistence.store import AuditStore
+from grande_alpha.persistence.store import AuditStore, upgrade_execution_store
 
 
 def add_record_commands(root_commands) -> None:
-    from grande_alpha.interfaces.cli.config_cli import command_execution_store_upgrade
-
     records = root_commands.add_parser("records", help="Read local activity, notifications and reports")
     commands = records.add_subparsers(dest="records_command", required=True)
     upgrade = commands.add_parser(
@@ -67,7 +66,7 @@ def command_status(args: argparse.Namespace) -> int:
         passes = (
             f"{sum(bool(gate.get('passed', False)) for gate in latest['gates'])}/{len(latest['gates'])}"
             if latest
-            else "none"
+            else "no"
         )
         rows = [
             ["Version", __version__, "Installed GRANDE Alpha Python package"],
@@ -190,3 +189,26 @@ def command_notifications(args: argparse.Namespace) -> int:
     finally:
         if store is not None:
             store.close()
+
+
+def command_execution_store_upgrade(args: argparse.Namespace) -> int:
+    """Upgrade two existing journals only while the worker's app lock is held here."""
+    audit_path = Path(args.audit).resolve(strict=True)
+    legacy_path = Path(args.legacy_equity).resolve(strict=True)
+    if not audit_path.is_file() or not legacy_path.is_file():
+        raise ValueError("Both execution journals must be existing files")
+    if audit_path == legacy_path:
+        raise ValueError("Upgrade requires two distinct source journals")
+    lock = ProcessLock(audit_path.parent / "app.lock")
+    if not lock.acquire(timeout_seconds=0):
+        raise RuntimeError("Stop the local worker before upgrading the execution store")
+    try:
+        result = upgrade_execution_store(audit_path, legacy_path, backup_dir=Path(args.backup_dir))
+    finally:
+        lock.release()
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(f"Execution store upgraded. Audit backup: {result['audit_backup']}")
+        print(f"Legacy equity backup: {result['equity_backup']}")
+    return 0

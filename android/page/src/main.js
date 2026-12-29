@@ -1,7 +1,9 @@
 // ---------- Actions ----------
 const NEVER_WAITS = new Set(["close", "shutdown"]);
 let stops = 0;
-const go = page => { location.hash = page; };
+const go = to => { location.hash = to; };
+/** The next screen of the same page. */
+const next = () => { draw(); const title = document.querySelector("#page h1"); scrollTo(0, 0); title.scrollIntoView({ block: "nearest" }); title.focus({ preventScroll: true }); };
 
 /** Only one at a time, except STOP and exit, which never wait. The job may return a sentence for the owner. */
 async function run(name, job, refused = refuse) {
@@ -11,200 +13,251 @@ async function run(name, job, refused = refuse) {
   say("");
   draw();
   try {
-    const told = await job();
-    if (told) say(told);
-  } catch (error) { refused(error.message); }
-  busy = "";
+    const text = await job();
+    if (text) say(text);
+  } catch (error) { refused(error.message); } finally { if (busy === name) busy = ""; }
   draw();
   await refresh(true);
-}
-
-/** Bring a step of the setup, or its form, into view and tell a screen reader. */
-function show(id) {
-  draw();
-  $(id)?.scrollIntoView({ block: "start" });
-  $(id)?.focus({ preventScroll: true });
 }
 
 const DO = {
   battery: () => run("battery", async () => { await ask("app_battery_settings"); }),
   notifications: () => run("notifications", async () => { await ask("app_notification_settings"); }),
   close: () => { say(""); draw(); },
+  leave: () => { if (moved) history.back(); else location.replace(`#${shown}`); },
 
   paperStart: () => run("paperStart", async () => {
-    const amounts = Object.fromEntries(Object.keys(PAPER_FIELDS).map(name => [name, String(form[`paper-${name}`] ?? PAPER_FIELDS[name]).trim()]));
-    const strategy = ruleEditor("paper", true);
-    await ask("research_paper_start", { ...amounts, ...(strategy && { strategy }), loop_demo: false, news_enabled: false, social_enabled: false, local_ai_enabled: false, local_ai_model: "" });
-    delete form.moment;
-    scrollTo(0, 0);
-    document.querySelector("#page h1").focus({ preventScroll: true });
-  }, text => refuse(text, /virtual/i.test(text) && (amount(form["paper-initial_cash"] ?? "1000") >= 1 ? "paper-trade_cash" : "paper-initial_cash"))),
+    const amounts = Object.fromEntries(Object.keys(PAPER_FIELDS).map(name => [name, String(form[`paper-${name}`] ?? PAPER_FIELDS[name]).trim()])), before = stops;
+    await ask("research_paper_start", { ...amounts, strategy: ruleProfile("paper"), loop_demo: false, news_enabled: false, social_enabled: false, local_ai_enabled: false, local_ai_model: "" });
+    if (stops > before) return void await ask("stop");
+    await refresh(true);  // Then the first number is there.
+    location.replace("#paper");
+    next();
+  }, text => {
+    const [id, need] = refusedRule("paper", text) || [];
+    if (id) return refuse(need, `paper-${id}`, "paper/rule");
+    refuse(text, /virtual|^Each buy/i.test(text) && (amount(form["paper-initial_cash"] ?? "1000") >= 1 ? "paper-trade_cash" : "paper-initial_cash"), "paper/details");
+  }),
 
   connect: () => run("connect", async () => {
     accounts = (await ask("connect")).accounts.filter(account => account.agentic_allowed);
-    if (!accounts.length) throw Error("Connected, but Robinhood reported no account that allows Agentic trading");
-  }, text => refuse(text === "timed out" ? "The sign-in was not finished within five minutes" : text)),
+    if (!accounts.length) throw Error("No account allows Agentic trading");
+  }, text => refuse(text === "timed out" ? "Sign-in took too long" : text)),
   async example() {
     const { example } = await ask("app_setup_read");
     for (const [key, value] of Object.entries(example.scope)) if (value !== null && key !== "allowed_symbols") form[`f-${key}`] = /_at$/.test(key) ? local(ms(value)) : String(value);
     draw();
   },
   ends(until) {
-    form["f-expires_at"] = until === "never" ? "" : local(until === "hour" ? ms(day.now) + 60 * MINUTE : ms(day.closes_at));
+    form["f-expires_at"] = until === "never" ? "" : local(until === "hour" ? now() + 60 * MINUTE : ms(day.closes_at));
+    if (!entry("starts_at")) form["f-starts_at"] = local(now());
+    unfinished.clear();
     draw();
   },
   save: () => run("save", async () => {
-    for (const key of ["starts_at", "expires_at"]) if ($(`f-${key}`).validity.badInput) throw Error(`${NAMES[key]}: enter a complete date and time`);
+    for (const key of unfinished) throw Error(`${NAMES[key]}: enter a complete date and time`);
     const number = String(entry("account_number")).trim(), masks = accounts.map(account => account.masked);
-    if (number && masks.length && !masks.some(mask => mask.endsWith(number.slice(-4)))) throw Error(`${NAMES.account_number}: this is not the connected account ${masks.join(" or ")}`);
+    if (number && masks.length && !masks.some(mask => mask.endsWith(number.slice(-4)))) throw Error(`${NAMES.account_number}: this is not the connected account, which ends ${masks.map(mask => mask.slice(-4)).join(" or ")}`);
     const document = documentFromForm();
     setup = { ...setup, document, ...await ask("app_setup_save", { document, poll_seconds: amount(entry("poll_seconds")) }) };
     for (const id in form) if (id.startsWith("f-")) delete form[id];
     editing = false;
     forgetReview();
-  }, refuseSetup).then(() => fault || show("step-3")),
-  edit() { editing = true; forgetReview(); show("step-2"); },
+    next();
+  }, refuseSetup),
+  edit() { editing = true; forgetReview(); location.replace("#live"); next(); },
   review: () => run("review", async () => {
     const { candidate_path, authorization_path, earnings_database, poll_seconds } = setup;
     review = await ask("review", { candidate_path, authorization_path, earnings_database, poll_seconds });
-  }, text => {
-    editing ||= text.startsWith("This account number");
-    refuse(text, editing && "f-account_number");
-  }).then(() => review && show("step-3")),
-  read() { step3read = true; show("step-4"); },
-  reread() { step3read = false; show("step-3"); },
+    next();
+  }, refuseReview),
   approve: () => run("approve", async () => {
     const { scope_digest, generation, replaces_approval } = review, before = stops;
-    await ask("authorize", { phrase: `${typed["word-approve"].trim()} ${scope_digest}`, withdraw_earlier: replaces_approval === true });
+    await ask("authorize", { phrase: `${word("approve")} ${scope_digest}`, withdraw_earlier: replaces_approval === true });
     if (stops > before) return;  // STOP wins over a start that is still on its way.
     await ask("start", { scope_digest, expected_generation: generation });
-    if (stops > before) await ask("stop"); else go("today");
+    if (stops > before) return void await ask("stop");
+    started();
+    go("today");
+  }, text => {
+    if (brief(text) === CHANGED) forgetReview();
+    refuse(text);
   }),
   resume: () => run("resume", async () => {
     await ask("app_resume");
     forgetReview();
-    scrollTo(0, 0);
+    started();
+    location.replace("#today");
+    next();
   }),
 
   lookUp: () => run("lookUp", async () => {
     unresolved = (await ask("resolve_order")).unresolved;
-    go("live");
-  }).then(() => { const box = $("orders"); if (box) { box.open = true; box.scrollIntoView(); } }),
+    go("today/order");
+  }),
   resolve: ref => run("resolve", async () => {
-    const result = await ask("resolve_order", { ref, phrase: `${typed[`word-resolve-${ref}`].trim()} ${ref}` });
+    const result = await ask("resolve_order", { ref, phrase: `${word(`resolve-${ref}`)} ${ref}` });
     if (!result.resolved) throw Error(result.reasons.join(". "));
     unresolved = undefined;
-    return "Recorded as absent. It still counts toward the limits of its day.";
+    return "Recorded as absent. It still counts for its day.";
   }),
   clearPause: () => run("clearPause", async () => (await ask("recovery_ack")).recovery_pause_cleared
-    ? "The loss pause is cleared. The loss of today still counts." : "There was no loss pause to clear."),
+    ? "Pause cleared. Today's loss still counts." : "There was no pause."),
   revoke: () => run("revoke", async () => {
-    await ask("revoke", { phrase: `${typed["word-revoke"].trim()} ${day.account}` });
+    await ask("revoke", { phrase: `${word("revoke")} ${day.account}` });
     forgetReview();
-    return "The approval is withdrawn and trading is stopped. No order was cancelled.";
+    return "Approval withdrawn. No order was cancelled.";
   }),
 
-  group(id) { by = id; report = undefined; refresh(true); },
-  compare: () => run("compare", async () => {
-    const asked = by, found = await ask("app_trade_report", { by, download: true });
-    report = by === asked ? found : undefined;
-  }),
+  group(id) { grouping = id; draw(); refresh(true); },
+  compare: () => run("compare", async () => { reports = { month: await ask("app_trade_report", { by: "month", download: true }) }; }),
   licences: () => run("licences", async () => { licences = h`${(await ask("app_licences")).text}`; }),
   signOut: () => run("signOut", async () => {
     await ask("shutdown").catch(() => {});  // Without a worker there is nothing to close.
     const { stored_sign_in_removed } = await ask("app_sign_out");
     missed = true;
     forgetReview();
-    return stored_sign_in_removed ? "Signed out. The stored sign-in was removed from this phone." : "There was no stored sign-in.";
+    return stored_sign_in_removed ? "Signed out" : "There was no sign-in";
   }),
-  shutdown: () => end("shutdown", ({ warning }) => `Trading is stopped and GRANDE's engine is closed. ${warning ? `${warning}.` : ""} You can close the app.`),
+  shutdown: () => end("shutdown", ({ warning }) => [`Trading is stopped and the engine is closed. ${sentence(warning) || ""}`, `Closed. ${/remain/.test(warning) ? "Something is still held." : /^No open/.test(warning || "No open") ? "" : "Check Robinhood."}`]),
 };
 
-/** STOP or exit, whatever else is going on. Without an answer the phone's own record blocks new orders. */
-async function end(operation, told) {
-  const nothing = !busy && status?.control_record === "missing";
-  let text, alarm = false;
+/** The engine has accepted a start, but no status tells of it yet. */
+function started() { underway = "started"; judge(known); }
+
+/** STOP or exit, whatever else is going on. Without an answer the phone's own record blocks new orders, and Today says so. */
+async function end(operation, words, page) {
+  if (busy === "connect") busy = "";  // The sign-in may still end in the browser; the page does not wait for it.
+  const real = atWork(), answer = ask(operation);  // It goes out before anything is drawn.
+  let text, saved;
   stops++;
+  underway = "stopping";
+  if (page) go(page);
+  say("");
   forgetReview();
+  judge(known);
+  draw();
   try {
-    text = told(await ask(operation));
+    text = words(await answer);
+    failed = "";
   } catch {
     try {
       await ask("app_stop_fallback");
-      missed = true;
-      await refresh(true);
-      alarm = !status?.idle && !reachable();
-      text = alarm ? `STOP is saved on this phone, but GRANDE's engine did not confirm it. ${ROBINHOOD}` : `Stopped. ${ROBINHOOD}`;
+      failed = "";
+      saved = true;
     } catch (fallback) {
-      alarm = !nothing;
-      text = nothing ? "Nothing was running." : `STOP could not be confirmed. ${sentence(fallback.message)} Use the Robinhood app now.`;
+      if (!real && /^Nothing was running/.test(fallback.message)) text = "Nothing was running";
+      else {
+        failed = `${sentence(fallback.message)} Use the Robinhood app now.`;
+        judge(known);
+        go("today");
+        attempt(next);
+      }
     }
   }
+  underway = "stopped";
   missed = true;
-  say(text, alarm);
+  say(...[text].flat());
   draw();
   await refresh(true);
+  if (saved && told.free && !wrong("saved") && !message) { say(...[real ? "Stopped. Check Robinhood." : words({})].flat()); draw(); }
 }
 
 function stop() {
-  const real = live() || interrupted(), virtual = paperOn();
-  if (!virtual) go("today");
+  const real = atWork(), virtual = paperOn();
+  const ended = end("stop", () => real ? `${told.held ? "Stopped. " : ""}Sent orders can still fill.` : virtual ? "Play money stopped" : "Nothing was running", virtual ? "paper" : "today");
   scrollTo(0, 0);
-  return end("stop", () => real ? `Stopped at ${time(ms(day?.now) || Date.now())}. An order already sent can still fill, and nothing is sold.`
-    : virtual ? "The paper run is stopped and saved." : "Nothing was running. New orders stay blocked until you approve a session.");
+  return ended;
 }
 
 // ---------- Drawing ----------
 const PAGES = { today, paper: paperPage, trades: tradesPage, live: livePage, settings: settingsPage };
-const LABELS = { live: "LIVE", paper: "PAPER" };
-let shown;
+const SHEETS = { today: { details: todaySheet, resume: resumeSheet, order: orderSheet }, paper: { details: paperSheet, rule: () => ["Rule", ruleSheet("paper")] }, trades: { details: tradesSheet }, live: { details: liveSheet, ...drawn(FORMS) }, settings: drawn(SETTINGS) };
+/** A name and what draws it, as a sheet. */
+function drawn(list) { return Object.fromEntries(Object.entries(list).map(([id, [name, inside]]) => [id, () => [name, inside()]])); }
+let shown, lifted, moved, icons = "light";
 
-function draw() {
-  if (status === undefined) return;
-  const page = PAGES[location.hash.slice(1)] ? location.hash.slice(1) : "today", { kind, strip } = situation();
-  const root = document.documentElement, scale = device.font_scale || 1;
-  root.dataset.theme = device.dark ?? matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light";
-  root.style.fontSize = `${100 * scale}%`;
-  root.className = innerWidth / scale < 312 ? "large" : "";
-  $("strip").className = kind;
-  put($("strip"), h`<i></i><span>${LABELS[kind] && h`<b>${LABELS[kind]}</b> – `}${strip}</span>`);
-  const box = $("message"), before = box.drawn;
-  put(box, message && h`<div class="note ${!message.alarm && "calm"}"><p>${message.text}</p>${button("close", "Close")}</div>`);
-  $("stop").classList.toggle("on", live() || interrupted() || paperOn());
-  $("stop").setAttribute("aria-label", live() || interrupted() ? "STOP live trading" : paperOn() ? "STOP the paper run" : "STOP. Nothing is running now");
-  put($("page"), h`<section data-k="${page}">${PAGES[page]()}</section>`);
-  if (page !== shown) turn(page);
-  // In a low narrow window a message scrolls with the page, so bring a new one into view.
-  if (message && box.drawn !== before && getComputedStyle($("top")).display === "contents") box.scrollIntoView();
+/** The page and its open sheet, from the address, so that Back closes a sheet. */
+function route() {
+  const [page, sheet] = location.hash.slice(1).split("/"), known = PAGES[page] ? page : "today";
+  return [known, SHEETS[known][sheet] && (known !== "live" || sheet === "details" || setup && day) ? sheet : ""];
 }
 
-function turn(page) {
-  const first = shown === undefined;
+/** What cannot be drawn is replaced, and holds nothing else up, least of all STOP. */
+function attempt(inside, instead) {
+  try { return inside(); } catch (error) { console.error(error); return instead; }
+}
+const draw = () => { if (told) attempt(render); };
+
+function render() {
+  if (`${route()}` !== `${[shown, lifted]}`) document.activeElement.blur();  // A field that is drawn away would call for another drawing inside this one.
+  const [page, sheet] = route(), root = document.documentElement, scale = device.font_scale || 1, turned = page !== shown, before = shown;
   shown = page;
-  for (const tab of document.querySelectorAll("nav a,.gear")) tab.hash === `#${page}` ? tab.setAttribute("aria-current", "page") : tab.removeAttribute("aria-current");
-  if (!first) {
+  root.dataset.theme = device.dark ?? matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light";
+  root.style.fontSize = `${(Math.min(innerWidth, innerHeight) < 600 ? 100 : 125) * scale}%`;  // A tablet stands farther away.
+  root.classList.toggle("print", page === "paper");
+  root.classList.toggle("up", !!sheet);
+  const [kind, words] = mark();
+  $("strip").className = kind;
+  put($("strip"), words);
+  const box = $("message"), drawn = box.drawn, few = message?.few;
+  put(box, message && h`${few ? h`<details id="message-text"><summary>${few}</summary><p>${sentence(message.text)}</p></details>` : h`<p>${message.text}</p>`}<button class="close" id="do-close" data-do="close" aria-label="Close"></button>`);
+  $("stop").setAttribute("aria-label", !atWork() ? paperOn() ? "STOP play money" : "STOP. Nothing is running now" : told.free && busy !== "approve" ? "STOP. The state is not known" : "STOP live trading");
+  put($("page"), h`<section data-k="${page}">${attempt(PAGES[page], screen(page === "today" ? { title: told.words, lines: told.lines } : { title: "Cannot be shown" }))}</section>`);
+  const [name, inside] = sheet ? attempt(SHEETS[page][sheet], ["Details", h`<p>This cannot be shown.</p>`]) : [];
+  put($("sheet"), sheet && h`<section data-k="${page}/${sheet}" role="dialog" aria-label="${name}"><div class="head"><h2 tabindex="-1">${name}</h2><button class="link" id="do-leave" data-do="leave">${page === "live" && sheet in FORMS || page === "paper" && sheet === "rule" ? "Done" : "Close"}</button></div>${inside}</section>`);
+  const lift = (turned || sheet !== lifted) && turn(before, sheet);
+  if (message && box.drawn !== drawn && box.getBoundingClientRect().top < 0) box.scrollIntoView();
+  const wanted = page === "paper" && root.dataset.theme === "light" ? "dark" : "light";
+  if (wanted !== icons) ask("app_bars", { icons: icons = wanted }).catch(() => {});
+  attempt(() => paint(page, sheet));
+  if (lift) attempt(lift);
+}
+
+/** Another page or sheet: the focus goes into it, and back to what opened a sheet when that closes. */
+function turn(before, sheet) {
+  const closed = lifted, other = before !== shown;
+  lifted = sheet;
+  for (const tab of document.querySelectorAll("nav a,.gear")) tab.hash === `#${shown}` ? tab.setAttribute("aria-current", "page") : tab.removeAttribute("aria-current");
+  if (other) reports = {};
+  const lift = before !== undefined && attempt(rise);
+  if (before !== undefined) {
     if (!busy) fault = undefined;
     scrollTo(0, 0);
-    document.querySelector("#page h1").focus({ preventScroll: true });
+    (sheet ? document.querySelector("#sheet h2") : !other && document.querySelector(`#page [href="#${shown}/${closed}"]`) || document.querySelector("#page h1")).focus({ preventScroll: true });
+  } else if (told.key === "ready" && !told.troubles.length && status.control_record === "missing") {  // The very first sight, and nothing runs: night, dawn, then the words.
+    const { classList } = document.documentElement, end = () => classList.remove("first");
+    classList.add("first");
+    setTimeout(end, 2400);
+    addEventListener("pointerdown", end, { once: true });
   }
-  report = undefined;
   refresh(true);
+  return lift;
 }
 
-addEventListener("hashchange", draw);
+addEventListener("hashchange", () => { moved = true; draw(); });
 addEventListener("click", ({ target }) => {
   const pressed = target.closest("button,a");
-  if (pressed?.tagName === "A") say("");
+  if (pressed?.tagName === "A") message?.stays || say("");
   else if (pressed?.id === "stop") stop();
   else if (pressed?.dataset.do && !pressed.hasAttribute("aria-disabled")) DO[pressed.dataset.do](pressed.dataset.extra);
 });
+addEventListener("keydown", ({ key }) => key === "Escape" && lifted && DO.leave());
 for (const kind of ["input", "change"]) addEventListener(kind, ({ target }) => {
-  if (target.id.startsWith("word-")) typed[target.id] = target.value; else form[target.id] = target.type === "checkbox" ? target.checked : target.value;
-  if (fault?.id === target.id) fault = undefined;
+  const id = target.type === "radio" ? target.name : target.id;
+  if (id.startsWith("word-")) typed[id] = target.value; else form[id] = target.type === "checkbox" ? target.checked : target.value;
+  if (target.type === "datetime-local") unfinished[target.validity.badInput ? "add" : "delete"](target.id.slice(2));
+  if (fault?.id === id) fault = undefined;
   draw();
 });
 addEventListener("grandedevice", () => refresh(true));
+let resized;
+addEventListener("resize", () => {
+  if (document.activeElement.matches("input")) document.activeElement.scrollIntoView({ block: "nearest" });  // The keyboard has come.
+  clearTimeout(resized);
+  resized = setTimeout(draw, 120);
+});
 document.addEventListener("visibilitychange", () => refresh());
 matchMedia("(prefers-color-scheme:dark)").onchange = draw;
-refresh();
+document.fonts.load("1em Office").finally(() => refresh());
 setInterval(() => document.hidden || refresh(), 2e3);

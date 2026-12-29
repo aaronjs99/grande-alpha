@@ -3,10 +3,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .base import Repository
 
-
-class SandboxRepository(Repository):
+class SandboxMethods:
     def record_sandbox_run(
         self,
         run_id: str,
@@ -25,7 +23,7 @@ class SandboxRepository(Repository):
                 ) VALUES(?,?,?,?,?,?,?)""",
                 (
                     run_id,
-                    self._store._now().isoformat(),
+                    self._now().isoformat(),
                     data_source,
                     replay_start,
                     replay_end,
@@ -73,7 +71,7 @@ class SandboxRepository(Repository):
                     for event in (events or [])
                 ],
             )
-        self._store.receipt(
+        self.receipt(
             "sandbox",
             f"Saved sandbox replay {run_id[:8]} with {len(fills)} virtual fills",
             {"run_id": run_id, "metrics": metrics, "data_source": data_source},

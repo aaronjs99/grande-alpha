@@ -7,13 +7,13 @@ class Shell(private val context: Context) {
     private val vault = Vault(context)
 
     fun serve() = EngineService.serve(context)
-    fun show(text: String) = EngineService.show(context, text)
+    fun show(title: String, text: String, live: Boolean) = EngineService.show(context, EngineService.Line(title, text, live))
     fun rest() = EngineService.rest(context)
     fun alert(title: String, text: String) = EngineService.alert(context, title, text)
     /** The setting of Android that no live session may run under, told to the owner; empty without one. */
     fun hindrance(): String = when {
-        EngineService.restricted(context) -> "Android's battery setting for GRANDE Alpha is Restricted, so Android would stop its checks. Choose another one first."
-        !EngineService.heard(context) -> "GRANDE's notifications are off or its alerts are silent, so you would not hear its alarms. Change that in Android's settings first."
+        EngineService.restricted(context) -> "Android's battery setting for GRANDE Alpha is Restricted. That stops its checks. Choose another one."
+        !EngineService.heard(context) -> "GRANDE's notifications are off or its alerts are silent. You would miss its alarms. Change that in Android's settings."
         else -> ""
     }
 

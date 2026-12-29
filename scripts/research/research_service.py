@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 
 from grande_alpha.persistence.store import AuditStore
+from grande_alpha.research.bar_replay import SandboxReplayEngine
 from grande_alpha.research.evidence_contract import (
     EVIDENCE_POLICY_VERSION,
     FINAL_HOLDOUT_PURGE_SESSIONS,
@@ -12,7 +13,7 @@ from grande_alpha.research.evidence_contract import (
     tested_risk_envelope,
 )
 from grande_alpha.research.evidence_promotion import promotion_report
-from grande_alpha.research.evidence_replay import _sessions
+from grande_alpha.research.evidence_replay import can_signal, require_signal
 from grande_alpha.research.evidence_search import candidate_grid, parameter_sweep, walk_forward
 from grande_alpha.research.evidence_statistics import (
     cost_stress,
@@ -22,7 +23,6 @@ from grande_alpha.research.evidence_statistics import (
 )
 from grande_alpha.research.historical import split_final_holdout
 from grande_alpha.research.historical_models import HistoricalBundle
-from grande_alpha.research.sandbox import SandboxReplayRunner
 from grande_alpha.research.sandbox_models import SandboxConfig
 
 
@@ -53,7 +53,7 @@ def run_evidence_lab(
     if bundle.interval == "1d":
         # A five-session test block holds five daily bars, fewer than any strategy warm-up.
         raise ValueError("Evidence Lab needs intraday bars; no final holdout was reserved or evaluated")
-    replay_runner = SandboxReplayRunner.for_evidence_bundle(bundle)
+    require_signal(bundle, config)
     sessions = bundle.quality.sessions if bundle.quality else 0
     development = bundle
     holdout_bundle = None
@@ -76,11 +76,6 @@ def run_evidence_lab(
             FINAL_HOLDOUT_PURGE_SESSIONS,
         )
         development = split.development
-        bars = [len(frames) for frames in _sessions(development).values()]
-        # The walk-forward test blocks: five sessions each, after 20 training sessions and one purged.
-        if min(sum(bars[day:day + 5]) for day in range(21, len(bars) - 4, 5)) < config.required_warmup + 3:
-            raise ValueError(f"The {config.required_warmup}-bar warm-up is too long for five sessions of {bundle.interval} "
-                             "bars; no final holdout was reserved or evaluated")
         holdout_bundle = split.holdout
         holdout_quality = holdout_bundle.quality
         holdout_quality_ok = bool(
@@ -107,9 +102,9 @@ def run_evidence_lab(
             store.invalidate_research_holdout(holdout_id)
 
     try:
-        base = replay_runner.run(development, config)
-        candidates = candidate_grid(config)
-        points = parameter_sweep(development, candidates, replay_runner)
+        base = SandboxReplayEngine(config).run(development)
+        candidates = [candidate for candidate in candidate_grid(config) if can_signal(development, candidate)]
+        points = parameter_sweep(development, candidates)
         store.record_research_trials(
             development.dataset_hash,
             [
@@ -122,13 +117,8 @@ def run_evidence_lab(
             ],
         )
         trial_sharpes = store.research_trial_sharpes(development.dataset_hash)
-        stressed = cost_stress(development, config, replay_runner)
-        random_percentile = random_entry_control(
-            development,
-            config,
-            base,
-            replay_runner=replay_runner,
-        )
+        stressed = cost_stress(development, config)
+        random_percentile = random_entry_control(development, config, base)
         development_sessions = development.quality.sessions if development.quality else 0
         walk = None
         if development_sessions >= 15:
@@ -142,7 +132,6 @@ def run_evidence_lab(
                     test_sessions,
                     test_sessions,
                     1,
-                    replay_runner,
                 )
 
         selected_fingerprint = strategy_fingerprint(config, bundle.interval)
@@ -171,7 +160,7 @@ def run_evidence_lab(
             store.freeze_research_holdout(holdout_id, selected_fingerprint)
             store.claim_research_holdout(holdout_id, selected_fingerprint)
             stressed_holdout_config = cost_stressed_config(config, 3.0)
-            holdout_result = replay_runner.run(holdout_bundle, stressed_holdout_config)
+            holdout_result = SandboxReplayEngine(stressed_holdout_config).run(holdout_bundle)
             store.consume_research_holdout(
                 holdout_id,
                 selected_fingerprint,

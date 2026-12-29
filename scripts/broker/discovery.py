@@ -99,10 +99,6 @@ class RobinhoodDiscovery:
                 _required_bool(row.get("halted"), field="halted"),
                 decimal_amount(row.get("min_order_size"), "minimum quantity", positive=True),
                 decimal_amount(row.get("max_order_size"), "maximum quantity", positive=True),
-                decimal_amount(row.get("min_order_quantity_increment"), "quantity increment", positive=True),
-                decimal_amount(row.get("min_order_price_increment"), "price increment", positive=True),
-                decimal_amount(row["min_order_quote_amount"], "minimum notional") if row.get("min_order_quote_amount") is not None else None,
-                _required_bool(row.get("market_orders_only"), field="market_orders_only"),
                 tuple(sorted(overrides.items())),
             )
             if rules.min_quantity > rules.max_quantity:

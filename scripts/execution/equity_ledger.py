@@ -52,7 +52,7 @@ class ExecutionLeaseBusy(RuntimeError):
 
 
 class EquityLedger:
-    def __init__(self, path: Path, *, legacy_path: Path | None = None):
+    def __init__(self, path: Path):
         from grande_alpha.persistence.transactions import Transactions
 
         self._owns_connection = not hasattr(path, "_transactions")
@@ -67,9 +67,7 @@ class EquityLedger:
             self._transactions = path._transactions
             from grande_alpha.persistence.upgrade import require_upgraded_legacy
 
-            old_path = legacy_path or (path.path.parent / "equity_v1.db")
-            if old_path.resolve() != path.path.resolve():
-                require_upgraded_legacy(self._db, old_path)
+            require_upgraded_legacy(self._db, path.path.parent / "equity_v1.db")
         if self._db.in_transaction:
             raise RuntimeError("Initialize the equity repository before starting a transaction")
         self._db.executescript(EQUITY_SCHEMA)
@@ -103,10 +101,10 @@ class EquityLedger:
                 (account, owner, expires.isoformat()),
             )
 
-    def renew_lease(self, account: str, owner: str, *, now: datetime, ttl_seconds: float = 30) -> None:
-        if now.tzinfo is None or now.utcoffset() is None or not 5 <= ttl_seconds <= 300:
-            raise ValueError("Lease requires an aware time and a 5-300 second TTL")
-        expires = now.astimezone(UTC) + timedelta(seconds=ttl_seconds)
+    def renew_lease(self, account: str, owner: str, *, now: datetime) -> None:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("Lease requires an aware time")
+        expires = now.astimezone(UTC) + timedelta(seconds=30)
         with self.transaction():
             cursor = self._db.execute(
                 "UPDATE equity_v1_engine_lease SET expires_at=? WHERE account=? AND owner=? AND expires_at>?",
@@ -144,32 +142,26 @@ class EquityLedger:
                 (intent.ref_id, account, authority, json.dumps(intent.as_dict(), sort_keys=True), "reserved"),
             )
 
-    def mark_submitting(
-        self, ref: str, *, submitted_at: datetime | None = None, notional: float | None = None
-    ):
-        if (submitted_at is None) != (notional is None):
-            raise ValueError("Dispatch time and notional must be supplied together")
-        if submitted_at is not None:
-            if (
-                submitted_at.tzinfo is None
-                or submitted_at.utcoffset() is None
-                or isinstance(notional, bool)
-                or not isinstance(notional, (int, float))
-                or not math.isfinite(notional)
-                or notional <= 0
-            ):
-                raise ValueError("Invalid dispatch provenance")
+    def mark_submitting(self, ref: str, *, submitted_at: datetime, notional: float):
+        if (
+            submitted_at.tzinfo is None
+            or submitted_at.utcoffset() is None
+            or isinstance(notional, bool)
+            or not isinstance(notional, (int, float))
+            or not math.isfinite(notional)
+            or notional <= 0
+        ):
+            raise ValueError("Invalid dispatch provenance")
         with self.transaction():
             cursor = self._db.execute(
                 "UPDATE equity_v1_intents SET state='submitting' WHERE ref=? AND state='reserved'", (ref,)
             )
             if cursor.rowcount != 1:
                 raise ValueError("Intent already attempted or missing; do not resubmit")
-            if submitted_at is not None:
-                self._db.execute(
-                    "INSERT INTO equity_v1_dispatch VALUES(?,?,?)",
-                    (ref, submitted_at.astimezone(UTC).isoformat(), notional),
-                )
+            self._db.execute(
+                "INSERT INTO equity_v1_dispatch VALUES(?,?,?)",
+                (ref, submitted_at.astimezone(UTC).isoformat(), notional),
+            )
 
     def daily_usage(self, account: str, day: str) -> dict:
         requested = date.fromisoformat(day)
@@ -311,6 +303,13 @@ class EquityLedger:
                 self._db.executemany("INSERT INTO equity_v1_blind_holds VALUES(?,?,?)",
                                      [(account, symbol, seconds) for symbol, seconds in totals.items()])
         return totals
+
+    def blind_minutes(self, account: str) -> dict[str, float]:
+        """What is held without a signal or prices, and for how many session minutes, by the last check."""
+        held = self.inventory(account)
+        with self._lock:
+            rows = self._db.execute("SELECT symbol,seconds FROM equity_v1_blind_holds WHERE account=?", (account,)).fetchall()
+        return {row["symbol"]: row["seconds"] / 60 for row in rows if held.get(row["symbol"])}
 
     def observe(self, account: str, ref: str, order: BrokerOrder, *, observed_at: datetime) -> bool:
         """Record a broker order identified by our exact reference or its already bound id.

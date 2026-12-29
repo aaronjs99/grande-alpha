@@ -2,34 +2,19 @@
 
 Run commands from the repository root with `py -3.11 -m grande_alpha.cli` or
 `.\grande.ps1 cli`. The core command line does not import Qt. Use `--help` at each level for the
-complete option list. The six top-level groups are `broker`, `data`, `research`, `session`,
-`records`, and `config`.
+complete option list. The five top-level groups are `broker`, `data`, `research`, `session` and
+`records`.
 
 ## Configuration and secrets
 
-```powershell
-.\grande.ps1 cli config show
-.\grande.ps1 cli config upgrade
-```
-
-Reading a configuration path does not create or upgrade it, and a `--path` that does not exist is
-an error. `config show` lists saved preferences. Only `data.remote_market_data_enabled` currently
-changes behavior. Use `session status` for live connection and trading state.
-
-Settings are saved in named `data`, `strategy`, `execution`, `risk`, `storage`, and `desktop`
-sections. A `broker` section saved by an older version is accepted and ignored. An existing flat file
-requires the explicit `config upgrade` command, which validates it and retains a timestamped
-backup before replacing it. Unknown sections and settings are rejected. Mixed execution
-limits live in a separately approved candidate file and require an explicit account, universe,
+The limits of a session live in a separately approved candidate file and require an explicit account, universe,
 financial caps, quote freshness, and loss-recovery policy. The mixed candidate template has no
-dollar defaults. Saved `risk.default_max_*` preferences are unfilled in a new installation and
-never grant live limits; existing saved values remain readable but are not execution authority.
-The desktop edits a chosen candidate copy and requires review before Start.
+dollar defaults. The desktop saves its limits in one file, `session-candidate.json`, and requires review before
+Start.
 Never store an API key, OAuth token, or account password in configuration or the repository.
-Settings reads and explicit upgrades reject duplicate JSON fields and nonfinite values;
+Candidate, research-input and manifest files must not hold duplicate JSON fields or nonfinite values;
 UTF-8 files with or without a byte-order mark, and UTF-16 files with one (as written by Windows
-PowerShell's `>`), are accepted. Candidate, research-input and manifest files follow the same rules.
-Ambiguous existing files remain untouched.
+PowerShell's `>`), are accepted.
 
 The Alpha Vantage key can be stored with a hidden prompt:
 
@@ -46,7 +31,7 @@ symbols also get a turn. This is a local safeguard, not a provider guarantee. Ex
 consensus must be captured before the announcement; old post-event estimates cannot be relabeled as pre-event evidence.
 
 `data earnings add-report` enters a published report for a live session, from the estimate, result and prices
-that sessions have saved; see [single stocks](USER_GUIDE.md#broker-session). `--database` is needed only if the
+that sessions have saved; see [single stocks](USER_GUIDE.md#single-stocks). `--database` is needed only if the
 session uses another earnings database than the one that the desktop suggests.
 
 `broker forget` removes the stored Robinhood sign-in from this computer and reports whether there
@@ -140,11 +125,12 @@ replaces an existing one. The report is printed first; a failed save still exits
 Options, dividends and wash sales are not included; this is not a tax record. Robinhood does not
 document the export's codes, so compare the open positions it lists with your account.
 
-`research sandbox run --no-save` skips the records database entirely. Missing sandbox settings
-use defaults; an existing invalid `sandbox_config.json` reports an error and keeps the file
-intact. Correct or explicitly replace that file before retrying; invalid input never silently
-selects a different strategy. Counts require integers, switches require booleans, and numeric
-settings must be finite.
+`research sandbox run` uses made-up prices by default; `--source csv` reads a local file. `--source alpaca` downloads once and
+needs `--allow-market-data`. `remote` and `full-daily` read Yahoo's
+unsupported service and also need `--acknowledge-community-data`. `--no-save` skips the records database.
+Missing sandbox settings use defaults. An invalid `sandbox_config.json` is refused and left as it is, never replaced by another
+rule. Counts must be integers, switches true or false, and numbers finite.
+
 The separate `grande_alpha.research.agent_mcp` module is a local stdio research interface, not a
 broker session runner. It cannot place orders or grant authority and needs explicit per-worker-session
 enablement in the desktop or `research mcp enable` CLI command. Configure the compatible client
@@ -162,9 +148,9 @@ prints an incomplete, unapproved broker setup. The JSON contains only the signal
 
 ```powershell
 .\grande.ps1 cli research strategies list
-.\grande.ps1 cli research strategies profile ema_momentum --interval 1m | Out-File -Encoding utf8 -NoClobber .\ema-1m.json
-.\grande.ps1 cli research sandbox run --source demo --days 2 --strategy-file .\ema-1m.json --no-save --json
-.\grande.ps1 cli session candidate-template --strategy-file .\ema-1m.json
+.\grande.ps1 cli research strategies profile opening_breakout --interval 1m | Out-File -Encoding utf8 -NoClobber .\breakout-1m.json
+.\grande.ps1 cli research sandbox run --source demo --days 2 --strategy-file .\breakout-1m.json --no-save --json
+.\grande.ps1 cli session candidate-template --strategy-file .\breakout-1m.json
 ```
 
 Use a matching 1m file for the next example, or generate a 5m profile for 5m data.
@@ -172,8 +158,8 @@ Omit `--strategy-file` on **compare** to test the catalog. Use `--interval quote
 `qqq_momentum`. Its historical inputs are sampled bar closes.
 
 ```powershell
-.\grande.ps1 cli research strategies compare --dataset .\history.json --strategy-file .\ema-1m.json
-.\grande.ps1 cli research sandbox run --source cache --dataset .\history.json --strategy-file .\ema-1m.json --no-save --json
+.\grande.ps1 cli research strategies compare --dataset .\history.json --strategy-file .\breakout-1m.json
+.\grande.ps1 cli research sandbox run --source cache --dataset .\history.json --strategy-file .\breakout-1m.json --no-save --json
 ```
 
 The following commands use the local worker. Start a new virtual session only when no
@@ -181,7 +167,7 @@ other session is active. `--source broker_quotes` requires an already connected 
 The demo can finish before Stop. Stop does not clear saved records.
 
 ```powershell
-.\grande.ps1 cli research paper start --source demo --strategy-file .\ema-1m.json --starting-cash 1000 --order-notional 100
+.\grande.ps1 cli research paper start --source demo --strategy-file .\breakout-1m.json --starting-cash 1000 --order-notional 100
 .\grande.ps1 cli research paper status
 .\grande.ps1 cli research paper stop
 ```
@@ -204,9 +190,10 @@ own account, symbols, limits, and earnings database, then review and approve the
 
 The runner requires `--candidate`, `--authorization`, and `--earnings-database`. It uses internal broker-quote and stored-earnings inputs;
 there is no manually refreshed research-file argument. `--poll-seconds` sets the time between
-strategy checks. The default is 5 seconds and the maximum is 360 seconds. For bar profiles
-the interval must also fit inside one bar. Start and resume refuse a longer interval.
-Version 2 setup files include `strategy`. Version 1 always means default rolling momentum.
+strategy checks. The default is 5 seconds and the maximum is 360 seconds. A rule that reads bars needs two
+checks in each bar: at most 30 seconds with 1-minute bars and 150 with 5-minute bars.
+Version 2 setup files include `strategy`, one of the [rules for real money](RESEARCH.md#strategy-comparison). Version 1
+always means the default rule, Recent move.
 Approvals from earlier rule revisions need a fresh review. First authorization displays the exact
 account, universe and limits and requires a typed phrase in an interactive terminal. It may be
 approved before the market opens. The command starts a user-owned hidden worker. Closing the
@@ -264,6 +251,8 @@ the new group help for less common research options.
 | `session run --mode attended --strategy etf` | Retired; there is no attended order route |
 | `session run --mode autonomous --strategy mixed` | `session run` with candidate, authorization, and earnings paths |
 | `session autonomous-template` | `session candidate-template` |
+| `config …` | Removed; give `--allow-market-data` for each download |
+| `data runtime-trace …`, `research qualification-check` | Removed |
 | `session authorization-revoke` | `session revoke` |
 | `session loss-recovery-ack` | `session recovery-ack` |
 | `engine stop` | `session stop` |

@@ -12,7 +12,6 @@ REQUIRED_TOOL_ARGUMENTS = {
     "get_equity_orders": frozenset({"account_number"}),
     "review_equity_order": frozenset({"account_number", "symbol", "side", "type", "market_hours", "time_in_force"}),
     "place_equity_order": frozenset({"account_number", "symbol", "side", "type", "market_hours", "time_in_force", "ref_id"}),
-    "cancel_equity_order": frozenset({"account_number", "order_id"}),
 }
 class BrokerContractError(RuntimeError):
     """Operator message using only fixed capability/argument names, never raw provider data."""

@@ -42,12 +42,15 @@ def _replace_permit(path: Path, value: dict) -> None:
 
 def _read_permit(path: Path) -> object:
     """Read the permit, waiting up to half a second for a program that holds the file on Windows."""
-    for _ in range(10):
-        try:
-            return load_json(path, max_bytes=32_768)
-        except PermissionError:
-            time.sleep(.05)
-    return load_json(path, max_bytes=32_768)
+    try:
+        for _ in range(10):
+            try:
+                return load_json(path, max_bytes=32_768)
+            except PermissionError:
+                time.sleep(.05)
+        return load_json(path, max_bytes=32_768)
+    except ValueError as error:
+        raise RuntimeError("The saved approval is damaged and allows nothing; review and approve again") from error
 
 
 def create_authorization(path: Path, account_number: str, scope_digest: str,
@@ -59,8 +62,11 @@ def create_authorization(path: Path, account_number: str, scope_digest: str,
     if not account_number.strip() or not scope_digest.strip():
         raise ValueError("Exact account and scope identity are required")
     if path.exists():
-        existing = load_json(path, max_bytes=32_768)
-        if existing.get("schema_version") == 2 and existing.get("revoked_at") is None:
+        try:
+            existing = load_json(path, max_bytes=32_768)
+        except ValueError:
+            existing = None  # A damaged one approves nothing.
+        if isinstance(existing, dict) and existing.get("schema_version") == 2 and existing.get("revoked_at") is None:
             raise RuntimeError("Revoke the current authorization before approving another scope")
         backup = path.with_name(f"{path.name}.{issued.strftime('%Y%m%dT%H%M%S%fZ')}.bak")
         if backup.exists():
@@ -72,7 +78,7 @@ def create_authorization(path: Path, account_number: str, scope_digest: str,
 
 
 def revoke_authorization(path: Path, *, now: datetime | None = None) -> None:
-    value = load_json(path, max_bytes=32_768)
+    value = _read_permit(path)
     if not isinstance(value, dict) or value.get("schema_version") != 2:
         raise RuntimeError("Only a version 2 authorization can be explicitly revoked here")
     if value.get("revoked_at") is not None:

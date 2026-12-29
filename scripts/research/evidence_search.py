@@ -5,15 +5,15 @@ from collections.abc import Iterable
 from dataclasses import replace
 from itertools import product
 
+from grande_alpha.research.bar_replay import SandboxReplayEngine
 from grande_alpha.research.evidence_contract import (
     SensitivityPoint,
     WalkForwardFold,
     WalkForwardResult,
 )
-from grande_alpha.research.evidence_replay import _run_replay, _sessions
+from grande_alpha.research.evidence_replay import _sessions
 from grande_alpha.research.historical import subset_sessions
 from grande_alpha.research.historical_models import HistoricalBundle
-from grande_alpha.research.sandbox import SandboxReplayRunner
 from grande_alpha.research.sandbox_models import SandboxConfig
 from grande_alpha.strategy.registry import STRATEGIES
 
@@ -55,11 +55,10 @@ def candidate_grid(base: SandboxConfig) -> list[SandboxConfig]:
 def parameter_sweep(
     bundle: HistoricalBundle,
     configs: Iterable[SandboxConfig],
-    replay_runner: SandboxReplayRunner | None = None,
 ) -> list[SensitivityPoint]:
     points = []
     for config in configs:
-        result = _run_replay(bundle, config, replay_runner)
+        result = SandboxReplayEngine(config).run(bundle)
         points.append(
             SensitivityPoint(
                 config.strategy_name,
@@ -91,7 +90,6 @@ def walk_forward(
     test_sessions: int = 5,
     step_sessions: int = 5,
     purge_sessions: int = 1,
-    replay_runner: SandboxReplayRunner | None = None,
 ) -> WalkForwardResult:
     names = sorted(_sessions(bundle))
     if len(names) < train_sessions + test_sessions:
@@ -108,15 +106,15 @@ def walk_forward(
         test_names = names[test_start : test_start + test_sessions]
         train_bundle = subset_sessions(bundle, train_names)
         test_bundle = subset_sessions(bundle, test_names)
-        # An early close can leave an hourly test block too short for a slow candidate.
+        # Missing bars can leave a test block too short for a slow candidate.
         usable = [config for config in candidates if len(test_bundle.frames) >= config.required_warmup + 3]
         scored = []
         for config in usable or candidates:
-            result = _run_replay(train_bundle, config, replay_runner)
+            result = SandboxReplayEngine(config).run(train_bundle)
             score = result.return_pct - 0.5 * result.max_drawdown_pct
             scored.append((score, config))
         _, selected = max(scored, key=lambda item: item[0])
-        test_result = _run_replay(test_bundle, selected, replay_runner)
+        test_result = SandboxReplayEngine(selected).run(test_bundle)
         folds.append(
             WalkForwardFold(
                 selected,

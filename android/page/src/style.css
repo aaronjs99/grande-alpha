@@ -1,239 +1,203 @@
-/* One line runs through every screen, and time always runs down it.
-   It is blue while GRANDE only watches, thick and violet while it holds something: green or red would read as a gain or a loss.
-   Gains and losses are never coloured; the sign says it. Text and columns are in rem, gaps in px: large text must not blow up the gaps.
-   The shell sets --top and --bot (system bars), main.js the size of 1 rem and .large. */
-:root{--bg:#EEF2F5;--face:#fff;--ink:#0E1F2E;--soft:#4A5E6E;--rule:#C5D0D8;--idle:#8295A3;--see:#1D5FC9;--hold:#6A4BC4;--go:#107A57;
---stop:#B02A47;--stop-ink:#A3253F;--warn:#724C05;--warn-bg:#FFF0CF;--warn-rule:#C99A3F;--paper:#D5E2F6;
---cond:sans-serif-condensed,"Roboto Condensed","Avenir Next Condensed","Bahnschrift SemiCondensed","Arial Narrow",sans-serif;
---sp:44px;--gut:16px;--top:0px;--bot:0px}
-[data-theme=dark]{--bg:#07101B;--face:#111E2C;--ink:#E9F0F5;--soft:#A3B5C3;--rule:#2A3E50;--idle:#6B8093;--see:#3E9BEA;--hold:#A88DF5;--go:#17805B;
---stop:#C2324F;--stop-ink:#FF91A9;--warn:#FFD27A;--warn-bg:#2B2315;--warn-rule:#9C7A35;--paper:#16304F;color-scheme:dark}
+/* The sky fills the screen. Words stand on it above, controls on the dark land below, and a sheet is the land rising.
+   Text is in rem, gaps in px: large text must not blow up the gaps. The shell sets --top, --bot, --left and --right (covered by the system),
+   the scripts the size of 1 rem, --high (the window) and the classes of the root: print, up (a sheet is open), over and below (more lies beyond that edge). */
+@font-face{font-family:Office;src:url({{font}}) format("woff2");font-weight:270 700}
+:root{--ink:#fff;--soft:#ffffffd9;--rule:#ffffff29;--edge:#ffffff59;--land:#070f21;--slip:#f0f1ee;--on-slip:#15264a;--gold:#ffe9bf;--gut:24px;--top:0px;--bot:0px;--left:0px;--right:0px;color-scheme:dark}
+.print{--in:36px;--gut:clamp(10px,4.6vmin,36px);--ink:#eceff4;--soft:#b9c3d6;--land:#1c2437}
+.print[data-theme=light]{--ink:#15264a;--soft:#3a4865;--rule:#15264a33;--edge:#15264a73;--land:#f0f1ee;--slip:#15264a;--on-slip:#f0f1ee;--gold:#15264a;color-scheme:light}
 *{box-sizing:border-box;margin:0}
-html{background:var(--bg);color:var(--ink);line-height:1.45;font-family:system-ui,sans-serif;-webkit-text-size-adjust:none;scroll-padding:min(6rem,25vh) 0 min(7rem,25vh)}
-body{overflow-wrap:break-word;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;font-variant-numeric:tabular-nums}
-ol,ul{list-style:none;padding:0}
-.nb,.name,.at{white-space:nowrap}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-:focus-visible{outline:3px solid var(--see);outline-offset:2px}
+html{background:#040817;-webkit-text-size-adjust:none;scroll-padding:calc(var(--top) + 110px) 0 calc(var(--bot) + 190px)}
+html:is(.up,.print){background:var(--land)}
+body{position:relative;isolation:isolate;min-height:var(--high,100vh);display:grid;grid-template-rows:auto 1fr auto;grid-template-columns:minmax(0,1fr);color:var(--ink);
+font:500 1.125rem/1.35 Office,system-ui,sans-serif;font-feature-settings:"lnum";overflow-wrap:break-word;padding:0 var(--right) 0 var(--left)}
+canvas{position:absolute;z-index:-1;left:0;top:0;width:100%}
+#sky,.first :is(h1,.say p,.foot){animation:dawn 1.8s ease-out}
+.first :is(h1,.say p,.foot){animation:dawn .5s 1.2s both}
+.first .say p{animation-delay:1.5s}
+.first .foot{animation-delay:1.8s}
+@keyframes dawn{from{opacity:0}}
+ul{list-style:none;padding:0}
+p{text-wrap:pretty}
+b{font-weight:700}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+:focus-visible{outline:2px solid;outline-offset:3px}
 h1:focus,h2:focus{outline:none}
-h1,h2,h3,.name,.halt,.at,.score b,.levels,#steps .dot,.bars b{font-family:var(--cond)}
-h1{font-size:2.125rem;line-height:1.06;letter-spacing:-.012em;font-weight:800;text-wrap:balance;margin:14px 0 8px}
-h2{font-size:1.25rem;line-height:1.2;font-weight:800;margin:32px 0 4px}
-h3{font-size:1.0625rem;margin:26px 0 -6px}
-p+p{margin-top:8px}
-section p a{display:inline-flex;align-items:center;min-height:48px;color:var(--ink)}
-svg{display:block;flex:none}
-.ico{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+a{color:inherit}
 
-/* The header scrolls away. What is being traded stays, under the phone's own status bar. */
-body::before{content:"";position:sticky;top:0;z-index:8;flex:none;height:var(--top);background:var(--bg)}
-header{display:flex;align-items:center;gap:8px;height:56px;padding:0 4px 0 var(--gut)}
-.name{font-size:1.0625rem;font-weight:800;margin-right:auto;overflow:hidden;text-overflow:ellipsis}
-.gear{display:grid;place-items:center;width:48px;height:48px;color:inherit}
-#top{position:sticky;top:var(--top);z-index:7;background:var(--bg)}
-#strip{display:flex;align-items:center;gap:12px;min-height:40px;padding:7px var(--gut);font-weight:600;font-size:.9375rem;line-height:1.3;border-block:1px solid var(--rule);background:var(--face)}
-#strip b{font-weight:800}
-#strip i{flex:none;width:13px;height:13px;border:2px solid currentColor;position:relative}
-#strip.live{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-#strip.live i{border-radius:50%;background:currentColor}
-#strip.live i::after{content:"";position:absolute;inset:-2px;border-radius:50%;border:2px solid;animation:beat 2.4s ease-out infinite}
-@keyframes beat{0%{opacity:.8}70%,100%{transform:scale(2.3);opacity:0}}
-#strip.paper{background:repeating-linear-gradient(135deg,var(--paper) 0 9px,var(--face) 9px 18px);border-color:var(--see)}
-#strip.paper span{background:var(--face);padding:1px 8px;margin-left:-6px;border-radius:5px}
-#strip.paper i{width:9px;height:17px;transform:skew(-18deg);background:var(--see);border:0;margin:0 2px}
-#strip.none i{border-radius:50%}
-#strip.warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn-rule)}
-#strip.warn i{width:17px;height:15px;border:0;margin:0 -2px;background:currentColor;clip-path:polygon(50% 0,100% 100%,0 100%)}
-#message>div{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;max-height:45vh;overflow:auto;margin:0;border-radius:0;box-shadow:0 8px 16px -10px #0008}
-#message p{flex:1 1 14rem}
-#message .btn{min-height:44px;padding:6px 14px;color:var(--ink)}
-/* In a low narrow window only the strip stays, in a very low one not even that. Else the tabs would cover a message. */
-@media(max-width:639px) and (max-height:26rem){#top{display:contents}#strip{position:sticky;top:var(--top);z-index:7}#message>div{max-height:none}}
-@media(max-width:639px) and (max-height:15rem){#strip{position:static}}
+/* What kind of moment this is, and STOP: always in sight */
+#top{grid-row:1;position:sticky;top:0;z-index:3;padding-top:var(--top)}
+header{display:flex;align-items:center;justify-content:space-between;min-height:62px;padding:8px 14px 0 var(--gut)}
+#strip{font-size:min(1.1875rem,27px);line-height:1.15;text-wrap:balance}
+#strip.warn{font-weight:700}
+.gear{flex:none;position:relative;display:grid;place-items:center;width:48px;height:48px}
+.gear svg{width:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+#message:not(:empty){display:flex;align-items:start;justify-content:space-between;gap:12px;padding:0 14px 6px var(--gut);font-weight:600}
+#message :is(p,summary){padding:11px 0}
+#message details{flex:1}
+#message details p{padding-top:0;font-weight:500}
+.close{flex:none;position:relative;width:48px;height:48px}
+.close::before{content:"×";font-size:1.75rem;font-weight:300;line-height:1}
+.dock{grid-row:3;position:sticky;bottom:0;z-index:4;display:flex;align-items:end;justify-content:space-between;gap:8px;padding:10px 20px calc(var(--bot) + 20px) 14px}
+.tabs{flex:1;max-width:30rem;display:flex;justify-content:space-between}
+.tabs a{flex:1 1 auto;display:grid;place-items:end center;position:relative;min-width:44px;height:58px;padding-bottom:10px;font-size:min(1.0625rem,5.3vw,21px);line-height:1.2;color:var(--soft);text-decoration:none}
+.tabs [aria-current]{color:var(--ink);font-weight:700}
+:is(.tabs a,.gear)[aria-current]::before{content:"";position:absolute;top:8px;left:calc(50% - 3.5px);width:7px;height:7px;border-radius:50%;background:var(--ink)}
+header .gear[aria-current]::before{top:38px}
+html:not(.print) [aria-current]::before{box-shadow:0 0 10px 3px #ffffff59}
+#stop{flex:none;position:relative;width:82px;height:82px;border-radius:9px 11px 8px 12px;background:#b01e28;color:#fff;font-size:22px;font-weight:700;letter-spacing:.02em;padding-bottom:2px}
+#stop::before{content:"";position:absolute;inset:5px;border:1.5px solid #ffffffd9;border-radius:6px 8px 5px 7px}
+/* What lies beyond an edge fades out there, and only then. */
+#top::before,.dock::before{content:"";position:absolute;z-index:-1;inset:0 0 -14px;background:linear-gradient(#0b1838 70%,transparent);opacity:0;transition:opacity .2s;pointer-events:none}
+.print #top::before{background:linear-gradient(var(--land) 70%,transparent)}
+.dock::before{inset:-52px 0 0;background:linear-gradient(transparent,var(--land) 60px)}
+.over #top::before,.below .dock::before{opacity:1}
 
-main{order:2;flex:1;width:100%;max-width:560px;margin:0 auto;padding-bottom:40px}
-section{padding:0 var(--gut)}
-section p,small,.at,.key,dt,.score,th{color:var(--soft)}
+/* One screen */
+main,#sheet{grid-row:2;grid-column:1;min-width:0}
+main section{height:100%;display:flex;flex-direction:column;padding:0 var(--gut)}
+.up main{display:none}
+.say{padding-top:22px;margin-bottom:min(110px,12vh);color:#fff}
+.print .say{padding:22px 18px 0}
+h1{font-weight:280;font-size:min(var(--size),(100vw - var(--left) - var(--right) - 2*var(--gut) - var(--in,0px))/(var(--n)*1.02));line-height:1.02;letter-spacing:-.026em;margin:0 0 15px -.03em;text-wrap:balance}
+/* Without a letter that goes below the line, that room is empty already. */
+.flat{margin-bottom:calc(23px - .2em)}
+h1 small{display:block;font-size:1.375rem;font-weight:500;letter-spacing:0;line-height:1.3;margin-left:1px;color:inherit}
+.say p{font-size:min(1.375rem,36px);line-height:1.28;text-wrap:balance}
+.say p+p{margin-top:.1rem}
+.say :is(p,small),#labels span{text-shadow:0 0 12px #15264ab3}
+.say .link{font-weight:500;margin:-8px 0;text-underline-offset:6px}
+.say i{font-style:normal;color:#9ccbf0}
+.foot{margin-top:auto;padding-top:14px}
+.print .foot{padding-top:18px}
+.foot>p{margin-bottom:12px}
+.scale{display:flex;justify-content:space-between;gap:12px;font-size:min(1rem,22px);line-height:1.15;color:var(--soft);margin-bottom:18px;text-align:center}
+.acts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px;font-size:min(1.25rem,33px)}
+.slip{display:inline-flex;align-items:center;justify-content:center;min-height:56px;padding:5px 22px 7px;border:1.5px solid transparent;border-radius:2px;background:var(--slip);color:var(--on-slip);font-size:min(1.25rem,33px);font-weight:650;line-height:1.1;text-decoration:none;transition:background-color .2s,color .2s}
+.warm{background:linear-gradient(#ffe9c2,#f6cf96)}
+.link{display:inline-flex;align-items:center;min-width:48px;min-height:48px;font-weight:600}
+.link,.pick button{text-decoration:underline 1px;text-underline-offset:7px}
+.slip:disabled{background:none;border-color:var(--edge);color:var(--soft)}
+.link:is(:disabled,[aria-disabled]){opacity:.5}
+:is(.slip,.link):not(:disabled):active{opacity:.7}
+#labels span{position:absolute;color:#fff;font-size:1rem;font-weight:600;line-height:1.2}
 
-/* Tabs and STOP. Nothing in this page ever covers them, not even a message in a low window. STOP takes a row of its own when the text is large. */
-.dock{order:3;position:sticky;bottom:0;z-index:8;display:flex;flex-wrap:wrap;gap:6px 8px;padding:6px 10px calc(var(--bot) + 6px) 6px;background:var(--face);border-top:1px solid var(--rule)}
-.tabs{flex:1000 1 13rem;display:flex}
-.dock a{flex:1 1 0;min-width:0;min-height:54px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;text-decoration:none;color:var(--soft);
-font-weight:500;font-size:min(.75rem,17px);line-height:1.1;border-radius:12px}
-.dock a[aria-current]{color:var(--ink);font-weight:700}
-[aria-current] .ico{stroke-width:2.8}
-.halt{flex:1 0 5rem;min-height:54px;border-radius:12px;border:2px solid var(--stop-ink);background:none;color:var(--stop-ink);font-size:min(1.3rem,28px);font-weight:800;cursor:pointer}
-.halt.on{background:var(--stop);border-color:var(--stop);color:#fff}
-.halt:active,.btn:active{opacity:.7}
-
-.split{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));column-gap:36px}
-.split>:empty{display:none}
-
-/* Notes: amber asks for something, blue explains */
-.note{border-left:4px solid var(--warn-rule);background:var(--warn-bg);padding:11px 14px;margin-top:14px;border-radius:0 8px 8px 0}
-h1+.note{margin-top:4px}
-.note+p{margin-top:12px}
-.note p,p.note{color:var(--warn)}
-.btns+:is(p,div){margin-top:16px}
-.calm,.virtual{border-color:var(--see);background:var(--face)}
-.calm p,p.virtual{color:var(--ink)}
-.small,small{font-size:.875rem;line-height:1.42}
-p.small{margin-top:10px}
-
-/* The line */
-.line{margin:16px calc(-1*var(--gut)) 0}
-.line>li{position:relative;display:grid;grid-template-columns:2.75rem var(--sp) minmax(0,1fr);padding:0 var(--gut) 0 10px}
-.at{line-height:1.5rem;text-align:right;font-weight:600}
-.tx{padding-bottom:14px}
-.tx>b{display:block;font-size:1.0625rem;line-height:1.5rem;font-weight:600}
-.tx p{font-size:.9375rem;line-height:1.42}
-.sp{position:relative;z-index:1;--mid:calc(.75rem - .5px)}
-.sp,.use i,.bars i,svg,#strip i{forced-color-adjust:none}
-.sp::before,.sp i,.dot,.now .dot::after{position:absolute}
-.sp::before{content:"";left:25.5px;top:var(--mid);bottom:calc(-1*var(--mid) - var(--skip,0px));width:3px;background:var(--see)}
-.idle .sp::before{background:var(--rule)}
-.hold .sp::before,.left .sp::before{background:var(--hold);left:22.5px;width:9px}
-.left .sp::before{background:none;border:solid var(--hold);border-width:0 2px}
-.todo .sp::before{background:repeating-linear-gradient(var(--idle) 0 3px,transparent 3px 8px);width:2px;left:26px}
-.end .sp::before{display:none}
-li:has(+.now) .sp::before{bottom:calc(-16px - var(--mid) - var(--skip,0px))}
-.sp i{right:calc(100% - 18px);height:2px;width:5px;background:var(--idle)}
-.sp .w{width:9px}
-.sp .b{width:13px;height:3px;background:var(--warn-rule)}
-.dot{left:20.5px;top:calc(var(--mid) - 6.5px);width:13px;height:13px;border-radius:50%;background:var(--see);box-shadow:0 0 0 3px var(--bg)}
-.dot.buy,.dot.sell{left:18.5px;top:calc(var(--mid) - 8.5px);width:17px;height:17px;background:var(--hold)}
-.dot.sell{background:var(--bg);border:4px solid var(--hold)}
-.dot.cap{left:16.5px;top:calc(var(--mid) - 2px);width:21px;height:4px;border-radius:0;background:var(--ink)}
-.dot.warn{background:var(--warn-rule);border-radius:2px;transform:rotate(45deg)}
-.dot.todo{background:var(--bg);border:2px solid var(--idle);box-shadow:none}
-.line>.now{background:var(--face);padding-top:14px;margin:2px 0 8px}
-.now .at{color:var(--ink);font-weight:800;font-size:1.125rem}
-.now .tx>b{font-size:1.1875rem}
-.now .dot{background:var(--ink);box-shadow:0 0 0 3px var(--face)}
-.key{display:flex;flex-wrap:wrap;gap:4px 18px;padding:12px 0;font-size:.875rem}
-.key span{display:flex;align-items:center;gap:8px}
-.key i{width:18px;height:3px;background:var(--see)}
-.key .tick{width:9px;height:2px;background:var(--idle)}
-.key .idle{background:var(--rule)}
-.key .hold,.key .left,.key .index{height:9px;background:var(--hold)}
-.key .left{background:none;border:solid var(--hold);border-width:2px 0}
-.key .mine{height:9px}
-.key .index{background:none;border:2px solid var(--soft)}
-
-/* Controls */
-.btns,.pick{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
-.btn,.pick button{min-height:48px;min-width:48px;padding:10px 18px;border-radius:12px;border:1px solid var(--idle);background:var(--face);color:var(--ink);font:inherit;font-weight:600;line-height:1.25;cursor:pointer;text-decoration:none;text-align:center}
-.now .btn{background:var(--bg)}
-.btn.go{background:var(--go);border-color:var(--go);color:#fff}
-.btn.bad{border-color:var(--stop-ink);color:var(--stop-ink)}
-.btn:is(:disabled,[aria-disabled]){background:none;border:1px dashed var(--idle);color:var(--soft);cursor:default}
-.pick button{padding:8px 13px;border-radius:9px;background:none;font-size:.9375rem}
-.pick [aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.f{margin-top:16px;padding:0;border:0;min-width:0}
-.f>label:not(.tick-box),legend{display:block;font-size:.9375rem;font-weight:600;margin-bottom:5px;padding:0}
-.f small{display:block;margin-top:5px}
-input,select{width:100%;min-height:48px;padding:10px 12px;border:1px solid var(--idle);border-radius:9px;background:var(--face);color:var(--ink);font:inherit;font-weight:500;font-size:1.0625rem}
-.now :is(input,select){background:var(--bg)}
-[aria-invalid=true]{border:2px solid var(--stop-ink)}
-.f .fault{color:var(--stop-ink);font-weight:600;font-size:.9375rem;margin-top:5px}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,7.75rem),1fr));gap:0 14px}
-.two .f{display:grid;grid-row:span 4;grid-template-rows:subgrid;align-content:start}
-.two label{align-self:end}
-.tick-box{display:flex;gap:12px;align-items:center;min-height:48px;padding:6px 0;line-height:1.35}
-.tick-box input{flex:none;width:24px;min-height:0;height:24px;margin:0;accent-color:var(--go)}
-.tick-box [aria-invalid]{outline:2px solid var(--stop-ink);outline-offset:2px}
-.digest{display:block;font-family:monospace;margin-top:4px;color:var(--ink)}
-.plainly:not(:empty),.big{color:var(--ink);font-size:1.0625rem;margin-top:18px}
-details{border-top:1px solid var(--rule);margin-top:14px}
-details+details{margin:0}
-summary{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:52px;padding:10px 0;font-weight:600;cursor:pointer}
-summary::after{content:"+";font:300 1.75rem/.8 system-ui;color:var(--soft)}
+/* The land has risen */
+#sheet section{margin-top:clamp(0px,(var(--high,100vh) - 420px)*.55,230px);padding:20px var(--gut) 28px;max-width:44rem}
+#sheet :is([data-k="today/resume"],[data-k="today/order"]){margin-top:clamp(0px,(var(--high,100vh) - 420px)*.3,230px)}
+.head{display:flex;justify-content:space-between;gap:20px}
+.head button{flex:none;align-self:start;justify-content:end}
+#sheet>section>*+*{margin-top:14px}
+h2{flex:1;text-wrap:balance;font-weight:290;font-size:min(2.5rem,12.8vw,56px);line-height:1.04;letter-spacing:-.02em}
+h3{font-size:1.125rem;font-weight:700;padding-top:12px}
+dl{font-size:min(1.125rem,9.8vw)}
+dl div,.rows a{display:flex;justify-content:space-between;gap:0 14px;padding:9px 0 10px;border-top:1px solid var(--rule)}
+dt,.rows span:not(:last-child){color:var(--soft)}
+dt{max-width:55%}
+dd{flex-shrink:9999}  /* The label gives way last. */
+dd,.rows b{margin-left:auto;text-wrap:balance;text-align:right;font-weight:650}
+.trouble{border-top:1px solid var(--rule);padding-top:12px}
+.trouble>*+*{margin-top:10px}
+details{border-top:1px solid var(--rule)}
+#message details{border:0}
+#sheet details+details{margin-top:0}
+summary{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:52px;font-weight:650;cursor:pointer}
+summary::after{content:"+";font-weight:300;font-size:1.75rem;line-height:1}
 [open]>summary::after{content:"−"}
 details>div{padding-bottom:16px}
-pre{white-space:pre-wrap;max-height:60vh;overflow:auto;margin-top:12px;padding:12px;font-size:.75rem;border:1px solid var(--rule);background:var(--face)}
-
-/* Terms, meters, tables */
-dl{margin-top:8px}
-dl+details{border:0;margin:0}
-dl div{display:flex;flex-wrap:wrap;gap:0 16px;padding:7px 0}
-dl div,th,td,.bars li{border-bottom:1px solid var(--rule)}
-dd{margin-left:auto;text-align:right;font-weight:600}
-.use li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 12px;margin:12px 0}
-.use b{font-weight:600}
-.use li>i{flex:0 0 100%;height:6px;margin-top:5px;border-radius:3px;overflow:hidden;background:var(--rule)}
-.use i i{display:block;height:100%;background:var(--ink)}
-.use .near i{background:var(--warn-rule)}
-table{border-collapse:collapse;width:100%;font-size:.875rem}
-th,td{text-align:right;padding:7px 0 7px 12px;vertical-align:top}
-th:first-child{text-align:left;padding-left:0;font-weight:600}
+details>div>*+*{margin-top:10px}
+table{border-collapse:collapse;width:100%;font-size:min(1rem,24px)}
+th,td{padding:8px 0 8px 12px;border-bottom:1px solid var(--rule);text-align:right;vertical-align:top;font-weight:500}
+th:first-child{text-align:left;padding-left:0}
 td:nth-child(2):not(:last-child),th:nth-child(2):not(:last-child){text-align:left}
+.bars tr:last-child :is(td,th){font-weight:700;border:0}
+.bars :is(td,th):nth-child(2){text-align:right!important}
+thead th{color:var(--soft)}
+.pick{display:flex;flex-wrap:wrap;gap:0 24px}
+.pick button{min-height:48px;min-width:48px;color:var(--soft);text-align:left}
+.pick [aria-pressed=true]{color:var(--ink);font-weight:700;text-decoration:underline 3px var(--gold)}
+pre{white-space:pre-wrap;max-height:60vh;overflow:auto;font-size:.75rem}
+.code{font-family:monospace;font-size:1rem}
 
-/* Paper: the virtual equity, and a slider that reads any moment of it */
-.plot{display:flex;height:180px;margin:22px 0 8px}
-.levels{position:relative;width:3.4rem;font-size:.8125rem}
-.levels span{position:absolute;right:8px;transform:translateY(-50%);color:var(--soft)}
-.curve{position:relative;flex:1}
-.curve svg{width:100%;height:100%;overflow:visible}
-.curve path{fill:none;stroke:var(--rule);vector-effect:non-scaling-stroke}
-.curve .start{stroke:var(--soft);stroke-width:1.5;stroke-dasharray:6 4}
-.curve .equity{stroke:var(--see);stroke-width:2.5;stroke-linejoin:round}
-.curve i{position:absolute;width:13px;height:13px;margin:-6.5px;border-radius:50%;background:var(--see);box-shadow:0 0 0 3px var(--bg)}
-.moment{appearance:none;min-height:44px;margin-left:calc(3.4rem - 12px);padding:0;border:0;background:none}
-.moment::-webkit-slider-runnable-track{height:2px;background:var(--idle)}
-.moment::-webkit-slider-thumb{appearance:none;width:24px;height:24px;margin-top:-11px;border-radius:50%;background:var(--see)}
+/* Fields */
+.f{border:0;padding:0;min-width:0}
+.f label:not(.tick){display:block;font-weight:600;text-wrap:balance}
+input,select{width:100%;min-height:48px;padding:6px 0 8px;border:0;border-bottom:1px solid var(--soft);border-radius:0;background:none;color:var(--ink);font:inherit;font-weight:500;font-size:1.375rem}
+[type=datetime-local]{font-size:min(1.375rem,6.4vw)}
+option{color:#15264a;background:#f0f1ee}
+small{display:block;font-size:1rem;color:var(--soft);margin-top:5px;text-wrap:balance}
+[aria-invalid=true],:is(input:not([type=checkbox]),select):focus-visible{border-bottom:3px solid var(--gold);padding-bottom:6px;outline:none}
+.fault{font-weight:700;margin-top:6px;color:var(--gold)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:16px 24px}
+.two .f{display:grid;grid-row:span 4;grid-template-rows:subgrid;align-content:start;gap:0}
+.two label{align-self:end}
+.tick{display:flex;gap:14px;align-items:center;min-height:56px}
+.tick small{margin-top:1px}
+.tick input{appearance:none;flex:none;display:grid;place-items:center;width:28px;min-height:0;height:28px;padding:0;border:1.5px solid;border-radius:2px}
+.tick :checked{background:var(--gold);border-color:var(--gold)}
+.tick :checked::before{content:"";width:14px;height:7px;margin-top:-5px;border:solid var(--on-slip);border-width:0 0 2.5px 2.5px;rotate:-45deg}
+/* The chosen rule is the one with the light */
+.tick [type=radio]{border-radius:50%}
+.tick [type=radio]::before{content:none}
+[data-k*=rule-]{padding:9px 0;line-height:1.25}
+[data-k*=rule-] b{color:var(--ink);font-size:1.375rem;font-weight:500}
+[data-k*=rule-]+details{margin:4px 0 12px 42px}
 
-/* Trades: the middle line is zero */
-.score{display:flex;flex-wrap:wrap;gap:8px 28px;margin:16px 0 4px;line-height:1.3}
-.score b{display:block;font-weight:800;font-size:2.25rem;line-height:1.1;color:var(--ink)}
-.score div{flex:1 1 8rem}
-.bars{margin-top:10px}
-.bars li{display:grid;grid-template-columns:4.7rem minmax(60px,1fr) repeat(2,3.6rem);column-gap:10px;align-items:center;min-height:52px}
-.bars b{text-align:right;font-weight:600}
-.bars b+b{color:var(--soft)}
-.zero{position:relative;align-self:stretch;min-height:36px;background:linear-gradient(var(--soft) 0 0) 50%/2px 100% no-repeat}
-.zero i{position:absolute;left:calc(50% + 2px);top:calc(50% - 11px);height:9px;min-width:3px;border-radius:0 4px 4px 0;background:var(--see)}
-.zero .index{top:calc(50% + 2px);background:none;border:2px solid var(--soft)}
-.zero .less{left:auto;right:calc(50% + 2px);border-radius:4px 0 0 4px}
+/* The word stands there pale and fills with light */
+.sign{max-width:30rem;display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;font-size:1.25rem;font-weight:600}
+.sign .slip{padding-inline:18px;min-height:52px}
+.word{position:relative;flex:1 1 8rem}
+.word :is(i,input){display:block;width:100%;min-height:52px;padding:10px 0 8px!important;border:0;border-bottom:2px solid var(--gold);font:inherit;font-weight:650;letter-spacing:.05em;line-height:30px}
+.word i{position:absolute;inset:0;border-color:transparent;opacity:.5;font-style:normal;color:var(--gold);pointer-events:none}
+.word s{visibility:hidden}
+.word input{text-transform:uppercase}
+.lit input{color:var(--gold);text-shadow:0 0 14px #ffd995b3}
 
-/* Setup: the steps sit on the line */
-.line#steps{--sp:48px;--skip:0px}
-#steps>li{grid-template-columns:var(--sp) minmax(0,1fr)}
-#steps .dot{left:14.5px;top:calc(var(--mid) - 12.5px);width:25px;height:25px;display:grid;place-items:center;font-weight:800;font-size:14px;color:var(--bg);background:var(--ink)}
-#steps .now .dot{box-shadow:0 0 0 3px var(--face)}
-#steps .todo .dot{color:var(--soft);background:var(--bg);border:2px solid var(--idle);box-shadow:none}
-#steps .sp::before{background-color:var(--ink)}
-#steps .todo .sp::before{background-color:transparent}
-#steps>li:last-child .sp::before{display:none}
-#steps h2{font-size:1.3125rem;line-height:1.5rem;margin:0}
-#steps .todo h2{color:var(--soft)}
-#steps .tx{padding-bottom:24px}
-#steps .tx>p{margin-top:6px}
-#steps .note{border-radius:8px;border-left-width:4px}
+/* The note */
+.facts{max-width:36rem;display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;font-size:1.1875rem;font-weight:600;line-height:1.2}
+.facts+p{margin:12px 0;font-size:1.1875rem;line-height:1.3;font-weight:550}
+.facts+p span{display:inline-block}
+.most{font-weight:700}
+.loss{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 16px;max-width:36rem;font-weight:700;margin-bottom:8px}
+.rows{margin-bottom:8px}
+.rows+.rows{margin-top:26px}
+.rows a{align-items:center;gap:12px;text-decoration:none;min-height:48px;font-size:min(1.1875rem,10.4vw)}
+.rows a::after{content:"";flex:none;width:8px;height:8px;margin:2px 3px 0 0;border:solid var(--soft);border-width:1.5px 1.5px 0 0;rotate:45deg}
+.rows span:last-child{flex:1}
+.rows :is(i,.open){font-style:normal;font-weight:500;color:var(--gold)}
+.loss span{flex:1 1 9rem}
 
-/* Large text: the time stands above the words, and the bars below the numbers */
-.large .line{--skip:1.5rem}
-.large .line>li{grid-template-columns:var(--sp) minmax(0,1fr)}
-.large .at{grid-column:2;text-align:left}
-.large .at~.sp{grid-area:2/1}
-.large .at~.tx{grid-column:2}
-.large table{overflow-wrap:anywhere}
-.large .bars li{grid-template-columns:1fr auto auto;padding:8px 0}
-.large .zero{grid-column:1/-1;order:4}
-
-/* Wide and landscape: STOP and the tabs on the left, facts beside the line */
-@media (min-width:640px){
-body{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto auto 1fr}
-body::before,header,#top,main{grid-column:2}
-main{max-width:1040px}
-.dock{grid-area:1/1/5;top:0;height:100vh;height:100dvh;flex-flow:column;width:100px;padding:calc(var(--top) + 6px) 6px calc(var(--bot) + 6px);border:0;border-right:1px solid var(--rule)}
-.tabs{flex:0 1 auto;flex-direction:column;min-height:0;overflow:auto}
-.dock a{flex:0 1 72px;min-height:48px}
-.halt{flex:0 0 54px;margin-top:auto}
+@media (max-width:379px){.say p{font-size:min(1.25rem,36px)}dl{font-size:min(1.0625rem,9.8vw)}.acts{gap:4px 16px}.acts :is(.slip,.link){font-size:1.125rem}.slip{padding-inline:15px}}
+@media (max-width:300px){.dock{gap:2px;padding-inline:6px}.tabs a{min-width:0;font-size:5.6vw}}
+/* A low window: the picture gives way. A phone on its side: the picture stands beside the words. */
+@media (max-height:700px){
+header{min-height:52px;padding-top:4px}
+.say{padding-top:4px;margin-bottom:60px}
+:has(>.foot .rows)>.say{margin-bottom:26px}
+.foot:has(.rows){padding-top:4px}
+.rows a{padding-block:7px 8px}
+.print .say{padding-top:12px}
+h1{zoom:.8}
+.dock{padding:4px 20px calc(var(--bot) + 12px) 14px}
 }
-
-/* While something is typed on a low screen, the keyboard leaves room for the field and STOP only */
-@media (max-height:480px){
-body:has(:is(input:not([type=checkbox],[type=range]),select):focus) .tabs{display:none}
-header{height:48px}
+@media (max-height:380px){html{scroll-padding:0 0 110px}#top{position:relative}.say{margin-bottom:20px}}
+@media (orientation:landscape) and (max-height:560px) and (min-width:480px){
+canvas{position:fixed;left:44%;width:56%;-webkit-mask:linear-gradient(90deg,transparent,#000 30%)}
+.print canvas{-webkit-mask:linear-gradient(90deg,transparent,#000 15px)}
+#labels span{position:fixed}
+html{background:var(--land)}
+#top::before{right:50%;background:linear-gradient(var(--land) 70%,transparent)}
+main,#sheet{width:46%}
+main section{padding-right:0}
+h1{zoom:.7}
+.scale{position:fixed;left:calc(44% + 40px);right:calc(var(--right) + 24px);bottom:calc(var(--bot) + 102px);margin:0;color:#fff}
+.scale :nth-child(2){margin-right:auto}
+.acts{gap:4px 16px}
+.slip{padding-inline:18px}
+.say,.print .say{margin-bottom:12px;padding:0;color:var(--ink)}
+.print .say :is(p,small){text-shadow:none}
+#sheet section[data-k]{margin-top:0;padding-top:4px}
 }
+@media (max-height:240px){h1{zoom:.5}}
+
 @media (prefers-reduced-motion:reduce){*,::before,::after{animation:none!important}}

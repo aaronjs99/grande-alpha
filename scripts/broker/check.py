@@ -159,7 +159,7 @@ async def _run() -> None:
     print(f"Positions returned: {result.position_count}")
     print(f"Orders returned (all states): {result.order_count}")
     print(f"Open orders: {result.open_order_count}")
-    print("Read-only boundary: ENFORCED (review/place/cancel blocked)")
+    print("Read-only boundary: ENFORCED (review/place blocked)")
     print(f"Write tools called: {result.write_tools_called}")
 
 

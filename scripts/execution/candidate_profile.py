@@ -8,11 +8,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from grande_alpha.configuration.atomic_files import write_text_atomic
-from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings import LIMITS, _number
 from grande_alpha.domain.loss_recovery import validate_recovery
 from grande_alpha.execution.equity_execution import EquityScope, symbol_valid
-from grande_alpha.strategy.mixed_portfolio import ETFS, AllocationPolicy
+from grande_alpha.strategy.base import SETTINGS
+from grande_alpha.strategy.mixed_portfolio import ETFS, MAX_WARMING_HOLD_MINUTES, AllocationPolicy
 from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, StrategyProfile, parse_strategy
 
 SESSION_FIELDS = (
@@ -29,6 +29,12 @@ SESSION_FIELDS = (
     ("max_spread_bps", "Maximum spread (basis points)", "number"),
     ("max_quote_age_seconds", "Maximum quote age (seconds)", "number"),
 )
+
+
+# The least and the most that anybody can mean, wherever the name stands: with less nothing could be sold any more, and more is a slip.
+USD, OTHER = (.01, 10_000_000), (0, 10_000)
+BOUNDS = {"max_spread_bps": (1, 1_000), "max_quote_age_seconds": (1, 300), "max_signal_age_seconds": (1, 300),
+          "max_orders": (1, 10_000), "max_orders_per_minute": (1, 60), "loss_recovery_delay": (1, 1_000)}
 
 
 def candidate_template() -> dict:
@@ -58,25 +64,34 @@ def example_candidate() -> dict:
     return document
 
 
-def load_candidate(path: Path) -> tuple[EquityScope, AllocationPolicy, dict, StrategyProfile]:
-    return validate_candidate(load_json(path, max_bytes=65_536))
-
-
 def candidate_strategy(value: dict) -> StrategyProfile:
     if value["schema_version"] == 1:
         return DEFAULT_LIVE_STRATEGY
     return parse_strategy(value["strategy"])
 
 
+def check_live_rule(strategy: StrategyProfile) -> None:
+    """Refuse a rule that past prices speak against, and one that wakes up after its holding was already sold."""
+    if not strategy.rule.live:
+        raise ValueError(f"{strategy.rule.label} is for paper and comparison only: {strategy.rule.paper_only}. "
+                         "Approve another rule, and it takes over what GRANDE holds")
+    # One bar of slack: the clock also counts from the last check of the day before to the close.
+    late = strategy.warmup_minutes + strategy.interval_seconds // 60 - MAX_WARMING_HOLD_MINUTES
+    if late > 0:  # Only the opening range can make a rule of a broker session wait this long.
+        raise ValueError(f"{SETTINGS['opening_range_minutes']}: enter at most {strategy.config.opening_range_minutes - late}. "
+                         f"A fund held overnight is sold after {MAX_WARMING_HOLD_MINUTES} minutes without a signal")
+
+
 def check_candidate_shape(value: dict) -> None:
-    """Drafts use the same exact schema, with unfilled fields left as null."""
+    """Drafts use the same exact schema, with unfilled fields left as null. The rule may be out of date: choose it again."""
     version = value.get("schema_version") if isinstance(value, dict) else None
     keys = {"schema_version", "scope", "allocation_policy", "earnings_thresholds"}
     if version == 2:
         keys.add("strategy")
     if type(version) is not int or version not in (1, 2) or set(value) != keys:
         raise ValueError("Use a complete GRANDE setup of schema version 1 or 2")
-    candidate_strategy(value)
+    if version == 2 and not (isinstance(value["strategy"], dict) and isinstance(value["strategy"].get("name"), str)):
+        raise ValueError("A strategy profile must be an object")
     scope_fields = {item.name for item in fields(EquityScope)}
     if not isinstance(value["scope"], dict) or set(value["scope"]) != scope_fields:
         raise ValueError("Every mixed execution scope field must be supplied")
@@ -89,21 +104,22 @@ def check_candidate_shape(value: dict) -> None:
 
 def validate_candidate(value: dict) -> tuple[EquityScope, AllocationPolicy, dict, StrategyProfile]:
     check_candidate_shape(value)
+    strategy = candidate_strategy(value)
+    check_live_rule(strategy)
     raw_scope = value["scope"]
-    try:
-        starts_at = datetime.fromisoformat(raw_scope["starts_at"])
-        expires_at = (datetime.fromisoformat(raw_scope["expires_at"])
-                      if raw_scope["expires_at"] is not None else None)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Scope start and expiry must be ISO 8601 timestamps") from exc
+    times = {"expires_at": None}
+    for key in ("starts_at", *(("expires_at",) if raw_scope["expires_at"] is not None else ())):
+        try:
+            times[key] = datetime.fromisoformat(raw_scope[key])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{key}: enter an ISO 8601 time") from exc
     symbols = raw_scope["allowed_symbols"]
     if not isinstance(symbols, list):
         raise ValueError("allowed_symbols must be an explicit JSON list")
     scope = EquityScope(**{
         **raw_scope,
         "allowed_symbols": tuple(symbols),
-        "starts_at": starts_at,
-        "expires_at": expires_at,
+        **times,
     })
     scope.validate()
     raw_policy = value["allocation_policy"]
@@ -112,7 +128,17 @@ def validate_candidate(value: dict) -> tuple[EquityScope, AllocationPolicy, dict
     thresholds = value["earnings_thresholds"]
     for name, threshold in thresholds.items():
         _number(threshold, name, positive=True)
-    return scope, policy, thresholds, candidate_strategy(value)
+    return scope, policy, thresholds, strategy
+
+
+def check_amounts(document: dict) -> None:
+    """Refuse numbers that nobody can mean, each by the name of its field; empty fields may stay so."""
+    labels = {key: label for key, label, _kind in SESSION_FIELDS}
+    for group, names in (("scope", labels), ("allocation_policy", {}), ("earnings_thresholds", {key: f"earnings {key}" for key in LIMITS})):
+        for key, value in document[group].items():
+            least, most = BOUNDS.get(key, USD if key.endswith("_usd") else OTHER)
+            if isinstance(value, (int, float)) and not least <= value <= most:
+                raise ValueError(f"{names.get(key, key)}: enter at {f'least {least:,}' if value < least else f'most {most:,}'}")
 
 
 def check_candidate_entries(document: dict) -> bool:
@@ -123,6 +149,9 @@ def check_candidate_entries(document: dict) -> bool:
         raise ValueError("Enter up to 100 unique stock / ETF symbols")
     if symbols == ["QQQ"]:
         raise ValueError("GRANDE only watches QQQ and never buys it, so nothing would ever be bought")
+    if scope["account_number"] and len(scope["account_number"]) <= 4:  # The screens name an account by its last four digits.
+        raise ValueError("Robinhood account number: enter the whole number")
+    check_amounts(document)
     validate_recovery(scope["loss_recovery_delay"], scope["loss_recovery_unit"])
     if (scope["starts_at"] and scope["expires_at"]
             and datetime.fromisoformat(scope["expires_at"]) <= datetime.fromisoformat(scope["starts_at"])):
@@ -150,13 +179,10 @@ def check_candidate_entries(document: dict) -> bool:
     return complete
 
 
-def save_candidate_document(target: Path, document: dict, *, source_path: Path | None = None,
-                            overwrite: bool = False) -> Path:
-    """Atomically save a draft or candidate without replacing its loaded source."""
+def save_candidate_document(target: Path, document: dict, *, overwrite: bool = False) -> Path:
+    """Save a draft or candidate whole or not at all, over another file only with `overwrite`."""
     check_candidate_shape(document)
     target = target.resolve()
-    if source_path is not None and target == source_path.resolve():
-        raise ValueError("Choose a new file; the loaded source is preserved")
     if target.exists() and (not overwrite or not target.is_file()):
         raise ValueError("Confirm replacement of the existing destination or choose a new file")
     text = json.dumps(document, indent=2, allow_nan=False) + "\n"

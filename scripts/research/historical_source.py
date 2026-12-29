@@ -193,18 +193,20 @@ def load_csv_history_bytes(
             if symbol not in series:
                 continue
             raw_time = str(normalized["timestamp"])
-            if raw_time.replace(".", "", 1).isdigit():
-                timestamp = datetime.fromtimestamp(float(raw_time), tz=UTC)
-            else:
-                timestamp = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
-                if require_offset and timestamp.utcoffset() is None:
-                    # Local time would give different bars on different computers.
-                    raise ValueError("CSV timestamps must include a UTC offset, e.g. 2026-01-06T14:30:00Z")
-                timestamp = timestamp.astimezone(UTC)
-            values = [float(normalized[name]) for name in ("open", "high", "low", "close")]
+            try:
+                given = (datetime.fromtimestamp(float(raw_time), tz=UTC) if raw_time.replace(".", "", 1).isdigit()
+                         else datetime.fromisoformat(raw_time.replace("Z", "+00:00")))
+                timestamp = given.astimezone(UTC)
+                values = [float(normalized[name]) for name in ("open", "high", "low", "close")]
+                volume = float(normalized.get("volume") or 0.0)
+            except (OverflowError, TypeError, ValueError) as error:
+                raise ValueError(f"Line {reader.line_num} of the CSV has no valid time or price") from error
+            if require_offset and given.utcoffset() is None:
+                # Local time would give different bars on different computers.
+                raise ValueError("CSV timestamps must include a UTC offset, e.g. 2026-01-06T14:30:00Z")
             if any(not math.isfinite(value) or value <= 0 for value in values):
                 continue
-            bar = Bar(symbol, timestamp, *values, 1, float(normalized.get("volume") or 0.0))
+            bar = Bar(symbol, timestamp, *values, 1, volume)
             first = seen.setdefault((symbol, timestamp), bar)
             if first != bar and repr(first) != repr(bar) and require_offset:  # Two NaN volumes are never equal.
                 # Keeping either row would let the order of the file decide the result.

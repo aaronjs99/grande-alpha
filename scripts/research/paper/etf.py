@@ -9,15 +9,18 @@ from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.market_models import Quote
 from grande_alpha.domain.policy import EASTERN, session_bounds
 from grande_alpha.research.agent_models import AgentDecision, AgentSettings, AssetClass, Instrument
+from grande_alpha.research.paper.ledger import demo_price
 from grande_alpha.strategy.stream import FUNDS, QuoteStream, market_direction
 
 SYMBOLS = ("QQQ", *FUNDS.values())
 DEMO_START = date(2026, 9, 23)
+DEMO_DAYS = 2  # The closing rules need the close of the day before.
+DEMO_MOVE = .0006  # Typical move of QQQ in a minute, 1.2% in a day
+DEMO_WALK = "112 QQQ"  # Of 200 walks, the one on which all rules come closest to their average result
 
 
 def demo_cycles(stream: QuoteStream) -> int:
-    # Two sessions let the closing rule observe yesterday's close.
-    return 2 * 390 * 60 // (stream.profile.interval_seconds or 60)
+    return DEMO_DAYS * 390 * 60 // (stream.profile.interval_seconds or 60)
 
 
 def demo_timestamps(stream: QuoteStream):
@@ -34,12 +37,11 @@ def demo_timestamps(stream: QuoteStream):
 
 
 def demo_quotes(now: datetime) -> dict[str, Quote]:
-    """Synthetic prices illustrate signal changes. They are never market history."""
+    """Made-up prices: random steps for QQQ, and three times each step for the funds."""
     opened, _ = session_bounds(now, "regular_hours")
-    minute = (now - opened).total_seconds() / 60
-    phase = (opened.date() - DEMO_START).days
-    move = .012 * math.sin(minute / 36 + phase) + .003 * math.sin(minute / 13)
-    prices = {"QQQ": 500 * (1 + move), "TQQQ": 75 * (1 + 3 * move), "SQQQ": 25 * (1 - 3 * move)}
+    step = (opened.date() - DEMO_START).days * 390 + int((now - opened).total_seconds() // 60)
+    prices = {name: demo_price(DEMO_WALK, step, start, DEMO_MOVE, times)
+              for name, start, times in (("QQQ", 500.0, 1), ("TQQQ", 75.0, 3), ("SQQQ", 25.0, -3))}
     return {name: Quote(name, mid * .9999, mid * 1.0001, mid, now, now, now)
             for name, mid in prices.items()}
 
@@ -69,7 +71,7 @@ def etf_decisions(stream: QuoteStream, quotes: dict[str, Quote], now: datetime,
     target = FUNDS.get(direction)
     reason = signal.reason if signal else "Waiting for a completed QQQ observation"
     context = {"regime": direction, "confidence": score, "strategy": stream.profile.name,
-               "as_of": stream.available_at.isoformat() if signal else None}
+               "as_of": (signal.timestamp + stream.step).isoformat() if signal else None}
     decisions = []
     for name in FUNDS.values():
         instrument = Instrument(AssetClass.EQUITY, name,

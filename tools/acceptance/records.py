@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.execution.candidate_profile import (
@@ -60,21 +57,18 @@ def check_inputs(directory: Path) -> None:
     save_candidate_document(source, draft)
     original = source.read_bytes()
     rejected(lambda: validate_candidate(draft))
-    rejected(lambda: save_candidate_document(source, draft, source_path=source, overwrite=True))
     edited = json.loads(original)
     edited["scope"]["max_order_usd"] = 10
-    save_candidate_document(directory / "edited.json", edited, source_path=source)
-    require(source.read_bytes() == original, "Editing a copy changed the source")
+    rejected(lambda: save_candidate_document(source, edited))
+    require(source.read_bytes() == original, "Saving replaced a file unasked")
     for text in ('{"scope":1,"scope":2}', '{"amount":NaN}'):
         invalid = directory / "invalid.json"
         invalid.write_text(text, encoding="utf-8")
         rejected(lambda path=invalid: load_json(path, max_bytes=65_536))
     from grande_alpha.data.dataset_manifest import load_manifest
-    from grande_alpha.interfaces.cli.runtime_trace_commands import _load_json_object
 
     manifest = directory / "manifest.json"
-    for load in (load_manifest, lambda path: _load_json_object(path, "manifest"),
-                 lambda path: load_json(path, max_bytes=65_536)):
+    for load in (load_manifest, lambda path: load_json(path, max_bytes=65_536)):
         # PowerShell 5.1 redirection writes UTF-16; Windows editors may add a UTF-8 mark.
         for encoding in ("utf-8", "utf-8-sig", "utf-16"):
             manifest.write_text('{"provider": "Fixture"}', encoding=encoding)
@@ -131,44 +125,15 @@ def check_records(directory: Path) -> None:
         legacy.close()
         audit.close()
 
-    from grande_alpha.interfaces.cli.config_cli import command_config_show, command_config_upgrade
-
-    absent = directory / "absent.json"
-    rejected(lambda: command_config_show(SimpleNamespace(path=absent, json=True, width=None)))
-    require(not absent.exists(), "Inspecting a missing configuration created it")
-
-    from grande_alpha.configuration.config import AppConfig, config_document, load_config, upgrade_config
-
-    # Older files carry broker flags that never did anything: they still load, unchanged on disk.
-    saved, retired = directory / "config.json", {"broker_connection_enabled": False, "live_trading_enabled": True}
-    current = config_document(AppConfig())
-    saved.write_text(json.dumps({**current, "broker": retired}), encoding="utf-8")
-    original = saved.read_bytes()
-    require("broker" not in current and config_document(load_config(saved)) == current, "A retired setting is still in use")
-    require(upgrade_config(saved) is None and saved.read_bytes() == original, "Reading older settings rewrote them")
-    with contextlib.redirect_stdout(io.StringIO()) as shown:
-        command_config_upgrade(SimpleNamespace(path=saved, json=False))
-    require("already current" in shown.getvalue(), "Upgrading a current configuration said that none exists")
-    for damaged in ({"live_trading_enabled": "yes"}, {"other": True}, []):
-        saved.write_text(json.dumps({**current, "broker": damaged}), encoding="utf-8")
-        rejected(lambda: load_config(saved))
-    saved.write_text(json.dumps({"cadence_version": 6, "poll_seconds": 2.0, **retired}), encoding="utf-8")
-    original = saved.read_bytes()
-    try:
-        load_config(saved)
-    except RuntimeError as error:
-        require("grande.ps1 cli config upgrade" in str(error), "The upgrade hint names a command that setup leaves off PATH")
-    require(upgrade_config(saved).read_bytes() == original and load_config(saved).data.poll_seconds == 2
-            and "broker" not in load_json(saved, max_bytes=65_536), "An old flat configuration did not upgrade")
-
     # A second losing day earns its own pause, and an acknowledgement given on that day holds.
     audit = AuditStore(directory / "pause.db")
     try:
-        for pnl in (0.0, 10 * 50.74 - 10 * 51.24):  # A loss of exactly $5, which binary numbers miss by a hair.
+        # A loss of exactly $5, which binary numbers miss by a hair. A price that recovers does not lift the stop.
+        for pnl, latched in ((0.0, False), (10 * 50.74 - 10 * 51.24, True), (-1.0, True)):
             exact = audit.record_mixed_daily_pnl(
                 "exact", "2026-11-04", pnl, 5.0, scope_digest="fixture", recovery_delay=None, recovery_unit="manual",
                 observed_at=datetime(2026, 11, 4, 17, tzinfo=UTC))
-        require(exact["loss_latched"], "A loss of exactly the limit did not stop buying")
+            require(exact["loss_latched"] is latched, f"The daily loss stop at $5 is wrong after a result of ${pnl:.2f}: {exact}")
 
         def paused(unit, delay, day, hour, pnl):
             return audit.record_mixed_daily_pnl(
@@ -194,7 +159,8 @@ def check_stop(directory: Path) -> None:
         fields = {"account": "fixture", "scope_digest": "fixture-scope", "candidate_path": "fixture.json",
                   "authorization_path": "fixture-permit.json", "earnings_database": "fixture.db"}
         # Six samples must fit in the 30-minute history warm-up.
-        rejected(lambda: control.review(**fields, poll_seconds=361))
+        for seconds in (361, .24, 0, True):
+            rejected(lambda seconds=seconds: control.review(**fields, poll_seconds=seconds))
         reviewed = control.review(**fields, poll_seconds=5)
         running = control.start(reviewed.scope_digest, expected_generation=reviewed.generation)
         permit = WorkerPermission(control, running.generation, lambda _scope: True)

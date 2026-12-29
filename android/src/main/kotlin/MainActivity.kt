@@ -22,10 +22,13 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.core.graphics.Insets
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.webkit.WebViewAssetLoader
@@ -42,8 +45,7 @@ private const val PAGE = "$ORIGIN/assets/index.html"
 /** GRANDE's page, and the answers that only Android knows. */
 class MainActivity : ComponentActivity() {
     private var web: WebView? = null
-    private var top = 0f
-    private var bottom = 0f
+    private var covered = Insets.NONE
     @Volatile private var signingIn = false
 
     private val back = object : OnBackPressedCallback(false) {
@@ -59,7 +61,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Light icons and no strip behind them, whatever the theme: the page begins with the night sky.
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         current = WeakReference(this)
         if (WebViewCompat.getCurrentWebViewPackage(this) != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             val frame = FrameLayout(this)
@@ -68,7 +71,12 @@ class MainActivity : ComponentActivity() {
             setContentView(frame)
             onBackPressedDispatcher.addCallback(this, back)
         } else {
-            setContentView(TextView(this).apply { setText(R.string.no_webview); setPadding(60, 300, 60, 60) })
+            setContentView(TextView(this).apply {
+                setText(R.string.no_webview)
+                setTextColor(Color.WHITE)
+                setBackgroundResource(R.color.night)
+                setPadding(60, 300, 60, 60)
+            })
         }
     }
 
@@ -81,8 +89,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        enableEdgeToEdge()
-        window.setBackgroundDrawableResource(R.color.background)
         tellDevice()
     }
 
@@ -152,7 +158,7 @@ class MainActivity : ComponentActivity() {
             val result = result(request.getString("operation"), request.getJSONObject("payload"))
             answer.put("ok", true).put("result", result)
         } catch (error: Exception) {
-            if (request.opt("operation") != "status") Log.w("GRANDE", "${request.opt("operation")} failed", error) // It fails every two seconds without a worker.
+            Log.w("GRANDE", "${request.opt("operation")} failed", error)
             answer.put("ok", false).put("error", error.reason)
         }
         return answer.toString()
@@ -161,24 +167,33 @@ class MainActivity : ComponentActivity() {
     private fun result(operation: String, payload: JSONObject): Any = when (operation) {
         "app_device" -> device()
         "app_battery_settings" -> JSONObject().also { openBatterySettings() }
+        "app_bars" -> JSONObject().also { runOnUiThread { darkenIcons(payload.getString("icons") == "dark") } }
         "app_notification_settings" -> JSONObject().also { runOnUiThread(::askForNotifications) }
         "app_licences" -> JSONObject().put("text", assets.open("licences.txt").reader().use { it.readText() })
         else -> JSONTokener(Engine.answer(this, operation, payload.toString())).nextValue()
     }
 
-    /** The page draws behind the bars and is told their heights; the keyboard and a camera at the side make it smaller. */
+    /** The page draws behind the bars and a camera, and is told how much they cover. Only the keyboard makes it smaller. */
     private fun fit(frame: View, insets: WindowInsetsCompat): WindowInsetsCompat {
         val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
         val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-        frame.setPadding(bars.left, 0, bars.right, keyboard)
-        top = bars.top / resources.displayMetrics.density
-        bottom = if (keyboard > 0) 0f else bars.bottom / resources.displayMetrics.density
+        frame.setPadding(0, 0, 0, keyboard)
+        covered = Insets.of(bars.left, bars.top, bars.right, if (keyboard > 0) 0 else bars.bottom)
         tellInsets()
         return WindowInsetsCompat.CONSUMED
     }
 
-    private fun tellInsets() = run("for (const [name, size] of [['--top', $top], ['--bot', $bottom]]) " +
-        "document.documentElement?.style.setProperty(name, size + 'px')")
+    private fun tellInsets() {
+        val sizes = with(covered) { mapOf("--top" to top, "--right" to right, "--bot" to bottom, "--left" to left) }
+            .mapValues { (_, pixels) -> "${pixels / resources.displayMetrics.density}px" }
+        run("for (const [name, size] of Object.entries(${JSONObject(sizes)})) document.documentElement?.style.setProperty(name, size)")
+    }
+
+    /** The clock and the gesture bar have to be readable on what the page has painted: light on the sky, dark on paper. */
+    private fun darkenIcons(dark: Boolean) = WindowCompat.getInsetsController(window, window.decorView).run {
+        isAppearanceLightStatusBars = dark
+        isAppearanceLightNavigationBars = dark
+    }
 
     /** Something that app_device tells may have changed. */
     private fun tellDevice() = run("dispatchEvent(new Event('grandedevice'))")
@@ -243,7 +258,7 @@ class MainActivity : ComponentActivity() {
         if (!signingIn) return
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         window.decorView.postDelayed({
-            if (signingIn) EngineService.alert(this, "Sign-in finished", "Tap to return to GRANDE Alpha.")
+            if (signingIn) EngineService.alert(this, "Sign-in finished", "Tap to return.")
         }, 2000)
     }
 

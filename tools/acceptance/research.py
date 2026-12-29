@@ -89,41 +89,38 @@ async def check_history(directory: Path) -> None:
     from grande_alpha.interfaces.cli.research_commands import _bundle_from_args
 
     config = SimpleNamespace(lookback_days=60, market_hours="regular_hours")
-    permission = SimpleNamespace(data=SimpleNamespace(remote_market_data_enabled=False))
     args = SimpleNamespace(source="alpaca", interval="1m", allow_market_data=False)
-    with patch("grande_alpha.interfaces.cli.research_commands.load_config", return_value=permission):
-        try:
-            await _bundle_from_args(args, config)
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError("CLI history ignored missing per-download permission")
-        args.allow_market_data = True
-        with patch("grande_alpha.research.alpaca_history.AlpacaHistoricalDataProvider", return_value=provider):
-            require((await _bundle_from_args(args, config)).dataset_hash == bundle.dataset_hash,
-                    "CLI Alpaca source did not return the selected history")
-        remote = SimpleNamespace(source="remote", interval="5m", allow_market_data=False, acknowledge_community_data=True)
-        fetched = []
+    try:
+        await _bundle_from_args(args, config)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("CLI history ignored missing per-download permission")
+    args.allow_market_data = True
+    with patch("grande_alpha.research.alpaca_history.AlpacaHistoricalDataProvider", return_value=provider):
+        require((await _bundle_from_args(args, config)).dataset_hash == bundle.dataset_hash,
+                "CLI Alpaca source did not return the selected history")
+    remote = SimpleNamespace(source="remote", interval="5m", allow_market_data=False, acknowledge_community_data=True)
+    fetched = []
 
-        async def fetch(_provider, *_args, **_options):
-            fetched.append(True)
-            return bundle
+    async def fetch(_provider, *_args, **_options):
+        fetched.append(True)
+        return bundle
 
-        with patch("grande_alpha.interfaces.cli.research_commands.HistoricalDataProvider.fetch", new=fetch):
-            for allowed, acknowledged in ((False, True), (True, False)):
-                remote.allow_market_data, remote.acknowledge_community_data = allowed, acknowledged
-                try:
-                    await _bundle_from_args(remote, config)
-                except RuntimeError as error:
-                    require(("--acknowledge-community-data" if allowed else "--allow-market-data") in str(error),
-                            "Community history refusal did not name the missing option")
-                else:
-                    raise AssertionError("Community history ignored a missing permission")
-            require(not fetched, "Refused community history was requested")
-            remote.acknowledge_community_data = True
-            require(await _bundle_from_args(remote, config) is bundle and fetched == [True],
-                    "Community history stayed unreachable with both options")
-    require(permission.data.remote_market_data_enabled is False, "History enabled global network permissions")
+    with patch("grande_alpha.interfaces.cli.research_commands.HistoricalDataProvider.fetch", new=fetch):
+        for allowed, acknowledged in ((False, True), (True, False)):
+            remote.allow_market_data, remote.acknowledge_community_data = allowed, acknowledged
+            try:
+                await _bundle_from_args(remote, config)
+            except RuntimeError as error:
+                require(("--acknowledge-community-data" if allowed else "--allow-market-data") in str(error),
+                        "Community history refusal did not name the missing option")
+            else:
+                raise AssertionError("Community history ignored a missing permission")
+        require(not fetched, "Refused community history was requested")
+        remote.acknowledge_community_data = True
+        require(await _bundle_from_args(remote, config) is bundle and fetched == [True],
+                "Community history stayed unreachable with both options")
 
 
 async def _paper_cadence(quote_seconds: int, slow_after: int = 0) -> list[str]:
@@ -132,9 +129,10 @@ async def _paper_cadence(quote_seconds: int, slow_after: int = 0) -> list[str]:
     from datetime import timedelta
 
     from grande_alpha.domain.market_models import Quote
-    from grande_alpha.research.agent_models import AgentSettings
+    from grande_alpha.research.agent_models import AgentDecision, AgentSettings, AssetClass, Instrument
     from grande_alpha.research.agent_runtime import AgentRuntime
     from grande_alpha.research.paper.ledger import PaperLedger
+    from grande_alpha.strategy.paper import limit_entries
 
     start = datetime(2026, 1, 6, 16, tzinfo=UTC)
     clock = [start]
@@ -155,12 +153,15 @@ async def _paper_cadence(quote_seconds: int, slow_after: int = 0) -> list[str]:
     runtime = AgentRuntime(equity_quotes=quotes, crypto_pairs=empty, crypto_quotes=empty,
                            connected=lambda: True, log=lambda *_a, **_k: None,
                            clock=lambda: clock[0], paper=ledger)
-    adaptive = AgentSettings(equity_symbols=("ABC",), paper_strategy="adaptive")
+    adaptive = AgentSettings(equity_symbols=("ABC",))
     rejected(lambda: runtime.start_paper(adaptive, "broker_quotes", 1000, 401))  # Above the exposure limit it would never buy.
     runtime.start_paper(adaptive, "broker_quotes", "17.15", "6.86")  # Exactly 40 %, the most that one entry may use.
     runtime._task.cancel()
     await asyncio.gather(runtime._task, return_exceptions=True)
     runtime.snapshot = replace(runtime.snapshot, running=True)
+    buys = [AgentDecision(Instrument(AssetClass.EQUITY, symbol), None, "buy", "", "") for symbol in ("TQQQ", "A", "SQQQ", "B", "C", "D")]
+    taken = limit_entries(buys, {"positions": {}, "pending": {}, "trade_cash": 10, "initial_cash": 1000, "max_drawdown_pct": 0})
+    require("".join(item.action[0] for item in taken) == "bbhbbh", f"Paper holds too much at once: {taken}")
     for _ in range(100):
         await runtime.cycle()
         clock[0] += timedelta(seconds=5)
@@ -212,7 +213,7 @@ async def _check_paper_ai(directory: Path) -> None:
     runtime = AgentRuntime(equity_quotes=quotes, crypto_pairs=pairs, crypto_quotes=lambda items: quotes([item.symbol for item in items]),
                            connected=lambda: True, log=lambda *_a, **_k: None, clock=lambda: clock[0],
                            analyst=OllamaAnalyst(client=client), sources=sources)
-    runtime.start_paper(AgentSettings(paper_strategy="adaptive", news_enabled=True, local_ai_enabled=True, local_ai_model="fixture",
+    runtime.start_paper(AgentSettings(news_enabled=True, local_ai_enabled=True, local_ai_model="fixture",
                                       research_brief="x" * 2000, crypto_brief="x" * 2000), "broker_quotes")
     runtime._task.cancel()
     await asyncio.gather(runtime._task, return_exceptions=True)
@@ -451,12 +452,13 @@ async def _check_replay(directory: Path) -> None:
         load_audited_csv_dataset,
         require_declared_interval,
     )
-    from grande_alpha.domain.market_models import Bar, Quote, Regime, Signal
+    from grande_alpha.domain.market_models import Bar, Regime, Signal
     from grande_alpha.domain.policy import market_session_allowed, session_bounds
     from grande_alpha.execution.candidate_execution import contract_from_config, size_entry
     from grande_alpha.persistence.store import AuditStore
     from grande_alpha.research.bar_replay import SandboxReplayEngine
-    from grande_alpha.research.evidence_statistics import random_entry_control
+    from grande_alpha.research.evidence_replay import can_signal
+    from grande_alpha.research.evidence_statistics import forced_flatten_count, random_entry_control
     from grande_alpha.research.historical import assess_quality
     from grande_alpha.research.historical_models import HistoricalBundle, ReplayFrame
     from grande_alpha.research.historical_source import (
@@ -466,8 +468,8 @@ async def _check_replay(directory: Path) -> None:
     )
     from grande_alpha.research.qualification_evidence import _validate_forward_frame
     from grande_alpha.research.research_service import run_evidence_lab
-    from grande_alpha.research.runtime_replay import RuntimeObservationReplayEngine
     from grande_alpha.research.sandbox_models import SandboxConfig
+    from grande_alpha.strategy.registry import STRATEGIES
 
     def bar(symbol, start, price, change):
         close = price * (1 + change)
@@ -487,7 +489,7 @@ async def _check_replay(directory: Path) -> None:
     bundle = HistoricalBundle(source="Fixture", downloaded_at=datetime.now(UTC), frames=frames, interval="1d",
                               dataset_hash=quality.dataset_hash, quality=quality)
     result = SandboxReplayEngine(SandboxConfig(trend_threshold_bps=1)).run(bundle)
-    require(result.round_trips > 0, "Default daily replay could never trade")
+    require(forced_flatten_count(result) == result.round_trips > 0, "Default daily replay could never trade, or its sales at the close are not counted")
     require(math.isclose(result.exposure_pct, 100 * result.round_trips / len(frames)),
             "Daily replay exposure ignored positions held from open to close")
     require(result.net_pnl != 0 and math.isclose(sum(result.daily_pnl.values()), result.net_pnl, abs_tol=1e-6),
@@ -496,20 +498,22 @@ async def _check_replay(directory: Path) -> None:
         run_evidence_lab(bundle, SandboxConfig(), None)
     except ValueError as error:
         require("intraday" in str(error), f"Daily bars reached the one-use holdout: {error}")
+    able = {name for name in STRATEGIES if can_signal(bundle, SandboxConfig(strategy_name=name))}
+    require(able == {"cash", "ema_momentum", "multi_horizon_trend"}, f"Other rules run on daily bars, although they need minutes: {able}")
     midnight = [replace(frame, start=frame.start - timedelta(hours=9, minutes=30)) for frame in frames]
     require_declared_interval(bundle)
     rejected(lambda: require_declared_interval(replace(bundle, frames=midnight)))
     carried = SandboxReplayEngine(SandboxConfig(trend_threshold_bps=1, force_flat_at_end=False)).run(bundle)
     require(math.isclose(carried.exposure_pct, 100 * sum(point.position_symbol is not None for point in carried.equity_curve) / len(frames)),
             "Daily replay exposure counted a session whose position was sold at its open")
-    # A warm-up longer than a five-session test block is refused before the one-use holdout is reserved.
+    # A rule that starts again every session and needs more bars than one has is refused before the one-use holdout is reserved.
     hourly = [ReplayFrame(start, *(bar(symbol, start, 100.0, 0.0) for symbol in ("QQQ", "TQQQ", "SQQQ")))
               for frame in frames for start in (frame.start + timedelta(hours=hour) for hour in range(7))]
     hourly = replace(bundle, frames=hourly, interval="60m", quality=assess_quality(hourly, "60m"))
     with (patch.object(HistoricalBundle, "evidence_provenance_eligible", True),
           patch("grande_alpha.research.research_service._quality_allows_holdout_reservation", return_value=True)):
-        rejected(lambda: run_evidence_lab(hourly, SandboxConfig(slow_ema=34, warmup_bars=36), None))
-        rejected(lambda: run_evidence_lab(hourly, SandboxConfig(), None), (AttributeError,))  # Reaches the reservation.
+        rejected(lambda: run_evidence_lab(hourly, SandboxConfig(), None))
+        rejected(lambda: run_evidence_lab(hourly, SandboxConfig(strategy_name="opening_breakout"), None), (AttributeError,))  # Reaches the reservation.
     # A rejected good-for-day order waits for a new delayed signal; a GTC order is retried next session.
     attempts = [len(SandboxReplayEngine(SandboxConfig(
         trend_threshold_bps=1, rejection_rate_pct=100, order_type="limit", latency_bars=2, initial_cash=5000,
@@ -560,13 +564,7 @@ async def _check_replay(directory: Path) -> None:
     cut = assess_quality([frame for index, frame in enumerate(demo.frames) if index % 390 not in {0, 389}], "1m")
     require((cut.missing_intervals, cut.complete_sessions) == (4, 0), f"Missing first and last bars were not counted: {cut}")
 
-    def quoted(frame):
-        at = frame.start + timedelta(minutes=1)
-        prices = {symbol: getattr(frame, symbol.lower()).close for symbol in ("QQQ", "TQQQ", "SQQQ")}
-        return replace(frame, causal_timestamp=at, stream_id="fixture", **{
-            f"{symbol.lower()}_quote": Quote(symbol, price * .9999, price * 1.0001, price, at, at, at) for symbol, price in prices.items()})
-
-    # Decisions are made at the end of a bar, at the same moments in both engines, also at a loss stop.
+    # Decisions are made at the end of a bar, also at a loss stop.
     class Steady:
         def reset(self):
             pass
@@ -591,13 +589,11 @@ async def _check_replay(directory: Path) -> None:
             replace(frame, **{name: replace(getattr(frame, name), start=frame.start) for name in ("qqq", "tqqq", "sqqq")})
             for frame in minutes[::5]], interval="5m"))
     require((closing.fills[-1].timestamp - opened).total_seconds() == 380 * 60, "The last ten minutes of a day started a bar late")
-    signals = tuple(Signal(Regime.BULLISH, 1, "fixture", timestamp=frame.start) for frame in minutes)
-    exact = RuntimeObservationReplayEngine(guarded).run_result(replace(demo, frames=[quoted(frame) for frame in minutes]), signals=signals)
-    moments = [[(fill.side, (fill.timestamp - opened).total_seconds() / 60) for fill in run.fills] for run in (plain, exact, coarse)]
-    require(moments[0] == moments[1] == [("buy", 5), ("sell", 51)] and moments[2][0] == ("buy", 15),
-            f"The replays trade at other moments than their decisions: {moments}")
+    moments = [[(fill.side, (fill.timestamp - opened).total_seconds() / 60) for fill in run.fills] for run in (plain, coarse)]
+    require(moments[0] == [("buy", 5), ("sell", 51)] and moments[1][0] == ("buy", 15),
+            f"The replay trades at other moments than its decisions: {moments}")
 
-    parts = RuntimeObservationReplayEngine(replace(brief, fill_fraction_pct=40)).run_result(replace(demo, frames=[quoted(frame) for frame in demo.frames]))
+    parts = SandboxReplayEngine(replace(brief, fill_fraction_pct=40)).run(demo)
     bought = sum(fill.side == "buy" for fill in parts.fills)
     require(0 < parts.round_trips == bought < len(parts.fills) - bought, "Partial sales of one position counted as several trades")
     shares = SandboxReplayEngine(replace(brief, fill_fraction_pct=50, order_type="limit", order_notional=300)).run(demo)
@@ -685,6 +681,26 @@ async def _check_sources() -> None:
             "The social search did not ask for each symbol separately")
 
 
+def _check_refusals(directory: Path) -> None:
+    """The command line says what is wrong with a file, not what Python made of it."""
+    from .daily import run_cli
+
+    compare = ("research", "strategies", "compare", "--dataset")
+    broken = []
+    for text in ("no JSON", "{}", '{"frames":[{"start":"yesterday"}]}', "[" * 200_000):
+        broken.append(directory / f"broken{len(broken)}.json")
+        broken[-1].write_text(text, encoding="utf-8")
+    prices = directory / "broken.csv"
+    prices.write_text("timestamp,symbol,open,high,low,close\n2026-01-06T14:30:00Z,QQQ,1,1,1,none\n", encoding="utf-8")
+    for command, words in (*(((*compare, str(path)), f"{path.name} is damaged or is not a GRANDE Alpha history file") for path in broken),
+                           ((*compare, str(directory / "none.json")), "none.json does not exist"),
+                           (("research", "sandbox", "run", "--source", "csv", "--csv", str(prices)), "Line 2 of the CSV has no valid"),
+                           (("research", "portfolio", "plan", "--input", str(broken[0])), "not valid JSON"),
+                           (("research", "sandbox", "run", "--source", "cache"), "needs --dataset")):
+        code, text = run_cli(directory, *command)
+        require(code == 2 and words in text and "Errno" not in text, f"Unclear refusal of {command[-1]}: {text}")
+
+
 async def check_research(directory: Path) -> None:
     # Quotes slower than the 5s poll, then slower than the 15s freshness limit while holding.
     require(await _paper_cadence(10) == ["buy", "sell"], "Paper orders never filled when a quote repeated between polls")
@@ -694,3 +710,4 @@ async def check_research(directory: Path) -> None:
     await _check_earnings(directory)
     await _check_replay(directory)
     await _check_sources()
+    await asyncio.to_thread(_check_refusals, directory)  # The command line starts an event loop of its own.

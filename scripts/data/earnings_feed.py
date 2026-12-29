@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 
+from grande_alpha.data.earnings import FIELDS, _screen
 from grande_alpha.domain.policy import EASTERN
 from grande_alpha.execution.equity_execution import symbol_valid
 
@@ -382,8 +383,6 @@ class EarningsObservationStore:
 
     def record_event(self, event: dict) -> None:
         """Keep only fully screened events bound to stored pre-announcement facts."""
-        from grande_alpha.data.earnings import FIELDS, _screen
-
         if not isinstance(event, dict) or set(event) != FIELDS or not self.verify_event(event):
             raise ValueError("Earnings event is incomplete or lacks point-in-time provider evidence")
         _screen(event, datetime.now(UTC), {"min_surprise_bps": 1, "min_momentum_bps": 1,

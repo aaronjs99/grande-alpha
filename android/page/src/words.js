@@ -1,44 +1,44 @@
-// ---------- The worker's codes in words ----------
-const CHECKS = {
-  NO_TICKET: "Nothing to buy or sell",
-  THESIS_NOT_VALID: "Entry skipped, research condition not met",
-  BELOW_MINIMUM: "No order, below the minimum size",
-  RISK_BLOCKED: "An order was held back",
-  RESPONSE_RECORDED: "Order sent",
-  WAITING_ON_ORDER: "Waiting for an open order to finish",
-  WAITING_ON_POSITION: "Waiting for a fill to appear in holdings",
-  WAITING_ON_DATA: "Waiting for newer market data",
-  HOLDING_WITHOUT_DATA: "Market data missing, holding, no new entries",
-  READ_UNAVAILABLE: "Robinhood did not answer, will retry",
-  BUSY: "A strategy check is already in progress",
-};
-const REASONS = {
-  MOVE_TURNED_AROUND: "the move it was bought for has turned around",
-  ETF_SIGNAL_UNQUALIFIED: "QQQ became too volatile for your limits, or its prices too old",
-  NO_ROOM_IN_LIMITS: "your limits left no room for it",
-  HOLDING_HORIZON_REACHED: "the longest holding time was reached",
-  DATA_UNAVAILABLE: "there were no usable prices for too long",
-  QUOTE_NOT_EXECUTABLE: "the quote was too old, or bid and ask too far apart",
-  ORDER_OR_DAILY_CAP: "the orders or the traded amount of the day are used up",
-  ORDER_RATE_LIMIT: "the orders per minute are used up",
-  PORTFOLIO_EXPOSURE_CAP: "the total exposure is used up",
-  DAILY_LOSS_STOP: "the daily loss stop is reached",
-  INSUFFICIENT_SETTLED_BUYING_POWER: "there is not enough free cash",
-  OPPOSING_LEVERAGED_POSITION: "the opposite fund is still held",
-  UNRESOLVED_ORDER: "an earlier order has no answer yet",
-};
-const why = reasons => (reasons || []).join("; ").replace(/[A-Z]+(_[A-Z]+)+/g, code => REASONS[code] || code.toLowerCase().replace(/_/g, " "));
-const said = check => `${CHECKS[check.status] || "Strategy check completed"}${check.reasons?.length ? `: ${why(check.reasons)}` : ""}`;
-/** How much a check held GRANDE back: "" not at all, "w" it waited, "b" it was blocked. */
-const weight = ({ status }) => /BLOCKED|UNAVAILABLE/.test(status) ? "b" : /WAITING|WITHOUT|NOT_VALID/.test(status) ? "w" : "";
-/** What the desktop adds to a check's result, for the owner of a phone. */
-const ADVICE = [
-  [/INSUFFICIENT_SETTLED_BUYING_POWER/, "Money in SGOV or BIL, or from a sale that has not settled, cannot be used."],
-  [/WAITING_ON_ORDER/, "If Robinhood asks you to approve this order, approve or cancel it in the Robinhood app: until it ends, GRANDE sends no other order, not even a sale. If you cancel it, GRANDE sends it again while it is still due; press STOP first to prevent that."],
+// ---------- Words that only the page needs ----------
+const CHANGED = "Changed. Review again.";
+/** What a text of the engine comes down to. The whole text stays one tap away, and a text that is not listed here is shown whole. */
+const BRIEF = [
+  [/^The approved time window has ended/, "Approved time is over"],
+  [/^The time window of this setup has ended/, "Time is over"],
+  [/^The approval was withdrawn|^Authorization has been revoked|^No saved approval|^The approval, its time/, "No valid approval"],
+  [/the reply was lost|answered the order with an error|^Outstanding order/, "One order has no answer"],
+  [/^Robinhood lists an open order/, "Foreign order open at Robinhood"],
+  [/^GRANDE still holds (\w+)/, "Setup does not allow held $1"],
+  [/^Robinhood account number: none/, "Wrong account number"],
+  [/^Live sessions need an active cash/, "Needs an active cash account"],
+  [/^Android's battery setting/, "Battery setting blocks GRANDE"],
+  [/^GRANDE's notifications are off/, "Alarms are off"],
+  [/^A saved live session is still/, "Resume or stop the live session first"],
+  [/engine did not start/, "Engine did not start"],
+  [/Try again in a (minute|moment)/, "Try again in a $1"],
+  [/^The Robinhood sign-in (ended|was removed)/, "Sign in again"],
+  [/^The live session is ending/, "Try again in a moment"],
+  [/^Broker connection|cannot be reached/, "Robinhood cannot be reached"],
+  [/changed (after|since) (the )?review|^The saved approval is for/, CHANGED],
+  [/still holds this account/, "Try again in 30 seconds"],
+  [/may still appear or fill|may be this one|differ from the recorded/, "Robinhood may have it"],
+  [/under a minute old/, "Wait one minute"],
+  [/^Broker orders and holdings could not be read/, "Could not read Robinhood"],
+  [/^Candidate file could not be read/, "Setup cannot be read"],
+  [/^The saved worker control record could not be read/, "Records unreadable"],
+  [/local records cannot be written/, "Phone storage is full"],
+  [/^No browser/, "No browser opened"],
+  [/^The sign-in port/, "Sign-in blocked by another app"],
+  [/^The sign-in could not be saved/, "Sign-in not saved"],
+  [/^This phone does not open/, "Open Android's battery settings"],
+  [/did not answer in time/, "No answer in time"],
+  [/^This page cannot reach/, "Close and open the app"],
 ];
-const advice = cycle => ADVICE.filter(([code]) => code.test([cycle.status, ...cycle.reasons || []])).map(([, text]) => text).join(" ");
+function brief(text) {
+  const [pattern, words] = BRIEF.find(([pattern]) => pattern.test(text)) || [];
+  return pattern && words.replace("$1", pattern.exec(text)[1]);
+}
 
-const ROBINHOOD = "Check your orders and holdings in the Robinhood app.";
-const ASLEEP = "With the screen off nothing may be sold either, not even to limit a loss.";
-const EDGE = "Ten years of past prices showed no clear advantage of the default rolling rule.";
-const ONE_DEVICE = "Only one device may trade an account at a time, and GRANDE cannot check this: stop it on your PC before you start it here.";
+const ROBINHOOD = "Look at your orders and holdings in the Robinhood app.";
+const EDGE = "No proven edge. Ten years of prices showed no clear advantage of its default rule, and no other rule has shown one.";
+const RISK = "TQQQ and SQQQ can lose all the money you put in. The loss stop only blocks buying, so a loss can grow past it.";
+const ONE_DEVICE = "Only one device may trade an account, and GRANDE cannot check this. Stop your PC first.", LOSE = "You can lose all of it.", KEEPS = "It cancels no order and does not sell.";

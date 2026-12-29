@@ -23,8 +23,6 @@ class VerifiedBrokerEligibility:
         if item.tradeable is not True:
             return False, False, None
         review = await self.broker.review_order(account_number, intent)
-        if review.intent != intent:
-            raise RuntimeError("Broker review did not bind the exact proposed ticket")
         if any(value not in (None, "", []) for value in review.checks.values()):  # {"alert": null} warns of nothing.
             # The checks are provider text and this message reaches worker status.
             raise TicketRefused("The broker's order review returned warnings")

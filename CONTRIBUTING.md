@@ -10,7 +10,7 @@ Thank you for helping improve GRANDE Alpha. Contributions are welcome through
 - Use the [private security process](SECURITY.md) for vulnerabilities.
 - Never post credentials, OAuth material, account identifiers, balances, positions, order details,
   broker receipts, tax records, licensed market data, or unreviewed diagnostics.
-- Keep research mode fully usable without a broker.
+- Keep research and the play-money demo fully usable without a broker.
 
 ## Development setup
 
@@ -58,8 +58,8 @@ shutdown reporting, history downloads and a paper session through local IPC. No 
 
 For UI changes, also exercise the supported portrait and landscape layouts and attach only redacted
 screenshots. For packaging changes, run `.\grande.ps1 build` and treat the result as an unsigned candidate. For changes in
-`android/`, run there `./gradlew assembleDebug lintDebug`, then `node page/test/page.js` (needs Node and Playwright with
-Chromium), and open the app in an emulator.
+`android/`, run there `./gradlew assembleDebug lintDebug`, then `node page/test/page.js` (needs Python 3, Node and
+Playwright with Chromium), and open the app in an emulator.
 
 ## Pull requests
 

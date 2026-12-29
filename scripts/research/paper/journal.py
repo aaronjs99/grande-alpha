@@ -97,6 +97,15 @@ def _payload_sql(maximum: int) -> str:
             "THEN payload END, length(CAST(payload AS BLOB))")
 
 
+def _history(points) -> list[dict]:
+    if not isinstance(points, list) or not all(isinstance(point, dict) for point in points):
+        raise ValueError("Paper journal equity history must be a list of points")
+    for point in points:
+        _timestamp(point.get("at"), "equity time")
+        _decimal(point.get("equity"), "equity")
+    return [{"at": point["at"], "equity": point["equity"]} for point in points]
+
+
 def _summary(raw: dict, session_id: str) -> dict:
     if _text(raw.get("session_id"), "session ID", 128) != session_id:
         raise ValueError("Paper journal session ID does not match its saved row")
@@ -115,7 +124,8 @@ def _summary(raw: dict, session_id: str) -> dict:
         raise ValueError("Paper journal virtual cash limits are inconsistent")
     result = {"session_id": session_id, "source": source, "created_at": created, "observed_at": observed,
               **{name: raw[name] for name in ("initial_cash", "cash", "trade_cash", "realized_pnl")},
-              "fill_count": _integer(raw.get("fill_count"), "fill count"), "limitations": LIMITATIONS[source]}
+              "fill_count": _integer(raw.get("fill_count"), "fill count"), "limitations": LIMITATIONS[source],
+              "equity_history": _history(raw.get("equity_history", []))}
     strategy = raw.get("strategy")
     if isinstance(strategy, dict) and strategy.get("paper_strategy") == "etf":
         # Historical profiles remain readable after a rule is retired. No saved

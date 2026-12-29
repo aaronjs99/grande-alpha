@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
 from grande_alpha.broker.base import LocalBrokerError, TicketRefused, order_is_terminal
+from grande_alpha.data.earnings import _number, _time
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
@@ -32,6 +33,7 @@ from grande_alpha.execution.equity_execution import (
 )
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
 from grande_alpha.strategy.mixed_portfolio import (
+    ETFS,
     RESIDUE_USD,
     AllocationPolicy,
     blind_hold_limit,
@@ -50,7 +52,7 @@ OWN_BUY_BLOCKS = {"ALLOCATION_ENVELOPE", "QUOTE_NOT_EXECUTABLE", "INSTRUMENT_NOT
 
 
 # Raise this when the live rule changes: an approval holds only for the rule it was given for.
-RULE_VERSION = 3
+RULE_VERSION = 4
 
 
 def mixed_candidate_digest(scope: EquityScope, policy: AllocationPolicy, earnings_thresholds: dict,
@@ -92,8 +94,6 @@ async def run_cycles(
     Never renews authority, reconnects/retries broker writes, or installs a scheduler.
     The optional local reporter receives completed cycle results for status display only.
     """
-    from grande_alpha.data.earnings import _number
-
     _number(poll_seconds, "poll_seconds", positive=True)
     if max_cycles is not None and (type(max_cycles) is not int or max_cycles <= 0):
         raise ValueError("max_cycles must be a positive integer")
@@ -143,15 +143,14 @@ async def run_cycles(
             engine._check()
             result = await engine.cycle(snapshot["request"], snapshot["theses"])
             if cycle_reporter is not None:
-                cycle_reporter(result)
+                cycle_reporter(result | {"unsold": engine.unsold})
             count += 1
             if max_cycles is not None and count >= max_cycles:
                 return count
             # Observe revocation while idle too, without launching another process.
             await idle()
     finally:
-        # Revocation is automatic; cancellation remains a separate authorized action.
-        await engine.shutdown(cancel_open=False)
+        engine.shutdown()
 
 
 class MixedExecutionEngine:
@@ -177,6 +176,7 @@ class MixedExecutionEngine:
         self._exit_turns: dict[str, int] = {}  # The turn each exit last used; the lowest goes first.
         self._next_turn = itertools.count(1)
         self.spare_cash: float | None = None
+        self.unsold: dict[str, str] = {}  # What is held and could not be sold at the last check, and why. Only the status reads it.
         self.last_order: dict[str, str] | None = None
 
     def digest(self):
@@ -245,42 +245,14 @@ class MixedExecutionEngine:
         if lease_owner is not None:
             self.ledger.release_lease(self.scope.account_number, lease_owner)
 
-    async def shutdown(self, *, cancel_open: bool = True) -> dict:
-        """Revoke writes immediately, then cancel and verify only ledger-owned orders."""
+    def shutdown(self) -> None:
+        """Revoke writes, then record which orders have no known end. Nothing is cancelled at the broker."""
         authority_id = self.authority_id
-        owned = self.ledger.unresolved(self.scope.account_number)
         self.stop()
-        if not cancel_open:
-            remaining = sorted(row["ref"] for row in owned)
-            self.audit.receipt("mixed_shutdown", "Local authority stopped; broker order status unverified",
-                               {"authority_id": authority_id, "unresolved_refs": remaining},
-                               "critical" if remaining else "warning")
-            return {"authority_id": authority_id, "cancelled": [], "remaining": remaining,
-                    "broker_verified": False}
-        if not owned:
-            return {"authority_id": authority_id, "cancelled": [], "remaining": [],
-                    "broker_verified": False}
-        orders = await read_with_backoff(lambda: self.broker.get_orders(self.scope.account_number))
-        by_id = {order.order_id: order for order in orders}
-        cancelled = []
-        for row in owned:
-            order = by_id.get(row["order_id"])
-            if order is not None and not order_is_terminal(order):
-                accepted = await self.broker.cancel_order(self.scope.account_number, order.order_id)
-                if accepted is not True:
-                    raise RuntimeError("Broker did not explicitly accept cancellation of a Grande Alpha order")
-                cancelled.append(order.order_id)
-        refreshed = await read_with_backoff(lambda: self.broker.get_orders(self.scope.account_number))
-        remaining = sorted(order.order_id for order in refreshed
-                           if not order_is_terminal(order)
-                           and any(row["order_id"] == order.order_id for row in owned))
-        self.audit.receipt("mixed_shutdown", "Mixed authority revoked and owned orders checked",
-                           {"authority_id": authority_id, "cancelled": cancelled,
-                            "remaining": remaining}, "critical" if remaining else "warning")
-        if remaining:
-            raise RuntimeError("One or more Grande Alpha orders remain open after cancellation")
-        return {"authority_id": authority_id, "cancelled": cancelled, "remaining": remaining,
-                "broker_verified": True}
+        remaining = sorted(row["ref"] for row in self.ledger.unresolved(self.scope.account_number))
+        self.audit.receipt("mixed_shutdown", "Local authority stopped; broker order status unverified",
+                           {"authority_id": authority_id, "unresolved_refs": remaining},
+                           "critical" if remaining else "warning")
 
     def heartbeat(self) -> None:
         self._check()
@@ -315,13 +287,10 @@ class MixedExecutionEngine:
         """Return why a buy would leave the allocation envelope, using the plan's own midpoint marks."""
         if intent.side == "sell":
             return None
-        from grande_alpha.data.earnings import _time
-
         _, portfolio, positions, quotes, _ = snapshot
         values = {p.symbol: value for p in positions if (value := p.quantity*quotes[p.symbol].mid) > RESIDUE_USD}
         values[intent.symbol] = values.get(intent.symbol, 0)+intent.dollar_amount
-        etfs = {"TQQQ", "SQQQ"}
-        stocks = {s: v for s, v in values.items() if s not in etfs}
+        stocks = {s: v for s, v in values.items() if s not in ETFS}
         risk = {row["symbol"]: row for row in request["stock_risk"]}
         sectors = {}
         for symbol, value in stocks.items():
@@ -334,10 +303,10 @@ class MixedExecutionEngine:
             sectors[sector] = sectors.get(sector, 0)+value
         total = portfolio.total_value
         bounds = [(sum(values.values()), self.policy.max_invested_fraction),
-                  (sum(v*(3 if s in etfs else 1) for s, v in values.items()), self.policy.max_gross_leverage_proxy)]
+                  (sum(v*(3 if s in ETFS else 1) for s, v in values.items()), self.policy.max_gross_leverage_proxy)]
         # A holding that rose past its own limit bars only purchases that add to that limit.
-        if intent.symbol in etfs:
-            bounds += [(sum(v for s, v in values.items() if s in etfs), self.policy.max_etf_fraction)]
+        if intent.symbol in ETFS:
+            bounds += [(sum(v for s, v in values.items() if s in ETFS), self.policy.max_etf_fraction)]
         else:
             bounds += [(sum(stocks.values()), self.policy.max_stock_fraction),
                        (stocks[intent.symbol], self.policy.max_single_stock_fraction),
@@ -346,8 +315,8 @@ class MixedExecutionEngine:
 
     def cash_beyond_limits(self, portfolio) -> float:
         """Settled cash beyond the largest total holding plus one day's largest purchases, whose sale settles a day later."""
-        policy, funds = self.policy, {"TQQQ", "SQQQ"} & set(self.scope.allowed_symbols)
-        stocks = set(self.scope.allowed_symbols) - {"TQQQ", "SQQQ", "QQQ"}
+        policy, funds = self.policy, ETFS & set(self.scope.allowed_symbols)
+        stocks = set(self.scope.allowed_symbols) - ETFS - {"QQQ"}
         share = min(policy.max_invested_fraction, policy.max_etf_fraction*bool(funds) + policy.max_stock_fraction*bool(stocks))
         held = min(self.scope.max_exposure_usd, share*portfolio.total_value)
         bought = min(self.scope.max_daily_notional_usd, self.scope.max_orders*self.scope.max_order_usd)
@@ -506,8 +475,6 @@ class MixedExecutionEngine:
                                      "opened_at": opened[position.symbol], "thesis_valid": theses[position.symbol]})
         # Quotes are newer than the broker's total, so without spare cash the holdings can look worth more than it.
         data["capital_usd"] = max(portfolio.total_value, sum(row["market_value"] for row in data["holdings"]))
-        from grande_alpha.data.earnings import _time
-
         as_of = _time(data["earnings"]["as_of"], "as_of")
         age = (utc_now()-as_of).total_seconds()
         if age > self.scope.max_quote_age_seconds:
@@ -579,7 +546,6 @@ class MixedExecutionEngine:
                                  daily_notional=usage["notional"]+legacy["daily_notional"],
                                  daily_orders=usage["orders"]+legacy["submitted_orders"],
                                  daily_loss_latched=loss_stopped,
-                                 has_unresolved_orders=False,
                                  orders_last_minute=recent_orders)
         if not decision["allowed"]:
             raise _NotSent("RISK_BLOCKED", *decision["reasons"])
@@ -618,22 +584,27 @@ class MixedExecutionEngine:
                 # The first read of a long order history may take a minute; each broker call has its own shorter limit.
                 async with asyncio.timeout(120):
                     initial = await self._snapshot()
+                    before, self.unsold = self.unsold, {position.symbol: "" for position in initial[2]}  # Until this check gets as far as their prices.
                     self._plan(research_request, theses, initial)
                     # Freshness checks and allocation must survive a second broker snapshot.
                     snapshot = await self._snapshot()
                     allocation = self._plan(research_request, theses, snapshot)
                     self.spare_cash = self.cash_beyond_limits(snapshot[1])
                     account, _, positions, quotes, _ = snapshot
+                    self.unsold = {p.symbol: "QUOTE_NOT_EXECUTABLE" for p in positions if not self._can_mark([p], quotes)
+                                   and (p.symbol not in quotes or p.quantity*quotes[p.symbol].mid > RESIDUE_USD)}
                     reviews = [r for r in allocation["rebalance_reviews"] if r["review_rebalance"] and abs(r["delta_usd"]) > RESIDUE_USD]
                     reviews.sort(key=lambda r: r["symbol"])
                     sells = [r for r in reviews if r["delta_usd"] < 0]
                     sells.sort(key=lambda r: self._exit_turns.get(r["symbol"], 0))
+                    # A due sale that this check does not get to keeps its cause until it is tried again.
+                    self.unsold = {r["symbol"]: before[r["symbol"]] for r in sells if before.get(r["symbol"])} | self.unsold
                     blocked = [f"{symbol}: no usable quote" for symbol in _without_quote(positions, quotes)]
                     if blocked and not sells:
                         return {"status": "WAITING_ON_DATA", "submitted": False, "reasons": blocked}
                     if not reviews and allocation["held_without_data"]:
                         return {"status": "HOLDING_WITHOUT_DATA", "submitted": False, "reasons": [
-                            f"{symbol}: {int(minutes)} of {blind_hold_limit(research_request, symbol)} minutes"
+                            f"{symbol}: {int(minutes)} of {blind_hold_limit(research_request, symbol, minutes)} minutes"
                             for symbol, minutes in allocation["held_without_data"].items()]}
                     if not reviews:
                         return {"status": "NO_TICKET", "submitted": False,
@@ -649,9 +620,11 @@ class MixedExecutionEngine:
                         try:
                             intent, now, notional, quote = await self._approved_ticket(
                                 selected, snapshot, research_request, theses)
+                            self.unsold.pop(symbol, None)
                             break
                         except TicketRefused as refusal:
                             blocked.append(f"{symbol}: {refusal}")  # The next exit, or the next buy, may still go.
+                            reasons = [refusal]
                         except _NotSent as outcome:
                             reasons = outcome.result["reasons"] or [outcome.result["status"]]
                             # A blocked exit gives way only to another exit, and a buy only for a reason of its own.
@@ -664,6 +637,8 @@ class MixedExecutionEngine:
                                 if first:
                                     self._exit_turns[symbol] = turn
                                 return {"status": "RISK_BLOCKED", "submitted": False, "reasons": blocked}
+                        if sells:
+                            self.unsold[symbol] = "; ".join(map(str, reasons))
                     else:
                         return {"status": "RISK_BLOCKED", "submitted": False, "reasons": blocked}
                     ref = intent.ref_id

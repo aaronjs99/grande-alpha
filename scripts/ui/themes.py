@@ -1,111 +1,131 @@
-"""The one application stylesheet, written in light colors, and its dark counterpart."""
+"""The look of all windows: a few named colours, one typeface and one stylesheet."""
 
 from __future__ import annotations
 
+import contextlib
+import math
 import re
+import sys
+from importlib.resources import files
+from string import Template
 
-from PySide6.QtCore import QSettings
-from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QFormLayout, QTableWidget
+from PySide6.QtCore import QSettings, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QPalette
+from PySide6.QtWidgets import QApplication, QFormLayout
 
-# Every light color used by the stylesheet or by painted widgets, and its dark equivalent.
-DARK_COLORS = {
-    "#f1f3f5": "#0b1118", "#ffffff": "#14212c", "#27343e": "#e3ebf1",
-    "#19252e": "#eef3f7", "#5c6c77": "#9fb2c0", "#17242c": "#eef3f7",
-    "#825a12": "#ffd27a", "#fff5de": "#2b2315", "#d8b87b": "#6f5727",
-    "#e1e6e9": "#2b3c49", "#627580": "#a3b5c2", "#5f6f7a": "#a7b8c6",
-    "#1ca97a": "#40ce9b", "#425460": "#dbe5ed", "#dce3e7": "#314858",
-    "#e9f5f0": "#193c32", "#87c9ae": "#3c8065", "#f0f2f4": "#17232c",
-    "#929da4": "#899aa6", "#e2e7eb": "#293a47", "#deebe5": "#1b332c",
-    "#78938a": "#8cab9d", "#526771": "#b1c4d1", "#f8fafb": "#101b24",
-    "#d4dfe4": "#344957", "#43535f": "#c4d3de", "#edf0f2": "#263946",
-    "#e0f2eb": "#204d3e", "#f0f3f5": "#243642", "#5a6a75": "#a0b5c4",
-    "#edf1f3": "#15232d", "#bcc9cf": "#4c6779", "#e6ecef": "#344957",
-    "#e7ebee": "#344957", "#25323a": "#dce8f0", "#127350": "#40ce9b",
-    "#a83f57": "#ff91a9", "#8a6118": "#e9bd69", "#7652b4": "#b39ae0", "#566e7c": "#a8c3d4",
-    "#246b9b": "#65b9ff",
+# Paper by day, dyed paper in the dark, and the night over which the windows of real money stand in both.
+# Red belongs to STOP alone, and nothing is green: a gain and a loss look the same.
+COLORS = {
+    "light": {"paper": "#f0f1ee", "wash": "#e2e6e8", "ink": "#15264a", "quiet": "#4b5877", "faint": "#7f8799", "line": "#c5cbd3",
+              "gold": "#7d5310", "slip": "#15264a", "word": "#f0f1ee", "stop": "#b01e28"},
+    "dark": {"paper": "#1c2437", "wash": "#29344e", "ink": "#eff1f3", "quiet": "#b3bed3", "faint": "#7f8ba3", "line": "#3c4865",
+             "gold": "#ffdf9f", "slip": "#f0f1ee", "word": "#15264a", "stop": "#b01e28"},
 }
+COLORS["night"] = COLORS["dark"] | {"paper": "#0d1d38", "wash": "#1a2d4f", "line": "#33456a"}
 
+# Colours stand as $names; `stylesheet` fills them in.
 STYLESHEET = """
-QWidget { color: #27343e; font-family: 'Segoe UI', 'Arial'; font-size: 10pt; }
-QMainWindow, QDialog, QMessageBox, QScrollArea, QWidget#agentCanvas { background: #f1f3f5; }
+QWidget { color: $ink; font-family: $medium; font-size: 16px; }
+QMainWindow, QDialog, QMessageBox, QScrollArea { background: $paper; }
 QScrollArea { border: none; }
 QLabel { background: transparent; border: none; }
-QLabel:disabled { color: #929da4; }
-QToolTip { background: #ffffff; color: #27343e; border: 1px solid #d4dfe4; }
+QLabel:disabled { color: $faint; }
+QToolTip { background: $paper; color: $ink; border: 1px solid $line; padding: 6px 8px; font-size: 14px; }
 
-QMenuBar { background: #ffffff; border-bottom: 1px solid #dce3e7; padding: 2px 5px; }
-QMenuBar::item { background: transparent; padding: 6px 10px; border-radius: 4px; }
-QMenuBar::item:selected { background: #e9f5f0; }
-QMenu { background: #ffffff; border: 1px solid #d4dfe4; padding: 5px; }
-QMenu::item { padding: 7px 34px 7px 24px; border-radius: 4px; }
-QMenu::item:selected { background: #e0f2eb; }
-QMenu::item:disabled { color: #929da4; }
-QMenu::separator { height: 1px; background: #dce3e7; margin: 5px 8px; }
+QMenu { background: $paper; border: 1px solid $line; padding: 8px 0; }
+QMenu::item { padding: 8px 36px 8px 24px; }
+QMenu::item:selected { background: $wash; }
+QMenu::item:disabled { color: $faint; }
+QMenu::separator { height: 1px; background: $line; margin: 8px 24px; }
 
-QLabel#dashboardTitle { font-family: 'Menlo', 'Consolas', monospace; font-size: 20pt; font-weight: 800; color: #19252e; }
-QLabel#eyebrow { color: #5c6c77; font-family: 'Menlo', 'Consolas', monospace; font-size: 9pt; letter-spacing: 2px; }
-QLabel#sectionTitle { color: #5f6f7a; font-family: 'Menlo', 'Consolas', monospace; font-size: 10pt; font-weight: 600; letter-spacing: 2px; }
-QLabel#metricValue { font-family: 'Menlo', 'Consolas', monospace; font-size: 25pt; font-weight: 700; color: #17242c; }
-QLabel#metricCaption { color: #627580; font-size: 9pt; }
-QLabel#dialogTitle { font-size: 12pt; font-weight: 650; }
-QLabel#cardTitle { color: #627580; font-size: 9pt; }
-QLabel#cardValue { font-weight: 650; }
-QLabel#settingsDescription { color: #526771; }
-QLabel#deskHeartbeat { color: #127350; font-weight: 600; }
-QLabel#deskHeartbeat[attention="true"] { color: #825a12; }
-QLabel#validationWarning { color: #825a12; background: #fff5de; border: 1px solid #d8b87b; border-radius: 6px; padding: 8px; }
+QLabel#large { font-family: $light; font-size: 124px; }
+QLabel#line { font-size: 26px; }
+QLabel#mark { font-family: $bold; font-size: 18px; }
+QLabel#mark[attention="true"] { color: $gold; }
+QLabel#eyebrow, QLabel#factName, QLabel#settingsDescription, QLabel#chatSpeaker { color: $quiet; font-size: 14px; }
+QLabel#chatSpeaker { font-family: $bold; }
 
-QFrame#dashboardPanel, QFrame#card { background: #ffffff; border: 1px solid #e1e6e9; border-radius: 8px; }
-QGroupBox { background: #ffffff; border: 1px solid #dce3e7; border-radius: 7px; margin-top: 16px; padding: 16px; font-weight: 600; }
-QGroupBox::title { subcontrol-origin: margin; left: 14px; color: #526771; }
-QTabWidget::pane { border: 1px solid #d4dfe4; }
-QTabBar::tab { background: #ffffff; padding: 7px 14px; border: 2px solid transparent; }
-QTabBar::tab:selected { background: #e0f2eb; color: #127350; }
-QTabBar::tab:focus { border-color: #246b9b; }
+QTabBar { background: transparent; }
+QTabBar::tab { background: transparent; color: $quiet; padding: 8px 2px; margin-right: 28px; border-bottom: 2px solid transparent; }
+QTabBar::tab:selected { color: $ink; border-bottom-color: $ink; }
+QTabBar::tab:focus { background: $wash; }
 
-QPushButton { background: #ffffff; color: #425460; border: 1px solid #dce3e7; border-radius: 6px; padding: 9px 14px; font-size: 9pt; font-weight: 600; min-height: 18px; }
-QPushButton:hover, QPushButton:checked { background: #e9f5f0; border-color: #87c9ae; }
-QPushButton:focus { border: 2px solid #246b9b; padding: 8px 13px; }
-QPushButton:disabled { background: #f0f2f4; color: #929da4; border-color: #e2e7eb; }
-QPushButton#primary { background: #107a57; border-color: #107a57; color: white; }
-QPushButton#primary:focus { border-color: #17242c; }
-QPushButton#primary:disabled { background: #deebe5; color: #78938a; border-color: #deebe5; }
-QPushButton#stopAgent { border-color: #a83f57; color: #a83f57; }
-QPushButton#stopAgent:disabled { border-color: #e2e7eb; color: #929da4; }
-QPushButton#rangeButton { padding: 3px 8px; min-height: 15px; font-size: 8pt; }
+/* A button is an underlined word. One in a window may be the slip, and STOP is the seal. */
+QPushButton { background: transparent; border: none; border-bottom: 1px solid $ink; padding: 8px 0 5px; margin: 0 6px; }
+QPushButton:hover, QPushButton:checked { border-bottom-width: 2px; padding-bottom: 4px; }
+QPushButton:focus { background: $wash; border-bottom-width: 2px; padding-bottom: 4px; }
+QPushButton:disabled { color: $faint; border-bottom-color: $line; }
+QPushButton[first="true"] { margin-left: 0; }
+QPushButton#word { border-bottom-color: transparent; }
+QPushButton#word:hover, QPushButton#word:checked { border-bottom-color: $ink; }
+QPushButton#symbol { border: none; padding: 0; margin: 0; border-radius: 24px; }
+QPushButton#symbol:hover { background: $wash; }
+QPushButton#symbol:focus { background: $wash; border: 2px solid $ink; }
+QPushButton#primary { background: $slip; color: $word; border: 2px solid $slip; border-radius: 2px; padding: 12px 28px 13px; margin: 0; font-family: $bold; }
+QPushButton#primary:hover { background: $quiet; border-color: $quiet; }
+QPushButton#primary:focus { border-color: $gold; }
+QPushButton#primary:disabled { background: transparent; color: $faint; border-color: $line; }
+QPushButton#stopAgent { background: $stop; color: #ffffff; border: none; border-radius: 9px; padding: 0; margin: 0; min-width: 78px; min-height: 78px; font-family: $bold; font-size: ${seal}px; }
+QPushButton#stopAgent:hover, QPushButton#stopAgent:pressed { background: #8f1720; }
+QPushButton#stopAgent:disabled { background: $line; color: $quiet; }
 
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit { background: #f8fafb; border: 1px solid #d4dfe4; border-radius: 4px; padding: 7px; min-height: 20px; }
-QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled { background: #f0f2f4; color: #929da4; }
-QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus, QPlainTextEdit:focus, QTextEdit:focus { border-color: #246b9b; }
+QLineEdit, QComboBox, QAbstractSpinBox, QPlainTextEdit, QTextEdit { background: transparent; border: none; border-bottom: 1px solid $faint; padding: 7px 0; min-height: 22px; placeholder-text-color: $quiet; selection-background-color: $ink; selection-color: $paper; }
+QLineEdit:hover, QComboBox:hover, QAbstractSpinBox:hover { border-bottom-color: $ink; }
+QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus, QPlainTextEdit:focus, QTextEdit:focus { border-bottom: 2px solid $ink; padding-bottom: 6px; }
+QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled { color: $faint; border-bottom-color: $line; }
+QPlainTextEdit[readOnly="true"], QTextEdit[readOnly="true"] { border: none; padding: 7px 0; }
 QComboBox::drop-down, QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { border: none; background: transparent; width: 24px; }
 /* Triangles: a wedge that opens from the arrow's tip. */
-QComboBox::down-arrow, QAbstractSpinBox::down-arrow { width: 9px; height: 5px; background: qconicalgradient(cx: 0.5, cy: 1, angle: 0, stop: 0 transparent, stop: 0.175 transparent, stop: 0.18 #5a6a75, stop: 0.32 #5a6a75, stop: 0.325 transparent, stop: 1 transparent); }
-QAbstractSpinBox::up-arrow { width: 9px; height: 5px; background: qconicalgradient(cx: 0.5, cy: 0, angle: 180, stop: 0 transparent, stop: 0.175 transparent, stop: 0.18 #5a6a75, stop: 0.32 #5a6a75, stop: 0.325 transparent, stop: 1 transparent); }
-QComboBox QAbstractItemView { background: #ffffff; border: 1px solid #d4dfe4; outline: 0; selection-background-color: #e0f2eb; selection-color: #17242c; }
-QCheckBox { spacing: 8px; border: 1px solid transparent; }
-QCheckBox:focus { border-color: #246b9b; }
-QCheckBox::indicator:unchecked { background: #f8fafb; border: 1px solid #5f6f7a; border-radius: 3px; }
-QCheckBox::indicator:unchecked:disabled { background: #f0f2f4; border-color: #d4dfe4; }
+QComboBox::down-arrow, QAbstractSpinBox::down-arrow { width: 9px; height: 5px; background: qconicalgradient(cx: 0.5, cy: 1, angle: 0, stop: 0 transparent, stop: 0.175 transparent, stop: 0.18 $quiet, stop: 0.32 $quiet, stop: 0.325 transparent, stop: 1 transparent); }
+QAbstractSpinBox::up-arrow { width: 9px; height: 5px; background: qconicalgradient(cx: 0.5, cy: 0, angle: 180, stop: 0 transparent, stop: 0.175 transparent, stop: 0.18 $quiet, stop: 0.32 $quiet, stop: 0.325 transparent, stop: 1 transparent); }
+QComboBox QAbstractItemView { background: $paper; border: 1px solid $line; outline: 0; selection-background-color: $wash; selection-color: $ink; }
+QCheckBox, QRadioButton { spacing: 10px; padding: 4px 0; }
+QCheckBox:focus, QRadioButton:focus { background: $wash; }
+QCheckBox:disabled { color: $faint; }
+QRadioButton::indicator { width: 10px; height: 10px; padding: 3px; border: 1px solid $ink; border-radius: 9px; background-clip: content; background-origin: content; }
+QRadioButton::indicator:checked { background-color: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, stop: 0 $ink, stop: 0.85 $ink, stop: 1 transparent); }
+QCheckBox::indicator { width: 10px; height: 10px; padding: 3px; border: 1px solid $ink; background-clip: content; background-origin: content; }
+QCheckBox::indicator:checked { background-color: $ink; }
+QCheckBox::indicator:disabled { border-color: $line; }
+QCheckBox::indicator:checked:disabled { background-color: $faint; }
 
-QTableWidget { background: #ffffff; alternate-background-color: #f8fafb; color: #43535f; border: none; gridline-color: #edf0f2; selection-background-color: #e0f2eb; selection-color: #17242c; font-family: 'Menlo', 'Consolas', monospace; font-size: 9pt; }
-QTableWidget::item { padding: 8px 5px; border-bottom: 1px solid #f0f3f5; }
-QHeaderView::section { background: #f8fafb; color: #5a6a75; border: none; padding: 9px 5px; font-size: 8pt; }
-QScrollBar:vertical { background: #edf1f3; width: 8px; margin: 0; }
-QScrollBar::handle:vertical { background: #bcc9cf; min-height: 30px; border-radius: 4px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar:horizontal { background: #edf1f3; height: 8px; margin: 0; }
-QScrollBar::handle:horizontal { background: #bcc9cf; min-width: 30px; border-radius: 4px; }
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QTableWidget { background: transparent; border: none; gridline-color: transparent; selection-background-color: $wash; selection-color: $ink; font-size: 15px; }
+QTableWidget::item { padding: 8px 6px; border-bottom: 1px solid $line; }
+QHeaderView { background: transparent; }
+QHeaderView::section { background: $paper; color: $quiet; border: none; border-bottom: 1px solid $faint; padding: 8px 9px; font-size: 14px; }
+QListView, QTreeView, QFrame#frame { background: transparent; border: none; outline: 0; selection-background-color: $wash; selection-color: $ink; }
+QTreeView::item { padding: 6px 2px; }
+QToolButton { background: transparent; border: none; border-bottom: 1px solid $ink; padding: 8px 0 5px; margin-left: 12px; }
+QToolButton:focus { background: $wash; }
+QToolButton:disabled { color: $faint; border-bottom-color: $line; }
+QProgressBar { background: $line; border: none; max-height: 2px; }
+QProgressBar::chunk { background: $ink; }
+QScrollBar:vertical { background: transparent; width: 8px; margin: 0; }
+QScrollBar:horizontal { background: transparent; height: 8px; margin: 0; }
+QScrollBar::handle { background: $line; border: 2px solid $paper; }
+QScrollBar::handle:hover { background: $faint; }
+QScrollBar::handle:vertical { min-height: 32px; }
+QScrollBar::handle:horizontal { min-width: 32px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-
-QWidget#chatMessages, QWidget#chatMessageRow, QScrollArea#chatTranscript { background: transparent; border: none; }
-QLabel#chatTitle { font-size: 16pt; font-weight: 750; letter-spacing: 1px; }
-QLabel#chatSpeaker { font-size: 8pt; font-weight: 650; color: #5a6a75; }
-QLabel#chatEmpty { color: #5a6a75; padding: 12px; }
-QFrame#chatBubble { background: #f8fafb; border: 1px solid #e1e6e9; border-radius: 12px; }
-QFrame#chatBubble[speaker="user"] { background: #e0f2eb; border-color: #87c9ae; }
+QAbstractScrollArea::corner { background: transparent; border: none; }
 """
+# The packed typeface in three weights; the system's own faces stand in for letters that it lacks, or for all of it.
+FACES = {"light": "'Grande Light', 'Segoe UI Light', 'Segoe UI'", "medium": "'Grande Medium', 'Segoe UI'",
+         "bold": "'Grande Bold', 'Segoe UI Semibold', 'Segoe UI'"}
+
+
+def text_scale():
+    """How much larger Windows is asked to show text (Settings, Accessibility, Text size): 1 to 2.25."""
+    settings = QSettings(r"HKEY_CURRENT_USER\Software\Microsoft\Accessibility", QSettings.Format.NativeFormat)
+    return min(2.25, max(1, int(settings.value("TextScaleFactor", 100)) / 100)) if sys.platform == "win32" else 1
+
+
+def stylesheet(theme):
+    """The one stylesheet in the colours of a theme."""
+    larger = text_scale()
+    text = re.sub(r"(?<=font-size: )\d+", lambda size: str(round(int(size[0]) * larger)), STYLESHEET)
+    return Template(text).substitute(COLORS[theme] | FACES | {"seal": min(25, round(20 * larger))})  # STOP must fit its seal.
 
 
 def appearance_settings():
@@ -122,32 +142,64 @@ def current_theme():
     return (app.property("grandeTheme") if app else None) or "light"
 
 
-def color(value):
-    """The current theme's version of a light color."""
-    return DARK_COLORS.get(value, value) if current_theme() == "dark" else value
+def color(name):
+    """A named colour of the current theme."""
+    return COLORS[current_theme()][name]
+
+
+def load_fonts():
+    """Make the packed typeface known, once. Without it everything still works in the system's own."""
+    app = QApplication.instance()
+    if app.property("grandeFonts"):
+        return
+    app.setProperty("grandeFonts", True)
+    for weight in ("light", "medium", "bold"):
+        with contextlib.suppress(OSError):
+            QFontDatabase.addApplicationFontFromData(files("grande_alpha.assets").joinpath("fonts", f"{weight}.ttf").read_bytes())
+
+
+def large_font(text, width, height=None):
+    """The light face for the one large thing, as large as it fits into this room. Windows rounds the letters, so it measures twice."""
+    font, size = QFont(["Grande Light", "Segoe UI Light", "Segoe UI"]), 100
+    font.setPixelSize(size)
+    room = QFontMetricsF(font).size(0, text)  # With what the last letter reaches beyond its own width.
+    font.setPixelSize(max(14, int(min(math.inf if height is None else size * height / room.height(), size * width / max(1, room.width())))))
+    while font.pixelSize() > 14 and QFontMetricsF(font).size(0, text).width() > width:
+        font.setPixelSize(font.pixelSize() - 1)
+    return font
+
+
+def ink_below(font, text):
+    """From the top of a label to the lowest ink of its one line: below the line where a letter such as "g" hangs."""
+    metrics = QFontMetricsF(font)
+    return round(metrics.ascent() + max(0, metrics.tightBoundingRect(text).bottom()))
 
 
 def apply_application_theme(theme):
     if theme not in ("light", "dark"):
         raise ValueError("Unknown appearance theme")
     app = QApplication.instance()
+    load_fonts()
     app.setProperty("grandeTheme", theme)
     palette = QPalette(app.palette())
-    for role, value in {
-        "Window": "#f1f3f5", "WindowText": "#27343e", "Base": "#f8fafb",
-        "AlternateBase": "#ffffff", "Text": "#27343e", "Button": "#ffffff",
-        "ButtonText": "#425460", "Highlight": "#e0f2eb", "HighlightedText": "#17242c",
-        "ToolTipBase": "#ffffff", "ToolTipText": "#27343e", "Link": "#246b9b",
+    for role, name in {
+        "Window": "paper", "WindowText": "ink", "Base": "paper", "AlternateBase": "paper", "Text": "ink", "Button": "paper",
+        "ButtonText": "ink", "Highlight": "wash", "HighlightedText": "ink", "ToolTipBase": "paper", "ToolTipText": "ink",
+        "PlaceholderText": "quiet", "Link": "ink",
     }.items():
-        palette.setColor(getattr(QPalette.ColorRole, role), QColor(color(value)))
+        palette.setColor(getattr(QPalette.ColorRole, role), QColor(color(name)))
+    app.styleHints().setColorScheme(getattr(Qt.ColorScheme, theme.title()))  # The title bars of Windows follow.
     app.setPalette(palette)
-    app.setStyleSheet(re.sub(r"#[0-9a-f]{6}\b", lambda match: color(match.group()), STYLESHEET))
+    app.setStyleSheet(stylesheet(theme))
 
 
 def fit_screen(window, width, height):
-    """Open at this size, or smaller where the screen has no room for it and its title bar."""
-    room = window.screen().availableGeometry()
-    window.resize(min(width, room.width() - 20), min(height, room.height() - 50))
+    """Open at this size, roomier for larger text, but never larger than the screen leaves beside a title bar. So is its least size."""
+    room, larger = window.screen().availableGeometry().size() - QSize(20, 50), (1 + text_scale()) / 2
+    least = window.property("least") or window.minimumSize()
+    window.setProperty("least", least)
+    window.setMinimumSize((least * larger).boundedTo(room))
+    window.resize((QSize(width, height) * larger).boundedTo(room))
 
 
 def level_labels(form: QFormLayout, *, beside: bool) -> None:
@@ -158,9 +210,3 @@ def level_labels(form: QFormLayout, *, beside: bool) -> None:
             field.widget().ensurePolished()
             level = beside and not field.hasHeightForWidth()  # A text that wraps has no height of its own.
             label.widget().setMinimumHeight(field.sizeHint().height() if level else 0)
-
-
-def fill_width(table: QTableWidget, minimum: int) -> None:
-    """Give the first column whatever the others leave, so that the table ends where its frame does."""
-    rest = sum(table.columnWidth(column) for column in range(1, table.columnCount()))
-    table.setColumnWidth(0, max(minimum, table.viewport().width() - rest))

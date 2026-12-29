@@ -22,7 +22,7 @@ class ResearchHoldoutMethods:
                 ) VALUES(?,?,?,?,?)""",
                 [
                     (
-                        self._store._now().isoformat(),
+                        self._now().isoformat(),
                         dataset_hash,
                         str(trial["trial_fingerprint"]),
                         json.dumps(trial["config"], sort_keys=True, default=str),
@@ -121,7 +121,7 @@ class ResearchHoldoutMethods:
                         development_quality_json,holdout_quality_json,status
                     ) VALUES(?,?,?,?,?,?,?,?,?,?,'RESERVED')""",
                     (
-                        self._store._now().isoformat(),
+                        self._now().isoformat(),
                         dataset_hash,
                         development_hash,
                         holdout_hash,
@@ -158,7 +158,7 @@ class ResearchHoldoutMethods:
                 """UPDATE research_holdouts
                 SET status='EVALUATING',evaluation_started_at=?
                 WHERE id=? AND status='FROZEN' AND selected_fingerprint=?""",
-                (self._store._now().isoformat(), holdout_id, selected_fingerprint),
+                (self._now().isoformat(), holdout_id, selected_fingerprint),
             )
             if cursor.rowcount != 1:
                 raise ValueError("Final holdout is not frozen for this exact strategy")
@@ -177,7 +177,7 @@ class ResearchHoldoutMethods:
                 SET status='CONSUMED',consumed_at=?,metrics_json=?
                 WHERE id=? AND status='EVALUATING' AND selected_fingerprint=?""",
                 (
-                    self._store._now().isoformat(),
+                    self._now().isoformat(),
                     json.dumps(metrics, sort_keys=True, default=str),
                     holdout_id,
                     selected_fingerprint,

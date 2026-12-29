@@ -16,7 +16,7 @@ _RESPONSE_ERRORS = {
     "duplicate_fields": "response contains duplicate JSON fields",
     "response_shape": "response must contain only the requested decisions",
     "decision_fields": "a decision has missing or unexpected fields",
-    "instrument_keys": "response omitted, changed or duplicated an instrument",
+    "instrument_keys": "response omitted or changed an instrument",
     "invalid_action": "action must be buy, hold or exit",
     "invalid_reason": "reason must contain 1 to 500 characters",
     "citation_format": "source_ids must be a list of at most 10 article IDs",
@@ -86,23 +86,15 @@ def parse_decisions(payload: str, expected_keys: set[str], source_ids: dict[str,
         raise AnalystResponseError("response_shape")
     rows = data["decisions"]
     fields = {"action", "reason"} | ({"source_ids"} if source_ids is not None else set())
-    if isinstance(rows, dict):
-        if set(rows) != expected_keys:
-            raise AnalystResponseError("instrument_keys")
-        if any(not isinstance(item, dict) or set(item) != fields for item in rows.values()):
-            raise AnalystResponseError("decision_fields")
-        rows = [{"key": key, **item} for key, item in rows.items()]
-    elif not isinstance(rows, list):
+    if not isinstance(rows, dict):
         raise AnalystResponseError("response_shape")
-    # Retain the previous array protocol for existing clients, with the same
-    # independent validation as the constrained keyed-object protocol.
+    if set(rows) != expected_keys:
+        raise AnalystResponseError("instrument_keys")
     decisions: dict[str, tuple[str, str]] = {}
-    for item in rows:
-        if not isinstance(item, dict) or set(item) != fields | {"key"}:
+    for key, item in rows.items():
+        if not isinstance(item, dict) or set(item) != fields:
             raise AnalystResponseError("decision_fields")
-        key, action, reason = item["key"], item["action"], item["reason"]
-        if not isinstance(key, str) or key not in expected_keys or key in decisions:
-            raise AnalystResponseError("instrument_keys")
+        action, reason = item["action"], item["reason"]
         if action not in ("buy", "hold", "exit"):
             raise AnalystResponseError("invalid_action")
         if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
@@ -119,8 +111,6 @@ def parse_decisions(payload: str, expected_keys: set[str], source_ids: dict[str,
                 raise AnalystResponseError("missing_news_citation")
             reason += " · Sources: " + (", ".join(dict.fromkeys(citations)) or "none")
         decisions[key] = (action, reason.strip())
-    if set(decisions) != expected_keys:
-        raise AnalystResponseError("instrument_keys")
     return decisions
 
 

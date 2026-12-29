@@ -1,43 +1,54 @@
-// ---------- Trades: results after costs. The middle line is zero ----------
-let by = "month";
+// ---------- Trades: results after costs ----------
+let grouping = "month";
+const monthName = (group, parts) => date(Date.parse(`${group}-15T17:00Z`), NEW_YORK, { weekday: undefined, day: undefined, year: undefined, ...parts });
+/** The report by month, once it is there and has something to show. */
+const results = () => reports.month?.groups?.length ? reports.month : null;
+
+/** Why nobody can say whether there are results. */
+const unreadable = () => !day ? "GRANDE does not answer" : day.unread || !/^GRANDE has not recorded/.test(reports.month?.refused) && reports.month?.refused;
 
 function tradesPage() {
-  const heading = text => h`<h1 tabindex="-1">${text}</h1>`;
-  if (!day?.last_order_at || report?.groups?.length === 0) return h`${heading("No live result yet")}<p>${heldHere() && `GRANDE holds ${heldHere()}, bought for ${paid()}. `}When GRANDE has sold something for real money, this page shows what was left after costs, next to what the same money would have made in QQQ.</p>`;
-  if (!report?.totals) return h`${heading("Results after costs")}<p>${report ? sentence(report.refused) : "Reading GRANDE's records…"}</p>`;
+  const report = results();
+  if (unreadable()) return screen({ title: "Trades unreadable", lines: [holding()] });
+  if (!day.last_order_at || reports.month && !report) return screen({ title: "No result yet", lines: [holding()] });
+  if (!report) return screen({ title: "Reading" });
   const { totals, groups, notes } = report, compared = totals.qqq_pnl != null;
-  const reach = Math.max(.01, ...groups.flatMap(group => [Math.abs(group.realized_pnl), Math.abs(group.qqq_pnl || 0)]));
-  const bar = (value, kind) => !!value && h`<i class="${kind} ${value < 0 && "less"}" style="width:${Math.abs(value) / reach * 47}%"></i>`;
-  const name = group => by === "month" ? date(Date.parse(`${group}-15T17:00Z`), NEW_YORK, { weekday: undefined, day: undefined, year: "numeric" }) : group;
-  return h`${heading("Results after costs")}<p>GRANDE's own live orders, by its records on this phone.</p>
-    <div class="score"><div><b>${usd(totals.realized_pnl, true)}</b>GRANDE's trades</div>${compared && h`<div><b>${usd(totals.qqq_pnl, true)}</b>Same money in QQQ on the same days</div>`}</div>
-    ${!compared && h`<p>Holding QQQ is the simple alternative. For the comparison, GRANDE downloads daily prices once from Yahoo; your trades stay on this phone.</p>${row(button("compare", busy === "compare" ? "Downloading…" : "Download QQQ's prices and compare"))}`}
-    <div class="pick" role="group" aria-label="Group results by">${["month", "symbol", "year"].map(id => h`<button id="by-${id}" data-do="group" data-extra="${id}" aria-pressed="${by === id}">${capital(id)}</button>`)}</div>
-    ${compared && h`<div class="key"><span><i class="mine"></i>GRANDE</span><span><i class="index"></i>QQQ</span></div>`}
-    <ul class="bars">${groups.map(group => h`<li data-k="${group.group}"><span>${name(group.group)}</span><span class="zero" aria-hidden="true">${bar(group.realized_pnl, "mine")}${bar(group.qqq_pnl, "index")}</span>
-      <b><span class="sr">GRANDE </span>${usd(group.realized_pnl, true)}</b>${compared && h`<b><span class="sr">QQQ </span>${group.qqq_pnl == null ? "–" : usd(group.qqq_pnl, true)}</b>`}</li>`)}</ul>
-    <h2>How to read this</h2>${notes.map(text => h`<p>${text}</p>`)}`;
+  return screen({ title: usd(totals.realized_pnl, true), lines: ["GRANDE, after costs", compared && h`<i>${usd(totals.qqq_pnl, true)} the same money in QQQ</i>`, holding()],
+    acts: [!compared && button("compare", busy === "compare" ? "Loading" : "Compare with QQQ", { kind: "slip" })],
+    foot: h`<div class="scale"><span>${monthName(groups[0].group, { month: "short" })}</span><span>${!compared ? "Loads prices from Yahoo" : notes.some(note => /too few to judge/.test(note)) && "Too few trades to judge"}</span>
+      <span>${groups.length > 1 && monthName(groups[groups.length - 1].group, { month: "short" })}</span></div>`,
+    picture: `Results of ${count(groups.length, "month")}. The figures are under Details.` });
 }
 
-// ---------- Settings and help ----------
-const HELP = [
-  ["What does STOP do?", `It blocks new orders at once and ends a paper run. It cancels no order already sent and sells nothing. ${ROBINHOOD}`],
-  ["When does GRANDE buy and sell?", "The selected ETF rule reads QQQ and can target an allowed TQQQ or SQQQ position, or cash. The default rolling rule looks back up to two hours and needs a 0.3% move to buy. Other rules use completed bars. Review the rule and limits before approving."],
-  ["Can I lose more than the daily loss stop?", "Yes. It only blocks buying once GRANDE has lost that amount in a day. It does not sell what GRANDE holds, so the loss can grow past it. TQQQ and SQQQ can lose all the money you put in."],
-  ["Why does GRANDE do nothing?", "Most often its rule asks for no order, or a limit holds it back. Today lists what each check said."],
-  ["What if the phone is off, or Android ends the app?", "Then nothing is checked, bought or sold. What GRANDE holds stays at Robinhood. Open the app again and continue the saved session, or press STOP."],
-  ["May I trade in the same account?", "No. GRANDE records only its own fills. Any other holding except SGOV or BIL, a sale of yours, a reinvested dividend or a stock split ends each session at its first check. It can trade again when Robinhood holds the recorded number of shares."],
-];
-
-function settingsPage() {
-  const fine = device.battery_unrestricted && !device.battery_restricted && device.notifications_allowed;
-  return h`<h1 tabindex="-1">Settings and help</h1>
-    <h2>Trading while the screen is off</h2>${fine ? h`<p>Android lets GRANDE run without battery limits and show notifications with sound. A muted phone stays silent.</p>${row(button("battery", "Battery setting"), button("notifications", "Notification setting"))}` : permissions()}
-    <h2>Robinhood sign-in</h2><p>${live() || interrupted() ? "Press STOP before you sign out." : "Signing out closes GRANDE's engine and removes the stored sign-in from this phone. An approval stays; withdraw it on the Live page."}</p>
-    ${row(button("signOut", "Sign out", { off: live() || interrupted() }))}
-    <h2>Close GRANDE completely</h2><p>This stops trading and ends GRANDE's engine. No order is cancelled and nothing is sold.</p>${row(button("shutdown", "Stop and exit"))}
-    <h2>Help</h2>${HELP.map(([question, answer], i) => more(`help-${i}`, question, h`<p>${answer}</p>`))}
-    <h2>About</h2><p>GRANDE Alpha ${device.version}. Free and open source under Apache-2.0. Experimental, no investment advice. No included strategy has been shown to be profitable.</p>
-    <p><a href="https://github.com/aaronjs99/grande-alpha">Source code and guide</a></p>
-    ${licences ? h`<pre tabindex="0" role="region" aria-label="Licences">${licences}</pre>` : row(button("licences", "Show the licences"))}`;
+function tradesSheet() {
+  const report = reports[grouping], compared = report?.totals?.qqq_pnl != null;
+  if (!results()) return [unreadable() ? "Trades unreadable" : "No result yet", h`${lines([["Held", told.held], ["Paid", day?.held.length > 0 && paid()]])}<p>After a sale: what is left after costs, beside the same money in QQQ.</p>${unreadable() && h`<p>${sentence(unreadable())}</p>`}`];
+  return ["After costs", h`${pick("group", "Group results by", ["month", "symbol", "year"].map(id => [id, capital(id)]), grouping)}
+    ${report?.groups && h`<div class="bars">${table([capital(grouping), "GRANDE", ...compared ? ["QQQ"] : []], [...report.groups, { ...report.totals, group: "All" }].map(group =>
+      [grouping === "month" && group.group !== "All" ? monthName(group.group, { year: "numeric" }) : group.group, usd(group.realized_pnl, true), ...compared ? [group.qqq_pnl == null ? "–" : usd(group.qqq_pnl, true)] : []]))}</div>`}
+    ${report?.refused && h`<p>${sentence(report.refused)}</p>`}
+    <p>GRANDE's own orders on this phone. ${compared ? "QQQ: the same money on the same days, by closing prices." : "To compare, GRANDE loads daily prices of QQQ once from Yahoo. Your trades stay on this phone."}</p>
+    ${report?.notes && more("notes", "How to read this", report.notes.map(text => h`<p>${text}</p>`))}`];
 }
+
+// ---------- Settings: first what can be done, then what can be read ----------
+const settingsPage = () => h`<div class="say"><h1 tabindex="-1" class="flat" style="--size:3.75rem;--n:4">Settings</h1></div>
+  <div class="foot">${[["android", "signout", "exit"], ["rule", "stop", "risk", "account", "about"]].map(ids => rows(ids.map(id => [`settings/${id}`, SETTINGS[id][0]])))}</div>`;
+
+const SETTINGS = {
+  android: ["Android settings", () => h`${android.length ? permissions() : h`<p>Android is ready: no battery limits, alarms with sound. A muted phone stays silent.</p>${row(button("battery", "Battery setting"), button("notifications", "Notification setting"))}`}
+    <p>If the phone is off or Android ends the app, nothing is traded and holdings stay. Open GRANDE again, then resume or press STOP.</p>`],
+  stop: ["What STOP does", () => h`<p>It blocks new orders at once and ends play money. ${KEEPS} ${ROBINHOOD}</p>`],
+  rule: ["How it trades", () => h`<p>A rule reads QQQ. When it points up, GRANDE buys TQQQ, when it points down, SQQQ. It sells when the rule no longer asks for the fund, after two days at most.</p>
+    <p>You choose the rule under Live, and another one for play money under Paper.</p>
+    <p>Every morning, and after a gap in the prices, it first collects prices for at least 30 minutes. A rule that missed a price it needs waits for the next trading day.</p><p>When it does nothing, Today says why under Details.</p>`],
+  risk: ["Risk", () => h`<p>${RISK}</p><p>${EDGE}</p>`],
+  account: ["Your account", () => h`<p>Leave the account to GRANDE. Other holdings, your own sales, reinvested dividends or a stock split end its session at the first check. SGOV and BIL may stay.</p>
+    <p>It trades again when Robinhood holds the number of shares that GRANDE recorded.</p>`],
+  signout: ["Sign out", () => h`<p>Signing out closes the engine and removes the Robinhood sign-in from this phone. Your approval stays; withdraw it under Live.</p>
+    ${!told.free ? h`<p>Press STOP first.</p>` : row(button("signOut", "Sign out", { kind: "slip" }))}`],
+  exit: ["Exit", () => h`<p>This stops trading and ends the engine. ${KEEPS}</p>${row(button("shutdown", "Stop and exit", { kind: "slip" }))}`],
+  about: ["About", () => h`<p>GRANDE Alpha ${device.version}. Experimental, no investment advice.</p>
+    <p>Free and open source, Apache-2.0.</p>${row(h`<a class="link" href="https://github.com/aaronjs99/grande-alpha">Source code and guide</a>`, !licences && button("licences", "Licences"))}
+    ${licences && h`<pre tabindex="0" role="region" aria-label="Licences">${licences}</pre>`}`],
+};

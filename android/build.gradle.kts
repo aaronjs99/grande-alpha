@@ -73,7 +73,7 @@ tasks.named { Regex("install.*PythonRequirements").matches(it) }.configureEach {
 
 val page by tasks.registering(Exec::class) {
     commandLine("python3.13", "page/build.py")
-    inputs.files("page/build.py", fileTree("page/src"))
+    inputs.files("page/build.py", "page/rehearsal.py", fileTree("page/src"), fileTree("../scripts") { include("**/*.py") })
     outputs.dir("page/dist")
 }
 
@@ -99,7 +99,7 @@ androidComponents.onVariants { variant ->
     val assets = tasks.register<PageAssets>("page${name}Assets") {
         dependsOn(tasks.named("page"))
         page = file("page/dist/index.html")
-        licences.from("../LICENSE", "../NOTICE", "wheels/licences.txt")
+        licences.from("../LICENSE", "../NOTICE", "../assets/licences/OFL.txt", "wheels/licences.txt")
         packages.from(tasks.named("install${name}PythonRequirements"))
     }
     variant.sources.assets?.addGeneratedSourceDirectory(assets, PageAssets::folder)

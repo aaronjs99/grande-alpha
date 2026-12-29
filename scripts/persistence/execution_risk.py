@@ -91,7 +91,7 @@ class ExecutionRiskMethods:
             or loss_limit <= 0
         ):
             raise ValueError("Mixed P/L and loss limit must be finite; limit must be positive")
-        observed = observed_at or self._store._now()
+        observed = observed_at or self._now()
         if observed.tzinfo is None or observed.utcoffset() is None:
             raise ValueError("Mixed risk observation time must be aware")
         with self.transaction():
@@ -176,7 +176,7 @@ class ExecutionRiskMethods:
 
     def acknowledge_loss_recovery(self, account_number: str, *, observed_at: datetime | None = None) -> bool:
         """Explicit manual restart clears only the recovery pause, never daily loss history."""
-        observed = observed_at or self._store._now()
+        observed = observed_at or self._now()
         if not account_number.strip() or observed.tzinfo is None or observed.utcoffset() is None:
             raise ValueError("Manual recovery requires an account and aware time")
         with self.transaction():

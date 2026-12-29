@@ -4,30 +4,24 @@
 <meta charset="utf-8">
 <title>GRANDE Alpha</title>
 <meta name="viewport" content="width=device-width,viewport-fit=cover,interactive-widget=resizes-content">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';font-src data:;base-uri 'none';form-action 'none'">
 <style>
 {{style}}
 </style>
 </head>
 <body>
-<header>
-<svg width="30" height="30" viewBox="0 0 100 100" aria-hidden="true"><linearGradient id="a" x1=".7" x2=".3" y2="1"><stop stop-color="#7DFBF5"/><stop offset=".45" stop-color="#1FDCF5"/><stop offset="1" stop-color="#0D4FCB"/></linearGradient><linearGradient id="b" x1=".3" x2=".7" y2="1"><stop stop-color="#7BFFC4"/><stop offset=".6" stop-color="#28E89A"/><stop offset="1" stop-color="#0F7F6B"/></linearGradient><rect width="100" height="100" rx="23" fill="#020617"/><path d="M43 21h14L28 74H14z" fill="url(#a)"/><path d="M58 22 86 74H72L52 39l-5 3z" fill="url(#b)"/></svg>
-<span class="name">GRANDE Alpha</span>
-<a class="gear" href="#settings" aria-label="Settings and help"><svg class="ico" viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.500" cy="7" r="2.500"/><circle cx="8.500" cy="17" r="2.500"/></svg></a>
-</header>
+<canvas id="sky" aria-hidden="true"></canvas>
+<div id="labels" aria-hidden="true"></div>
 <div id="top" role="region" aria-label="State of trading">
-<div id="strip" role="status"><span>Opening GRANDE</span></div>
+<header><span id="strip" role="status">Opening</span>
+<a class="gear" href="#settings" aria-label="Settings and help"><svg viewBox="0 0 24 24"><path d="M3 8h8M18 8h3M3 16h3M13 16h8"/><circle cx="14.500" cy="8" r="3"/><circle cx="9.500" cy="16" r="3"/></svg></a></header>
 <div id="message" role="alert"></div>
 </div>
 <nav class="dock" aria-label="Main">
-<div class="tabs">
-<a href="#today"><svg class="ico" viewBox="0 0 24 24"><path d="M9 2.500v19M9 7h11M9 17h7"/><circle cx="9" cy="12" r="3" fill="currentColor"/></svg>Today</a>
-<a href="#paper"><svg class="ico" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 17l2-4 2 2 2-4"/></svg>Paper</a>
-<a href="#trades"><svg class="ico" viewBox="0 0 24 24"><path d="M11 2.500v19M11 6.500h8M11 12H4.500M11 17.500h5"/></svg>Trades</a>
-<a href="#live"><svg class="ico" viewBox="0 0 24 24"><path d="m3.500 6.500 1.800 1.800L8.500 5M3.500 16.500l1.800 1.800 3.200-3.300M12.500 7H21m-8.500 10H21"/></svg>Live</a>
-</div>
-<button class="halt" id="stop">STOP</button>
+<div class="tabs"><a href="#today">Today</a><a href="#paper">Paper</a><a href="#trades">Trades</a><a href="#live">Live</a></div>
+<button id="stop">STOP</button>
 </nav>
+<div id="sheet"></div>
 <main id="page"></main>
 {{scripts}}
 </body>

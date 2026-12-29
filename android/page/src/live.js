@@ -1,52 +1,67 @@
 // ---------- Live: connect, set limits, review, approve ----------
-const NUMBERS = {  // Names as in SESSION_FIELDS of candidate_profile.py, because refusals begin with them.
-  max_order_usd: ["Dollars per order"],
-  max_exposure_usd: ["Total exposure ($)", "It buys no more once it holds this. The value can still grow"],
-  max_daily_notional_usd: ["Daily traded amount ($), then only sales"],
-  max_orders: ["Orders per day, then only sales"],
-  max_daily_loss_usd: ["Daily loss stop ($)", "Blocks buying and sells nothing, so you can lose more"],
-  max_spread_bps: ["Maximum spread (basis points)", "100 are 1 %"],
-  max_quote_age_seconds: ["Maximum quote age (seconds)"],
-  max_orders_per_minute: ["Orders per minute"],
+const NUMBERS = {  // How the engine's names begin in SESSION_FIELDS of candidate_profile.py, because refusals begin with them; then the page's.
+  max_order_usd: ["Dollars per order", "Per order ($)"],
+  max_exposure_usd: ["Total exposure", "Buys up to ($)", "The value can grow past it"],
+  max_daily_notional_usd: ["Daily traded amount", "Traded a day ($)", "Then only sales"],
+  max_orders: ["Orders per day", "Orders a day", "Then only sales"],
+  max_daily_loss_usd: ["Daily loss stop", "No buys after a loss of ($)", "It does not sell, so you can lose more"],
+  max_spread_bps: ["Maximum spread", "Largest spread (0.01%)"],
+  max_quote_age_seconds: ["Maximum quote age", "Oldest price (s)"],
+  max_orders_per_minute: ["Orders per minute", "Orders a minute"],
 };
-const NAMES = { account_number: "Robinhood account number", allowed_symbols: "Allowed stock / ETF symbols", starts_at: "Starts at", expires_at: "Expires at (optional)", poll_seconds: "Seconds between checks" };
-const POLICY = {  // The desktop's names, POLICY_LABELS of candidate_editor.py.
-  max_invested_fraction: "Maximum invested fraction", max_stock_fraction: "Maximum stock fraction", max_etf_fraction: "Maximum ETF fraction", max_single_stock_fraction: "Maximum single-stock fraction",
-  max_sector_fraction: "Maximum sector fraction", max_gross_leverage_proxy: "Maximum leverage proxy", volatility_floor: "Volatility floor", max_daily_volatility: "Maximum daily volatility (funds: of QQQ)",
-  min_regime_confidence: "Minimum regime confidence", max_spread_bps: "Maximum strategy spread (basis points)", max_signal_age_seconds: "Maximum signal age (seconds)", max_risk_age_days: "Maximum risk-data age (days)",
-  max_stock_holding_days: "Maximum stock holding (days)", max_etf_holding_days: "Maximum ETF holding (days)", rebalance_band_fraction: "Rebalance band fraction",
+const AMOUNTS = ["max_order_usd", "max_exposure_usd", "max_daily_notional_usd", "max_orders", "max_daily_loss_usd"];
+const NAMES = { account_number: "Robinhood account number", loss_recovery_delay: "loss_recovery_delay", starts_at: "Starts at", expires_at: "Expires at", poll_seconds: "Seconds between checks" };
+const POLICY = {
+  max_invested_fraction: "Invested", max_stock_fraction: "Stocks", max_etf_fraction: "Funds", max_single_stock_fraction: "One stock", max_sector_fraction: "Sector", max_gross_leverage_proxy: "Leverage",
+  volatility_floor: "Volatility from", max_daily_volatility: "Volatility to", min_regime_confidence: "Confidence", max_spread_bps: "Rule's spread", max_signal_age_seconds: "Signal age (s)", max_risk_age_days: "Risk age (days)",
+  max_stock_holding_days: "Stock days", max_etf_holding_days: "Fund days", rebalance_band_fraction: "Band",
 };
-const FUNDS = { TQQQ: "aims for 3 times the daily move of QQQ", SQQQ: "aims for 3 times the opposite of that move" };
+/** Without them nothing can be saved, though the first sheet does not ask for them. They follow the example as soon as an amount is typed. */
+const PACE = ["max_spread_bps", "max_quote_age_seconds", "max_orders_per_minute"];
+const FUNDS = { TQQQ: "3 times the daily move of QQQ", SQQQ: "3 times against that move" };
 const RECOVERY = ["manual", "minutes", "hours", "days", "weeks", "months", "years"];
+/** The sheet in which a field stands. */
+const sheetOf = key => `live/${/^rule/.test(key) ? "rule" : key === "account_number" ? "account" : AMOUNTS.includes(key) ? "amounts" : /_at$/.test(key) ? "time" : "more"}`;
 
 const over = () => !!setup.document.scope.expires_at && ms(setup.document.scope.expires_at) <= ms(day.now);
-const lossNote = () => day?.loss && h`<div class="note"><p>${lossText()} Sales can still run.</p>${day.loss.paused && row(clearPause())}</div>`;
-const step = () => !status.connected ? 1 : editing || !setup.ready || over() ? 2 : review && step3read ? 4 : 3;
+const step = () => !status.connected ? 1 : editing || !setup.ready || over() ? 2 : review ? 4 : 3;
 
 function livePage() {
-  const now = status && setup && day && canConnect() && step();
-  return h`<h1 tabindex="-1">Live trading</h1>${!(now > 2) && lossNote()}${live() ? running() : interrupted()
-      ? h`<p class="note">A live session was interrupted. Continue it or press STOP before you set up another one.</p>${row(link("today", "Go to Today"))}`
-      : h`<p>Real money through your own Robinhood cash account. Nothing trades before you type your approval in step 4.</p>
-        ${paperOn() && h`<p>A paper run with virtual money is going on. Connecting or reviewing ends it.</p>`}
-        ${now && h`<ol class="line" id="steps">${["Connect", "Set limits", "Review", "Approve and start"].map((name, i) => stepRow(name, i + 1, now))}</ol>`}`}
-    ${!interrupted() && day?.account && h`<h2>Orders and approval</h2>${below()}`}`;
+  const note = holding();
+  if (stuck()) {  // The strip names the trouble.
+    const acts = wrong("interrupted") && ACTS.interrupted();
+    return screen({ title: !told.troubles.length ? told.words : underway ? "Live" : acts ? "Resume or STOP" : "Press STOP first", lines: [note], acts });
+  }
+  if (live()) return screen({ ...terms(day?.limits, ruleNow(), note), foot: h`${lossLine()}${day?.limits && facts({ ...day.approval, limits: day.limits }, ["STOP does not sell."])}` });
+  if (!setup || !day) return screen({ title: "Live", lines: [note] });
+  return [connecting, limiting, reviewing, approving][step() - 1](note);
 }
 
-const stepRow = (name, n, now) => h`<li data-k="step ${n}" class="${n === now ? "now" : n > now && "todo"}"><div class="sp"><span class="dot">${n < now ? "✓" : n}</span></div>
-  <div class="tx"><h2 id="step-${n}" tabindex="-1">${name}<span class="sr">${n < now ? ", done" : n > now && ", later"}</span></h2>${n === now ? [connecting, limitsForm, reviewing, approval][n - 1]() : n < now && [connected, chosen, () => h`<p>Reviewed. No order was sent.</p>${row(button("reread", "Read the terms again"))}`][n - 1]()}</div></li>`;
+/** The large thing of every note: up to which amount GRANDE buys. It never says "at most", because the value can grow past it. What is
+    approved names its account here, for the strip may tell of a trouble. `late`: the rule has no time left to buy. */
+function terms(limits, rule, note, account, late) {
+  if (!limits) return { title: "Live", lines: ["Limits unreadable", note] };
+  const plain = late || rule === "Cash" ? "nothing" : cap(limits.max_exposure_usd);
+  return { title: h`<small>${account ? `Account ${account.slice(-4)} buys` : "Buys"}${plain !== "nothing" && " up to"}</small> ${plain}`, plain, lines: [late ? "before it ends" : plain !== "nothing" && `${cap(limits.max_order_usd)} per order`, rule && `Rule: ${rule}`, note] };
+}
+/** The rule of the running session as it names it, nothing before its first check; else that of the saved setup. */
+const ruleNow = () => live() ? plainRule(status.data_coverage?.strategy) : setup && (ruleOf(savedRule("f").name)?.label || savedRule("f").name);
+const lossLine = () => day?.loss && h`<div class="loss"><span>${day.loss.words}</span>${day.loss.paused && button("clearPause", "Clear pause")}</div>`;
+const facts = ({ allowed_symbols, starts_at, expires_at, limits }, risks) => {
+  const [end, ...time] = `until ${expires_at ? until(ms(expires_at)).replace("today ", "") : "you press STOP"}`.split(/ (?=\d+:|press)/);
+  return h`<div class="facts">${allowed_symbols && h`<span>${allowed_symbols.map(symbol => h`${symbol}<br>`)}</span>`}<span>${end}<br>${time.join(" ")}</span>
+    <span>${cap(limits.max_daily_notional_usd)} daily<br>${count(limits.max_orders, "order")}</span></div>
+    <p>${[...risks, `No buys after ${cap(limits.max_daily_loss_usd)} loss.`, ms(starts_at) > now() && `Starts ${until(ms(starts_at))}.`].map(text => text && h`<span class="${text === LOSE && "most"}">${text}</span> `)}</p>`;
+};
+const endsPaper = () => paperOn() && h`<p>This ends the play money run</p>`;
 
-const running = () => h`<p>A session is running under the terms you approved. STOP blocks new orders.</p>
-  ${day?.limits && h`${terms([["Account", status.account_masked], ["Expires", day.approval.expires_at ? when(ms(day.approval.expires_at)) : "No expiry"], ...numbers(day.limits)])}`}`;
+// ---------- 1: the night before ----------
+const connecting = note => screen({ title: "Real money", lines: [busy === "connect" ? "Sign in within five minutes" : "Nothing trades yet", note],
+  foot: h`${lossLine()}${endsPaper()}<p>GRANDE can read all your accounts</p>`, acts: [button("connect", busy === "connect" ? "Connecting" : "Connect Robinhood", { kind: "slip" })] });
 
-// Step 1
-const connecting = () => h`<p>${busy === "connect" ? "Connecting… Your browser may open a Robinhood page. Finish signing in there within five minutes, then return here."
-    : "You sign in on Robinhood's own page in this phone's browser; GRANDE never sees your password. It can then read data of all your Robinhood accounts, and trades only in the one you choose: an active cash account that allows Agentic trading and that only GRANDE trades."}</p>
-  <p>${ONE_DEVICE}</p>${row(button("connect", busy === "connect" ? "Connecting…" : "Connect Robinhood", { kind: "go" }))}`;
-const connected = () => h`<p>Connected${status.account_masked && ` to ${status.account_masked}`}.</p>`;
-
-// Step 2
+// ---------- 2: the note grows while limits are filled in ----------
 const local = at => new Date(at - new Date(at).getTimezoneOffset() * MINUTE).toISOString().slice(0, 16);
+const unfinished = new Set();  // Date fields that hold a part of a date.
 /** What a field shows: what the owner entered, else what is saved. */
 function entry(key) {
   const entered = form[`f-${key}`];
@@ -54,42 +69,52 @@ function entry(key) {
   const { scope, allocation_policy } = setup.document;
   if (key in FUNDS) return scope.allowed_symbols.includes(key);
   if (key === "poll_seconds") return setup.poll_seconds;
-  const value = key.startsWith("policy-") ? allocation_policy[key.slice(7)] : scope[key];
+  const value = key.startsWith("policy-") ? allocation_policy[key.slice(7)] : scope[key] ?? (PACE.includes(key) && begun() ? setup.example.scope[key] : null);
   return value === null ? "" : /_at$/.test(key) ? local(ms(value)) : value;
 }
-const entries = keys => h`<div class="two">${keys.map(key => input(`f-${key}`, NUMBERS[key][0], entry(key), NUMBERS[key][1]))}</div>`;
+const begun = () => AMOUNTS.some(key => entry(key) !== "");
 const chosenFunds = () => Object.keys(FUNDS).filter(entry);
-
-function limitsForm() {
-  const masked = accounts.map(account => account.masked).join(", "), ends = entry("expires_at"), close = ms(day.closes_at);
-  const moment = key => entry(key) && elsewhere(Date.parse(entry(key))) ? `This phone's time. In New York: ${date(Date.parse(entry(key)))}, ${clock(Date.parse(entry(key)), NEW_YORK)}` : "";
-  return h`${over() && !fault && h`<p><b>Setup expired. Choose a later end.</b></p>`}${row(button("example", "Fill example"))}
-    <h3>Account and symbols</h3>
-    ${input("f-account_number", NAMES.account_number, entry("account_number"), masked && `Connected: ${masked}. Enter the full number`, h`inputmode="text" spellcheck="false"`)}
-    <fieldset class="f"><legend>What it may trade</legend>${Object.entries(FUNDS).map(([symbol, aim]) =>
-      h`<label class="tick-box"><input type="checkbox" id="f-${symbol}" ${entry(symbol) && "checked"} ${fault?.id === "f-TQQQ" && h`aria-invalid="true" aria-describedby="f-TQQQ-fault"`}><span><b>${symbol}</b> ${aim}</span></label>`)}
-      ${fault?.id === "f-TQQQ" && h`<p class="fault" id="f-TQQQ-fault">${fault.text}</p>`}<small>Only selected funds can trade. Total loss is possible.</small></fieldset>
-    ${ruleEditor("f")}
-    <h3>Limits</h3>${entries(["max_order_usd", "max_exposure_usd", "max_daily_notional_usd", "max_orders", "max_daily_loss_usd"])}
-    <h3>Time</h3>
-    ${input("f-starts_at", NAMES.starts_at, entry("starts_at"), moment("starts_at"), h`type="datetime-local"`)}
-    ${input("f-expires_at", NAMES.expires_at, ends, ends ? moment("expires_at") : "Without an end, it trades until you press STOP.", h`type="datetime-local"`)}
-    ${row(button("ends", "1 hour", { extra: "hour" }), close > ms(day.now) && button("ends", "Market close", { extra: "close" }), button("ends", "No end", { extra: "never" }))}
-    <h3>After a loss stop</h3>
-    ${select("f-loss_recovery_unit", "Loss recovery", RECOVERY.map(unit => [unit]), entry("loss_recovery_unit"), "Manual recovery keeps buying paused until you clear it.")}
-    ${entry("loss_recovery_unit") !== "manual" && input("f-loss_recovery_delay", "Recovery delay", entry("loss_recovery_delay"))}
-    <h3>Quotes and pace</h3>${entries(["max_spread_bps", "max_quote_age_seconds", "max_orders_per_minute"])}
-    ${input("f-poll_seconds", NAMES.poll_seconds, entry("poll_seconds"), "0.25 to 360. Longer saves battery, and it reacts later")}
-    ${more("policy", "Allocation limits", h`<p>Research starting points, not optimized settings.</p><div class="two">${Object.entries(POLICY).map(([name, label]) => input(`f-policy-${name}`, label, entry(`policy-${name}`)))}</div>`)}
-    <p class="plainly">${plainly()}</p>${row(button("save", "Save limits", { kind: "go" }))}`;
+/** The five amounts, only while they do not contradict each other. */
+function amounts() {
+  const values = Object.fromEntries(AMOUNTS.map(key => [key, amount(entry(key))]));
+  return AMOUNTS.every(key => values[key] > 0) && values.max_order_usd <= Math.min(values.max_exposure_usd, values.max_daily_notional_usd) ? values : null;
 }
 
-/** The entries in one sentence, only while they do not contradict each other. */
-function plainly() {
-  const [order, exposure, traded, orders, loss] = ["max_order_usd", "max_exposure_usd", "max_daily_notional_usd", "max_orders", "max_daily_loss_usd"].map(key => amount(entry(key)));
-  if (!chosenFunds().length || ![order, exposure, traded, orders, loss].every(value => value > 0) || order > Math.min(exposure, traded)) return null;
-  return `GRANDE may trade ${chosenFunds().join(" and ")}: at most ${cap(order)} per order and ${cap(traded)} traded a day, in ${count(orders, "order")}; then it only sells. It buys no more once it holds ${cap(exposure)} or has lost ${cap(loss)} in a day. It sells nothing for that, so you can lose more.`;
+function limiting(note) {
+  const was = ruleOf(savedRule("f").name);
+  if (!chosen("f")) return screen({ title: "Choose a rule", lines: [was && !was.live ? `${was.label} is for paper only` : "Yours has changed", note], foot: lossLine(), acts: [link("live/rule", "Choose", "slip")] });
+  const most = amounts(), ends = entry("expires_at") && Date.parse(entry("expires_at")), passed = ends && ends <= ms(day.now), given = keys => keys.every(key => String(entry(key)).trim()), every = amount(entry("poll_seconds")), check = h`<i>Check</i>`;
+  const items = [
+    ["account", "Account", String(entry("account_number")).trim().slice(-4), "Enter the account"], ["funds", "Funds", chosenFunds().join(" "), "Choose funds"], ["rule", "Rule", chosen("f").label],
+    ["amounts", "Amounts", most ? `${cap(most.max_order_usd)} per order` : given(AMOUNTS) && check, "Set amounts"],
+    ["time", "Time", passed ? h`<i>Over</i>` : entry("starts_at") && `until ${ends ? until(ends) : "you press STOP"}`, "Set the time"], ["more", "More", given([...PACE, "poll_seconds"]) && (every > 0 ? `every ${count(every, "second")}` : check), "Set the rest"],
+  ], [next, , , open] = items.find(([id, , value]) => !value || id === "time" && passed) || [];
+  return screen({ ...most ? { ...terms(most, chosen("f").label), lines: [] } : { title: setup.damaged ? "Setup unreadable" : "Your limits" }, ...note && { lines: [note] }, foot: h`${lossLine()}${rows(items.map(([id, ...rest]) => [`live/${id}`, ...rest]), "Choose")}`,
+    // The one large button leads to what is missing. Amounts that cannot be read or contradict each other go to Python, which says why at their field.
+    acts: [next ? link(`live/${next}`, open, "slip") : button("save", most ? "Save" : "Check amounts", { kind: "slip" })] });
 }
+
+const entries = keys => h`<div class="two">${keys.map(key => input(`f-${key}`, NUMBERS[key][1], entry(key), NUMBERS[key][2]))}</div>`;
+const inNewYork = key => entry(key) && elsewhere(Date.parse(entry(key))) ? `This phone's time. New York: ${date(Date.parse(entry(key)))}, ${clock(Date.parse(entry(key)), NEW_YORK)}` : "";
+const FORMS = {
+  account: ["Account", () => input("f-account_number", "Account number", entry("account_number"), `The full number${accounts.length ? `, ends ${accounts.map(account => account.masked.slice(-4)).join(" or ")}` : ""}`, h`inputmode="text" spellcheck="false"`)],
+  funds: ["Funds", () => h`<fieldset class="f"><legend class="sr">What it may trade</legend>${Object.entries(FUNDS).map(([symbol, aim]) =>
+      h`<label class="tick"><input type="checkbox" id="f-${symbol}" ${entry(symbol) && "checked"}><span><b>${symbol}</b><small>${aim}</small></span></label>`)}</fieldset><p>This choice turns the live rule on. ${LOSE}</p>`],
+  rule: ["Rule", () => ruleSheet("f")],
+  amounts: ["Amounts", () => h`${entries(AMOUNTS)}<p class="plainly">${plainly(amounts())}</p>${!begun() && row(button("example", "Fill in example"))}`],
+  time: ["Time", () => h`${pick("ends", "Trade for", [["hour", "1 hour"], ms(day.closes_at) > ms(day.now) && ["close", "Until close"], ["never", "Until STOP"]],
+      entry("expires_at") ? entry("expires_at") === local(ms(day.closes_at)) ? "close" : Date.parse(entry("expires_at")) - Date.parse(entry("starts_at")) === 60 * MINUTE && "hour" : entry("starts_at") && "never")}
+    ${input("f-starts_at", "Starts", entry("starts_at"), inNewYork("starts_at"), h`type="datetime-local"`)}
+    ${input("f-expires_at", "Ends", entry("expires_at"), entry("expires_at") ? inNewYork("expires_at") : "Without an end, it trades until you press STOP", h`type="datetime-local"`)}`],
+  more: ["More", () => h`<h3>After a loss stop</h3>${select("f-loss_recovery_unit", "Buy again", RECOVERY.map(unit => [unit, unit === "manual" ? "when I clear it" : `after ${unit}`]), entry("loss_recovery_unit"))}
+    ${entry("loss_recovery_unit") !== "manual" && input("f-loss_recovery_delay", `How many ${entry("loss_recovery_unit")}`, entry("loss_recovery_delay"))}
+    <h3>Quotes and pace</h3>${entries(PACE)}
+    ${input("f-poll_seconds", "Seconds between checks", entry("poll_seconds"), `0.25 to ${ruleProfile("f")?.interval_seconds / 2 || 360}. Longer saves battery`)}
+    ${more("policy", "Allocation limits", h`<p>Starting points, not optimized.</p><div class="two">${Object.entries(POLICY).map(([name, label]) => input(`f-policy-${name}`, label, entry(`policy-${name}`)))}</div>`)}`],
+};
+
+/** The amounts in one sentence; nothing while they contradict each other. */
+const plainly = most => most && `${cap(most.max_order_usd)} per order, ${cap(most.max_daily_notional_usd)} and ${count(most.max_orders, "order")} a day, ${chosen("f")?.label !== "Cash" && `buys up to ${cap(most.max_exposure_usd)}, ` || ""}no buys after ${cap(most.max_daily_loss_usd)} loss. Then it only sells.`;
 
 /** "$1,000" is a number; "0,5" and "0,500" are none. */
 function amount(text) {
@@ -100,13 +125,12 @@ function amount(text) {
 
 /** The document for Python, which alone decides whether it is valid; text that is no number goes as null. */
 function documentFromForm() {
-  const { scope, earnings_thresholds, schema_version } = setup.document;
+  const { scope, earnings_thresholds } = setup.document, strategy = ruleProfile("f");
   const number = key => { const value = amount(entry(key)); return Number.isFinite(value) ? value : null; };
   const instant = key => entry(key) ? new Date(entry(key)).toISOString() : null;
   const unit = entry("loss_recovery_unit");
-  const strategy = ruleEditor("f", true);
   return {
-    ...(strategy ? { schema_version: 2, strategy } : { schema_version }),
+    ...setup.document, ...strategy && { schema_version: 2, strategy },
     scope: {
       ...scope, ...Object.fromEntries(Object.keys(NUMBERS).map(key => [key, number(key)])),
       account_number: String(entry("account_number")).trim() || null, allowed_symbols: chosenFunds(),
@@ -119,57 +143,47 @@ function documentFromForm() {
   };
 }
 
-const PLACES = [[/^Per-order limit/, "max_order_usd"], [/^Expiry/, "expires_at"], [/symbols|QQQ/, "TQQQ"], [/loss recovery/i, "loss_recovery_delay"], [/^Rebalance band/, "policy-rebalance_band_fraction"], [/^Volatility floor/, "policy-volatility_floor"]];
-/** The field that a refusal of app_setup_save is about. */
+const PLACES = [[/^Per-order limit/, "max_order_usd", "Not more than Buys up to or Traded a day"], [/^Expiry|^The time window of this setup/, "expires_at"], [/loss recovery/i, "loss_recovery_delay"], [/^Rebalance band/, "policy-rebalance_band_fraction"], [/^Volatility floor/, "policy-volatility_floor"]];
+/** The field that a refusal is about: it opens that field's sheet. */
 function refuseSetup(text) {
   const names = { ...Object.fromEntries(Object.entries(NUMBERS).map(([key, [name]]) => [key, name])), ...NAMES };
   let key = Object.keys(names).find(key => text.startsWith(names[key]));
   if (key) text = text.slice(text.indexOf(": ") + 2);
-  if (key === "allowed_symbols") [key, text] = ["TQQQ", "Choose at least one"];
-  key ||= PLACES.find(([pattern]) => pattern.test(text))?.[1];
+  if (!key && refusedRule("f", text)) [key, text] = refusedRule("f", text);
+  if (!key) [, key, text = text] = PLACES.find(([pattern]) => pattern.test(text)) || [];
   const policy = Object.keys(POLICY).find(name => text.startsWith(name));
   if (!key && policy) [key, text] = [`policy-${policy}`, text.slice(policy.length).replace(/^:? /, "")];
-  refuse(text, key && `f-${key}`);
+  if (key) editing = true;
+  refuse(text, key && `f-${key}`, key && sheetOf(key));
 }
 
-function chosen() {
-  const { scope } = setup.document;
-  return h`<p>${scope.allowed_symbols.join(", ")}: ${cap(scope.max_order_usd)} per order, buys until it holds ${cap(scope.max_exposure_usd)}, loss stop ${cap(scope.max_daily_loss_usd)}.</p>${row(button("edit", "Edit setup"))}`;
+/** A review can refuse the account number or the end; everything else is said on top. */
+const refuseReview = text => /^Robinhood account number: |^The time window of this setup/.test(text) ? refuseSetup(text) : refuse(text);
+
+// ---------- 3 and 4: the note, and the owner's word on it ----------
+const reviewing = note => screen({ ...terms(setup.document.scope, ruleNow(), note, setup.document.scope.account_number), foot: h`${lossLine()}${endsPaper()}`,
+  acts: [button("review", busy === "review" ? "Checking" : "Review", { kind: "slip" }), button("edit", "Edit")] });
+const approving = note => screen({ ...terms(review.limits, plainRule(review.strategy_label), note, review.account_masked, !review.can_buy),
+  foot: h`${lossLine()}${facts(review, [LOSE, ...hindered() ? [] : ["No proven edge.", "STOP does not sell.", "One device only."]])}${hindered() ? h`<div class="loss"><span>${hindered().words}</span>${ACTS[hindered().key]()}</div>` : wordField("approve", "AUTHORIZE", busy === "approve" ? "Starting" : "Approve")}`, details: "Terms" });
+
+/** All that an approval binds: what counts every day in short lines, the rest and the whole sentences under "In full". */
+function liveSheet() {
+  const scope = setup?.document.scope, given = live() ? day?.limits && { limits: day.limits, ...day.approval } : review || setup?.ready && { ...scope, limits: scope, loss_recovery: { unit: scope.loss_recovery_unit, delay: scope.loss_recovery_delay } };
+  const recovery = given?.loss_recovery, policy = !live() && (review || setup?.document)?.allocation_policy, rule = setup && (review?.strategy || savedRule("f")), poll = (live() ? day : setup)?.poll_seconds;
+  return [given ? "Terms" : "Real money", h`${spelled(day?.loss ? [{ ...day.loss, key: "loss", text: `. ${day.loss.text}` }] : [], () => day.loss.paused && clearPause())}
+    ${lines(given ? [["Account", (review?.account_masked || status.account_masked || scope?.account_number)?.slice(-4)], ["Funds", given.allowed_symbols?.join(" and ")], ["Rule", plainRule(review?.strategy_label) || ruleNow()],
+      ["Starts", given.starts_at && until(ms(given.starts_at))], ...agreed(given.limits, given), ["Buys again", recovery && (recovery.unit === "manual" ? "when you clear the pause" : `after ${recovery.delay} ${recovery.unit}`)], ["Checks", poll && `every ${count(poll, "second")}`],
+      ["Replaces", review?.replaces_approval && "your earlier approval"]]
+      : [["Risk", "you can lose all of it"], ["Proven edge", "none"], ["Orders", "only after your approval"], ["STOP", "blocks orders, does not sell"], ["Loss stop", "blocks buys only"],
+        ["Password", "stays with Robinhood"], ["GRANDE reads", "all your accounts"], ["Trades in", "one of them"]])}
+    ${review && h`<p>${review.evidence}</p>`}${!live() && permissions()}${review && row(button("edit", "Edit"))}
+    ${given && h`${rule && more("strategy", "Settings of the rule", ruleLines(rule))}
+      ${policy && more("policy", "Allocation limits", lines(Object.entries(POLICY).map(([name, label]) => [label, `${policy[name]}`])))}`}
+    ${more("full", "In full", h`${given && lines([["Spread", `up to ${given.limits.max_spread_bps / 100}%`], ["Quote age", `up to ${count(given.limits.max_quote_age_seconds, "second")}`], ["Orders a minute", `${given.limits.max_orders_per_minute}`]])}
+      ${!given && h`<p>The sign-in opens in the browser. GRANDE needs an active cash account that allows Agentic trading and that nobody else uses.</p>`}
+      ${!live() && !review && h`<p>The review asks Robinhood and shows every limit; it sends no order.</p>`}
+      <p>${RISK}</p><p>STOP blocks new orders. Sent orders can still fill. Neither STOP nor the end of the approval sells anything.</p><p>${ONE_DEVICE}</p>
+      ${review && h`<p>Code of these terms, which the page adds to your word:</p><p class="code">${review.scope_digest.match(/.{8}/g).join(" ")}</p>`}`)}
+    ${!stuck() && day?.account && h`${more("withdraw", "Withdraw the approval", h`<p>This stops trading. ${KEEPS} Account ${day.account.slice(-4)}.</p>${wordField("revoke", "REVOKE", "Withdraw")}`)}
+      ${!live() && rows([["today/order", "Order without an answer"]])}`}`];
 }
-
-// Step 3
-const numbers = limits => Object.keys(NUMBERS).map(key => [NUMBERS[key][0], limits[key]]);
-const allowed = () => h`<p class="big">In account ${review.account_masked}, GRANDE may trade <b>${review.allowed_symbols.join(" and ")}</b> <b>${
-  review.expires_at ? `until ${when(ms(review.expires_at))}` : "without an end"}</b>, with at most <b>${cap(review.limits.max_order_usd)} per order</b>. It buys no more once it holds <b>${cap(review.limits.max_exposure_usd)}</b>.</p>`;
-const evidence = () => h`<p><b>What past prices showed.</b> ${review.evidence}</p>
-  <p><b>What you risk.</b> TQQQ and SQQQ can lose all the money you put in. The daily loss stop blocks buying. It does not sell what GRANDE holds, so the loss can grow past it.</p>`;
-
-const reviewing = () => review ? h`${allowed()}${lossNote()}
-    ${review.strategy && h`<h3>${review.strategy_label || review.strategy.name}</h3>
-      ${terms(Object.entries({ ...review.strategy.parameters, ...review.strategy.components }).map(([key, n]) => [key.replace(/_/g, " "), n]))}`}
-    ${terms([["Starts", when(ms(review.starts_at))], ["Expires", review.expires_at ? when(ms(review.expires_at)) : "No expiry"], ...numbers(review.limits), ["Loss recovery", review.loss_recovery.unit === "manual" ? "Manual acknowledgement" : `After ${review.loss_recovery.delay} ${review.loss_recovery.unit}`]])}
-    ${more("strategy", "Allocation limits", h`${terms(Object.entries(POLICY).map(([name, label]) => [label, review.allocation_policy[name]]))}`)}
-    <div class="note">${evidence()}</div>${row(button("read", "Go to approval", { kind: "go" }))}`
-  : h`<p>Account check only · No orders</p>${lossNote()}${row(button("review", busy === "review" ? "Checking…" : "Review exact session", { kind: "go" }))}`;
-
-// Step 4
-const approval = () => h`${allowed()}
-  ${review.strategy_label && h`<p>ETF rule · ${review.strategy_label}</p>`}
-  <div class="note"><p><b>This is the final step before real-money automation.</b></p>${evidence()}
-    <p><b>What STOP does.</b> It blocks new orders. An order already sent can still fill. Neither STOP nor the end of the approval sells anything.</p><p>${ONE_DEVICE}</p></div>
-  ${lossNote()}${permissions(true)}
-  ${review.replaces_approval && h`<p>Approving also withdraws your earlier approval, which was for other dates or limits.</p>`}
-  ${wordField("approve", "AUTHORIZE", h`The page adds the 64 characters that stand for exactly these terms. <span class="digest" aria-hidden="true">${review.scope_digest.match(/.{8}/g).join(" ")}</span>`,
-    busy === "approve" ? "Starting…" : "Approve and start", { kind: "go" })}`;
-
-// ---------- Below the steps ----------
-const below = () => [
-  more("orders", "An order has no answer", h`<p>When the reply to an order was lost, trading stays blocked until Robinhood's records show it. Look into the order history in the Robinhood app first. If the order is there, review and start again; GRANDE then finds it.</p>
-    ${row(button("lookUp", "Look for orders without an answer", { off: live() }))}
-    ${unresolved && !unresolved.length && h`<p>${uncertain() ? "The order without an answer belongs to another account. Review that account again, then look here." : "No order is waiting for an answer."}</p>`}
-    ${unresolved?.map(order => h`<div data-k="${order.ref}"><p><b>${capital(order.side)} ${order.symbol}, ${order.dollar_amount ? usd(order.dollar_amount) : `${shares(order.quantity)} shares`}</b>, ${when(ms(order.submitted_at || order.created_at))}</p>
-      <p>Only if Robinhood does not have it: record it as absent, so that trading can start again. This is refused if an order or holding there could be this one. It still counts toward the limits of its day.</p>
-      ${wordField("resolve", "RESOLVE", `The page adds the order's reference: ${order.ref}`, "Record as absent", { extra: order.ref, off: !status.connected })}${!status.connected && h`<p>Connect Robinhood first.</p>`}</div>`)}`),
-  more("withdraw", "Withdraw the approval", h`<p>This stops trading and withdraws the stored approval. No order is cancelled and nothing is sold.</p>
-    ${wordField("revoke", "REVOKE", `The page adds the number of account ••••${day.account.slice(-4)}.`, "Withdraw approval")}`),
-];

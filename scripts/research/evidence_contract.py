@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
-from grande_alpha.domain.execution_profile import execution_profile
 from grande_alpha.execution.candidate_execution import contract_from_config
 from grande_alpha.research.sandbox_models import INTERVAL_MINUTES, SandboxConfig
-from grande_alpha.strategy.base import StrategyConfig
 from grande_alpha.strategy.registry import rule_parameters, rule_versions
 
 EVIDENCE_POLICY_VERSION = 18
@@ -22,7 +20,6 @@ MIN_TOTAL_EVIDENCE_SESSIONS = (
 REQUIRED_LIVE_GATE_NAMES = frozenset(
     {
         "Historical source",
-        "Exact runtime observation schema",
         "Trading-session coverage",
         "Data breadth",
         "Data recency",
@@ -100,39 +97,14 @@ class PromotionReport:
         return bool(self.gates) and all(gate.passed for gate in self.gates)
 
 
-def _interval_seconds(config: object, interval: str | None) -> int:
-    if interval:
-        if interval.endswith("s"):
-            return int(interval[:-1])
-        return INTERVAL_MINUTES.get(interval, 1) * 60
-    return int(getattr(config, "bar_seconds", 60))
-
-
-def strategy_fingerprint(
-    config: object,
-    interval: str | None = None,
-    execution: object | None = None,
-) -> str:
-    settings = config.strategy_config() if isinstance(config, SandboxConfig) else config
-    defaults = StrategyConfig()
-    name = getattr(settings, "strategy_name", defaults.strategy_name)
-    route = execution_profile(execution or config)
+def strategy_fingerprint(config: SandboxConfig, interval: str) -> str:
     contract = contract_from_config(config)
-    if execution is not None:
-        contract = replace(
-            contract,
-            market_hours=route.market_hours,
-            order_type=route.order_type,
-            time_in_force=route.time_in_force,
-            limit_offset_bps=route.limit_offset_bps,
-        )
-        contract.validate()
-
     payload = {
         "policy_version": EVIDENCE_POLICY_VERSION,
-        "rule_versions": rule_versions(name),
-        "parameters": rule_parameters(name, settings),
-        "bar_interval_seconds": _interval_seconds(config, interval),
+        "rule_versions": rule_versions(config.strategy_name),
+        "parameters": rule_parameters(config.strategy_name, config.strategy_config()),
+        "bar_interval_seconds": (int(interval[:-1]) if interval.endswith("s")
+                                 else INTERVAL_MINUTES.get(interval, 1) * 60),
         "execution_contract": contract.canonical_payload(),
         "execution_contract_fingerprint": contract.fingerprint,
     }

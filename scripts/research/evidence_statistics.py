@@ -5,23 +5,13 @@ import random
 import statistics
 from dataclasses import replace
 
-from grande_alpha.domain.market_models import Regime, Signal
-from grande_alpha.domain.policy import session_key
-from grande_alpha.research.evidence_replay import _run_replay, _sessions
+from grande_alpha.research.bar_replay import SandboxReplayEngine
+from grande_alpha.research.evidence_replay import _sessions
 from grande_alpha.research.historical_models import HistoricalBundle
-from grande_alpha.research.sandbox import SandboxReplayRunner
 from grande_alpha.research.sandbox_models import (
     SandboxConfig,
     SandboxResult,
     interval_minutes,
-)
-
-FORCED_FLATTEN_REASONS = frozenset(
-    {
-        "Session-end forced virtual flatten",
-        "End of replay forced virtual flatten",
-        "SESSION-END VIRTUAL FLAT at regular-session close",
-    }
 )
 
 
@@ -80,14 +70,9 @@ def deflated_sharpe_ratio(
 def cost_stress(
     bundle: HistoricalBundle,
     base: SandboxConfig,
-    replay_runner: SandboxReplayRunner | None = None,
 ) -> dict[float, SandboxResult]:
     return {
-        multiplier: _run_replay(
-            bundle,
-            cost_stressed_config(base, multiplier),
-            replay_runner,
-        )
+        multiplier: SandboxReplayEngine(cost_stressed_config(base, multiplier)).run(bundle)
         for multiplier in (1.0, 2.0, 3.0)
     }
 
@@ -108,9 +93,8 @@ def cost_stressed_config(base: SandboxConfig, multiplier: float) -> SandboxConfi
 
 
 def forced_flatten_count(result: SandboxResult) -> int:
-    """Count executions obtained through the simulator's failure-bypassing EOD path."""
-
-    return sum(event.reason in FORCED_FLATTEN_REASONS for event in result.execution_events)
+    """Count the sales that only the end of the day caused, not the rule."""
+    return sum(event.reason == "Session-end forced virtual flatten" for event in result.execution_events)
 
 
 def random_entry_control(
@@ -118,21 +102,9 @@ def random_entry_control(
     config: SandboxConfig,
     strategy: SandboxResult,
     trials: int = 100,
-    replay_runner: SandboxReplayRunner | None = None,
 ) -> float:
     """Return the strategy's percentile among seeded random entries of the same size and hold."""
     rng = random.Random(config.random_seed + 99)
-    if replay_runner is not None and replay_runner.exact_runtime_observation:
-        returns = [
-            replay_runner.run(
-                bundle,
-                config,
-                signals=_random_runtime_signals(bundle, config, rng),
-            ).return_pct
-            for _ in range(trials)
-        ]
-        return _percentile_rank(returns, strategy.return_pct)
-
     buys = [fill.quantity * fill.price for fill in strategy.fills if fill.side == "buy"]
     if buys:
         config = replace(config, order_notional=sum(buys) / len(buys))
@@ -160,51 +132,6 @@ def random_entry_control(
                 pnl += gross - costs
         returns.append(pnl / config.initial_cash * 100.0)
     return _percentile_rank(returns, strategy.return_pct)
-
-
-def _random_runtime_signals(
-    bundle: HistoricalBundle,
-    config: SandboxConfig,
-    rng: random.Random,
-) -> tuple[Signal, ...]:
-    """Build one seeded, feasible random policy for the exact causal execution path."""
-
-    indices_by_session: dict[str, list[int]] = {}
-    for index, frame in enumerate(bundle.frames):
-        indices_by_session.setdefault(
-            session_key(frame.start, bundle.market_hours),
-            [],
-        ).append(index)
-    regimes = [Regime.FLAT] * len(bundle.frames)
-    hold_bars = max(1, round(config.max_hold_minutes / interval_minutes(bundle.interval)))
-    for indices in indices_by_session.values():
-        if len(indices) < 3:
-            continue
-        entries = min(config.max_entries_per_day, max(1, len(indices) // hold_bars))
-        if config.settlement_model == "cash_t1":
-            settled_tranches = max(1, int(config.initial_cash // config.order_notional))
-            entries = min(entries, settled_tranches)
-        local_choices = sorted(
-            rng.sample(range(1, len(indices) - 1), min(entries, len(indices) - 2))
-        )
-        occupied_until = -1
-        for local_entry in local_choices:
-            if local_entry <= occupied_until:
-                continue
-            local_exit = min(len(indices) - 1, local_entry + hold_bars)
-            regime = Regime.BULLISH if rng.random() < 0.5 else Regime.BEARISH
-            for local_index in range(local_entry, local_exit):
-                regimes[indices[local_index]] = regime
-            occupied_until = local_exit
-    return tuple(
-        Signal(
-            regime,
-            0.5 if regime is not Regime.FLAT else 0.0,
-            "Seeded random-entry control",
-            timestamp=frame.qqq.start,
-        )
-        for frame, regime in zip(bundle.frames, regimes, strict=True)
-    )
 
 
 def _percentile_rank(returns: list[float], strategy_return_pct: float) -> float:

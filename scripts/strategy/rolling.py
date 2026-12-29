@@ -23,16 +23,22 @@ def momentum_signal(config: StrategyConfig, first: float, last: float, at: datet
 class RollingMomentumStrategy:
     """Use the oldest observation still inside the lookback, with a 30 minute minimum."""
 
+    waits = ""
+
     def __init__(self, config: StrategyConfig) -> None:
         config.validate()
         self.config = config
         self.window = timedelta(minutes=config.lookback_minutes)
         self.samples: deque[tuple[datetime, float]] = deque(maxlen=MAX_SAMPLES)
-        self.reset()
 
     def reset(self) -> None:
         self.samples.clear()
-        self.last_signal = Signal(Regime.FLAT, 0, "Waiting for QQQ history", ready=False)
+
+    def on_gap(self, since: datetime) -> None:
+        self.reset()
+
+    def warmup_minutes(self, step: int) -> int:
+        return int(MIN_SPAN.total_seconds() // 60)
 
     def on_window(self, points: deque[tuple[datetime, float]], quote: Quote, at: datetime) -> Signal:
         """Reuse the risk window, including after restart. For a wide quote the
@@ -61,5 +67,4 @@ class RollingMomentumStrategy:
             self.samples.popleft()
         self.samples.append((at, bar.close))
         first_at, first = self.samples[0]
-        self.last_signal = self._evaluate(at, first_at, at, len(self.samples), first, bar.close)
-        return self.last_signal
+        return self._evaluate(at, first_at, at, len(self.samples), first, bar.close)

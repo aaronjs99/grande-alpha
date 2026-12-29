@@ -16,11 +16,19 @@ def check_desktop() -> dict:
     # This diagnostic must never open an operator window, worker or broker session.
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     from PySide6.QtGui import QIcon
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QScrollArea
 
     from grande_alpha.strategy.registry import strategy_profile
+    from grande_alpha.ui.file_window import FileWindow
     from grande_alpha.ui.session_window import SessionWindow
+    from grande_alpha.ui.stop_seal import StopSeal
     from grande_alpha.ui.themes import apply_application_theme
+
+    def narrow(dialog):
+        dialog.resize(370, 650)
+        for _ in range(3):
+            app.processEvents()
+        return dialog
 
     app = QApplication([])
     apply_application_theme("light")
@@ -40,66 +48,69 @@ def check_desktop() -> dict:
         selected = strategy_profile("ema_momentum", interval_seconds=300, fast_ema=7)
         window._show_setup()
         window.paper_strategy.set_profile(selected)
-        window.setup_dialog.resize(370, 650)
-        for _ in range(3):
-            app.processEvents()
-        if window.setup_tabs.widget(0).horizontalScrollBar().maximum():
-            raise RuntimeError("The paper strategy selector overflows at narrow width")
-        window.setup_dialog.reject()
+        setup, picker = narrow(window.setup_dialog), window.paper_strategy
+        if (setup.pages.widget(0).horizontalScrollBar().maximum() or not picker.edit.isVisible()
+                or picker.geometry().right() > setup.width() or picker.edit.geometry().right() > picker.width()):
+            raise RuntimeError("The rule of paper overflows at narrow width")
+        window._show_setup("broker")
+        setup.show_details(True)
+        if narrow(setup).pages.widget(1).horizontalScrollBar().maximum():
+            raise RuntimeError("The files of the live page overflow at narrow width")
+        window._choose_candidate()
+        chooser = narrow(setup.findChild(FileWindow))
+        if app.activeModalWidget() is not None or not chooser.findChild(StopSeal).isEnabled():
+            raise RuntimeError("The window for files must open without blocking STOP")
+        chooser.reject()
+        setup.reject()
         window._edit_candidate(new=True)
-        editor = window._candidate_editor
-        editor.resize(370, 650)
-        for _ in range(3):
-            app.processEvents()
-        if editor.tabs.widget(0).horizontalScrollBar().maximum() != 0:
-            raise RuntimeError("The packaged setup form overflows at narrow width")
-        editor.tabs.setCurrentIndex(1)
+        editor = narrow(window._candidate_editor)
         if window.paper_strategy.profile != selected or editor.strategy.profile.name != "qqq_momentum":
             raise RuntimeError("Paper and broker profiles must be independent")
-        editor.strategy.set_profile(selected)
-        for _ in range(3):
-            app.processEvents()
-        if (editor.tabs.widget(1).horizontalScrollBar().maximum()
-                or editor._document()["strategy"] != selected.as_dict()):
-            raise RuntimeError("The ETF rule is clipped or missing from the setup")
+        chosen = strategy_profile("opening_breakout", interval_seconds=300, opening_range_minutes=20)
+        editor.inputs["allowed_symbols"].setText("TQQQ")
+        editor.strategy.set_profile(chosen)
+        narrow(editor)
+        if (any(editor.tabs.widget(page).horizontalScrollBar().maximum() for page in (0, 1))
+                or editor._document()["strategy"] != chosen.as_dict()):
+            raise RuntimeError("The packaged setup form overflows at narrow width or lost its rule")
         editor.strategy.edit.click()
-        settings = editor.strategy._editor
-        if settings is None or app.activeModalWidget() is not None or window.review_button.isEnabled():
+        settings = narrow(editor.strategy._editor)
+        if app.activeModalWidget() is not None or window.review_button.isEnabled() or not settings.stop_button.isEnabled():
             raise RuntimeError("The rule editor must open without blocking STOP")
-        settings.fields["fast_ema"].setText("9")
-        if settings.read().config.fast_ema != 9 or editor.strategy.profile != selected:
+        settings.details_button.click()
+        if narrow(settings).sheet.findChild(QScrollArea).horizontalScrollBar().maximum():
+            raise RuntimeError("The settings of a rule overflow at narrow width")
+        settings.fields["opening_range_minutes"].setText("30")
+        if settings.read().config.opening_range_minutes != 30 or editor.strategy.profile != chosen:
             raise RuntimeError("Unsaved settings changed the original profile")
         settings.reject()
-        if editor.strategy.profile != selected or editor.strategy._editor is not None:
+        if editor.strategy.profile != chosen or editor.strategy._editor is not None:
             raise RuntimeError("Cancelled settings changed the broker strategy")
         editor.reject()
         window._show_strategy_comparison()
-        comparison = window._strategy_dialog
-        comparison.resize(370, 620)
-        for _ in range(3):
-            app.processEvents()
-        if comparison.run_button.isEnabled() or comparison.save_rule.isEnabled() or window._tasks:
+        comparison = narrow(window._strategy_dialog)
+        if comparison.run_button.isVisible() or comparison.save_rule.isVisible() or window._tasks:
             raise RuntimeError("The strategy comparison unexpectedly started work on opening")
+        comparison.show_details(True)
         pick = comparison.strategy
-        pick.suggest_interval(300)
-        pick.combo.setCurrentIndex(pick.combo.findData("ema_momentum"))
-        if pick.profile.interval_seconds != 300:
-            raise RuntimeError("The comparison ignored the cache interval")
+        pick.edit.click()
+        pick._editor.buttons["ema_momentum"].click()
+        pick._editor.use_button.click()
+        if pick.for_bars(300).interval_seconds != 300 or pick.for_bars(60).interval_seconds != 60:
+            raise RuntimeError("An unchanged rule does not follow the bars of the prices")
         pick.set_profile(selected)
-        pick.suggest_interval(60 if selected.interval_seconds == 300 else 300)
-        if pick.profile != selected:
-            raise RuntimeError("A cache change modified an explicit profile")
+        if narrow(comparison).sheet.width() > 370 or pick.for_bars(300) != selected:
+            raise RuntimeError("Prices changed an edited rule")
         comparison.reject()
-        window._show_trade_history()
-        trades = window._trades_dialog
-        trades.resize(370, 620)
-        for _ in range(3):
-            app.processEvents()
-        if trades._task is not None or trades.export_button.isEnabled() or window._tasks:
-            raise RuntimeError("Trade history unexpectedly loaded a file on opening")
-        trades.reject()
 
-        async def check_journal():
+        async def check_records():
+            window._show_trade_history()
+            trades = window._trades_dialog
+            trades.resize(370, 620)
+            await trades._task
+            if trades._loaded is not None or trades.export_button.isEnabled():
+                raise RuntimeError("Trade history found trades in an empty folder")
+            trades.reject()
             window._show_paper_journal()
             journal = window._journal_dialog
             await journal._task
@@ -107,7 +118,7 @@ def check_desktop() -> dict:
                 raise RuntimeError("The packaged paper journal did not open empty and read-only")
             journal.reject()
 
-        asyncio.run(check_journal())
+        asyncio.run(check_records())
         window._closing = True
         window.close()
         app.processEvents()

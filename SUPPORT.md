@@ -16,9 +16,10 @@ Search [existing issues](https://github.com/aaronjs99/grande-alpha/issues) befor
 
 ## Before reporting a bug
 
-1. Reproduce the issue in research mode if possible.
+1. Reproduce the issue with play money if possible.
 2. Run `./grande.ps1 verify` from a source checkout.
-3. Note the GRANDE Alpha version, Windows version, Python version, and exact safe reproduction steps.
+3. Note the GRANDE Alpha version, the Windows and Python version or the phone and its Android version, and exact safe
+   reproduction steps.
 4. If useful, include output from `.\grande.ps1 cli records status` and
    `.\grande.ps1 cli session status`. Session status can contain the full account number, an
    amount of the account's cash (`spare_cash`), scope digest and local paths; remove them first.

@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import datetime
 from statistics import pstdev
 
-from grande_alpha.research.agent_models import AgentDecision, AgentSettings
+from grande_alpha.research.agent_models import MAX_PAPER_EXPOSURE_PCT, MAX_PAPER_POSITIONS, AgentDecision
 
 ADAPTIVE_POLICY = "adaptive-trend-v1"
 HISTORY_SECONDS = 600
@@ -101,9 +101,7 @@ def adaptive_decision(item: AgentDecision, history, state: dict, now: datetime) 
                   (" · virtual entry awaiting confirmation" if key in occupied else ""))
 
 
-def limit_entries(
-    decisions: list[AgentDecision], state: dict, settings: AgentSettings
-) -> list[AgentDecision]:
+def limit_entries(decisions: list[AgentDecision], state: dict) -> list[AgentDecision]:
     """Reserve capacity within a batch as well as across both market workers."""
     occupied = set(state["positions"]) | {k for k, v in state["pending"].items() if v["side"] == "buy"}
     costs = {k: float(p["cost"]) for k, p in state["positions"].items()}
@@ -111,16 +109,15 @@ def limit_entries(
     costs.update({k: trade_cash for k in occupied if k not in costs})
     family = {"equity:QQQ", "equity:TQQQ", "equity:SQQQ"}
     result = []
-    max_positions = settings.paper_max_positions
-    max_exposure = settings.paper_max_exposure_pct / 100
+    max_exposure = MAX_PAPER_EXPOSURE_PCT / 100
     for item in decisions:
         key, reason = item.instrument.key, ""
         if item.action == "buy" and item.buy_allowed:
             others = occupied - {key}
             if float(state["max_drawdown_pct"]) >= MAX_DRAWDOWN_PCT:
                 reason = "Paper session drawdown reached 3%; new entries paused until a new session"
-            elif len(others) >= max_positions:
-                reason = f"Paper position limit: {max_positions} held or pending entries"
+            elif len(others) >= MAX_PAPER_POSITIONS:
+                reason = f"Paper position limit: {MAX_PAPER_POSITIONS} held or pending entries"
             elif key in family and others & family:
                 reason = "Paper exposure limit: only one of QQQ, TQQQ or SQQQ at a time"
             elif sum(costs[k] for k in others) + trade_cash > float(state["initial_cash"]) * max_exposure + 1e-6:

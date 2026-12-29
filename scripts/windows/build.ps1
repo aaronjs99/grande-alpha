@@ -120,7 +120,7 @@ try {
 }
 $Distribution = Split-Path -Parent $Executable
 foreach ($Document in @('LICENSE', 'NOTICE', 'README.md', 'PRIVACY.md', 'SECURITY.md', 'SUPPORT.md',
-    'CODE_OF_CONDUCT.md', 'CONTRIBUTING.md')) {
+    'CODE_OF_CONDUCT.md', 'CONTRIBUTING.md', 'CHANGELOG.md')) {
     Copy-Item -LiteralPath (Join-Path $ProjectRoot $Document) -Destination $Distribution
 }
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'docs') -Destination $Distribution -Recurse -Force

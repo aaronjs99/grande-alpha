@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
 from grande_alpha.configuration.value_checks import require_finite_fields, require_integer_fields
@@ -16,25 +17,20 @@ MAX_GAP = timedelta(minutes=15)
 MIN_SPAN = timedelta(minutes=30)
 MIN_SAMPLES = 6
 MAX_SAMPLES = int(RISK_WINDOW.total_seconds()) * 4 + 1  # 250 ms polling
+WAITS = "This rule waits for the next trading day"
 
 
 class BarBuilder:
-    """Aggregate in constant space. A later bucket closes the previous one."""
+    """Bars of QQQ in constant space. A later bucket closes the previous one."""
 
-    def __init__(self, symbol: str = "QQQ", seconds: int = 60) -> None:
+    def __init__(self, seconds: int) -> None:
         if type(seconds) is not int or seconds <= 0:
             raise ValueError("Bar seconds must be a positive integer")
-        self.symbol = symbol
         self.seconds = seconds
         self._bucket: datetime | None = None
         self._last: datetime | None = None
         self._samples = 0
         self._open = self._high = self._low = self._close = 0.0
-
-    def update(self, quote: Quote) -> Bar | None:
-        if quote.symbol != self.symbol:
-            return None
-        return self.observe(quote.timestamp, quote.mid)
 
     def observe(self, timestamp: datetime, mid: float) -> Bar | None:
         if self._last is not None and timestamp < self._last:
@@ -57,13 +53,13 @@ class BarBuilder:
     def finish(self) -> Bar | None:
         if self._bucket is None:
             return None
-        result = Bar(self.symbol, self._bucket, self._open, self._high,
+        result = Bar("QQQ", self._bucket, self._open, self._high,
                      self._low, self._close, self._samples)
         self._bucket = None
         return result
 
 
-DEFAULT_COST_BPS = 10.0
+DEFAULT_COST_BPS = 15.0  # What the comparison charges: 5 for the spread, and 5 of slippage each way
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -87,6 +83,26 @@ class StrategyParameters:
     entry_bps: float = 30.0
 
 
+# The settings of the rules in plain words, for every surface. A step is one completed bar; 100 times 0.01% is 1%.
+SETTINGS = MappingProxyType({
+    "lookback_minutes": "Look back (minutes)",
+    "entry_bps": "Smallest move to buy (0.01%)",
+    "warmup_bars": "Steps before the first signal",
+    "fast_ema": "Fast average (steps)",
+    "slow_ema": "Slow average (steps)",
+    "momentum_bars": "Latest move (steps)",
+    "trend_threshold_bps": "Smallest trend (0.01%)",
+    "trend_short_bars": "Short trend (steps)",
+    "trend_medium_bars": "Middle trend (steps)",
+    "trend_long_bars": "Long trend (steps)",
+    "round_trip_cost_bps": "Cost, buy and sell (0.01%)",
+    "close_momentum_bps": "Smallest move (0.01%)",
+    "opening_range_minutes": "Opening range (minutes)",
+    "breakout_buffer_bps": "Distance from the range (0.01%)",
+    "ensemble_min_votes": "Votes needed",
+})
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StrategyConfig(StrategyParameters):
     round_trip_cost_bps: float = DEFAULT_COST_BPS
@@ -103,38 +119,47 @@ class StrategyConfig(StrategyParameters):
         require_finite_fields(self, (
             "trend_threshold_bps", "close_momentum_bps", "breakout_buffer_bps", "round_trip_cost_bps", "entry_bps",
         ))
-        if not 31 <= self.lookback_minutes <= 120 or not 0 < self.entry_bps <= 10_000:
-            raise ValueError("Use 31 to 120 minutes and a positive entry threshold up to 10000 bps")
-        if max(self.warmup_bars, self.momentum_bars, self.trend_long_bars, self.slow_ema) > 4096:
-            raise ValueError("Indicator windows cannot exceed 4096 bars")
-        if self.round_trip_cost_bps < 0:
-            raise ValueError("The round-trip cost floor must be finite and nonnegative")
-        if self.fast_ema < 1 or self.slow_ema < 2 or self.fast_ema >= self.slow_ema:
-            raise ValueError("Fast EMA must be positive and smaller than slow EMA")
-        if self.momentum_bars < 1 or self.warmup_bars < 1 or (
-            "slow_ema" in STRATEGIES[self.strategy_name].parameters and self.warmup_bars < self.slow_ema + 2
+        used = STRATEGIES[self.strategy_name]
+        short, medium, long = self.trend_short_bars, self.trend_medium_bars, self.trend_long_bars
+        warmup = self.slow_ema + 2 if "slow_ema" in used.parameters else 1
+        voters = len(used.components)
+        for name, valid, need in (
+            ("lookback_minutes", 31 <= self.lookback_minutes <= 120, "enter 31 to 120"),
+            ("entry_bps", 0 < self.entry_bps <= 10_000, "enter more than 0, up to 10000"),
+            *((name, getattr(self, name) <= 4096, "enter at most 4096")
+              for name in ("warmup_bars", "momentum_bars", "trend_long_bars", "slow_ema")),
+            ("round_trip_cost_bps", self.round_trip_cost_bps >= 0, "enter 0 or more"),
+            ("slow_ema", self.slow_ema >= 2, "enter at least 2"),
+            ("fast_ema", 1 <= self.fast_ema < self.slow_ema, "enter at least 1 and less than the slow average"),
+            ("momentum_bars", self.momentum_bars >= 1, "enter at least 1"),
+            ("warmup_bars", self.warmup_bars >= warmup, f"enter at least {warmup}"),
+            ("trend_threshold_bps", self.trend_threshold_bps > 0, "enter more than 0"),
+            ("trend_short_bars", short > 0, "enter at least 1"),
+            ("trend_medium_bars", short < medium, "enter more than the short trend"),
+            ("trend_long_bars", medium < long, "enter more than the middle trend"),
+            ("close_momentum_bps", self.close_momentum_bps > 0, "enter more than 0"),
+            ("breakout_buffer_bps", self.breakout_buffer_bps >= 0, "enter 0 or more"),
+            ("opening_range_minutes", 5 <= self.opening_range_minutes <= 120, "enter 5 to 120"),
+            ("ensemble_min_votes", not voters or 1 <= self.ensemble_min_votes <= voters, f"enter 1 to {voters}"),
         ):
-            raise ValueError("Warm-up must be at least slow EMA + 2; momentum must be positive")
-        if self.trend_threshold_bps <= 0:
-            raise ValueError("Trend threshold must be positive")
-        horizons = (self.trend_short_bars, self.trend_medium_bars, self.trend_long_bars)
-        if not (0 < horizons[0] < horizons[1] < horizons[2]):
-            raise ValueError("Trend horizons must be positive and strictly increasing")
-        if self.close_momentum_bps <= 0 or self.breakout_buffer_bps < 0:
-            raise ValueError("Momentum threshold must be positive and breakout buffer nonnegative")
-        if not 5 <= self.opening_range_minutes <= 120:
-            raise ValueError("Opening range must be between 5 and 120 minutes")
-        size = len(STRATEGIES[self.strategy_name].components)
-        if "ensemble_min_votes" in STRATEGIES[self.strategy_name].parameters and not 1 <= self.ensemble_min_votes <= size:
-            raise ValueError(f"Ensemble vote threshold must be between 1 and {size}")
+            if not valid:
+                raise ValueError(f"{SETTINGS[name]}: {need}")
 
 
 class SignalStrategy(Protocol):
-    last_signal: Signal
+    """One rule. Its state lasts for one session, and it never sees a bar that is not complete."""
+
+    waits: str  # Why the rule cannot act today any more, in plain words. Empty while it still can.
 
     def on_bar(self, bar: Bar) -> Signal: ...
 
+    def on_gap(self, since: datetime) -> None:
+        """Bars from `since` on are missing in this session. Drop only what they were needed for."""
+
     def reset(self) -> None: ...
+
+    def warmup_minutes(self, step: int) -> int:
+        """Minutes from the open to the first signal, with bars of `step` minutes."""
 
 
 @runtime_checkable

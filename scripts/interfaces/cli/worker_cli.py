@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from grande_alpha.configuration.config import data_dir
-from grande_alpha.execution.candidate_profile import candidate_template
+from grande_alpha.execution.candidate_profile import candidate_template, check_live_rule
+from grande_alpha.execution.worker_control import MAX_POLL_SECONDS, MIN_POLL_SECONDS
 from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError, WorkerNotRunning
 from grande_alpha.execution.worker_process import launch_worker
 from grande_alpha.execution.worker_status import (
@@ -18,6 +20,8 @@ from grande_alpha.execution.worker_status import (
     stop_existing_worker,
 )
 from grande_alpha.strategy.registry import load_strategy
+
+POLL_HELP = f"Seconds between checks, {MIN_POLL_SECONDS} to {MAX_POLL_SECONDS} (default 5)"
 
 
 def add_session_commands(root_commands) -> None:
@@ -51,8 +55,7 @@ def add_session_commands(root_commands) -> None:
     review.add_argument("--candidate", required=True)
     review.add_argument("--authorization", required=True)
     review.add_argument("--earnings-database", required=True)
-    review.add_argument("--poll-seconds", type=float, default=5.0,
-                        help="Seconds between strategy checks, at most 360 (default 5)")
+    review.add_argument("--poll-seconds", type=float, default=5.0, help=POLL_HELP)
     review.set_defaults(func=command_worker_control)
 
     for name, description in (
@@ -75,8 +78,7 @@ def add_session_commands(root_commands) -> None:
     run.add_argument("--candidate", required=True, help="Mixed stock/ETF candidate JSON")
     run.add_argument("--authorization", required=True, help="Exact-scope authorization path")
     run.add_argument("--earnings-database", required=True, help="Earnings observation database")
-    run.add_argument("--poll-seconds", type=float, default=5.0,
-                     help="Seconds between strategy checks, at most 360 (default 5)")
+    run.add_argument("--poll-seconds", type=float, default=5.0, help=POLL_HELP)
     run.set_defaults(func=command_worker_run)
 
 
@@ -136,7 +138,9 @@ def _show_status(status: dict) -> None:
 def command_candidate_template(args) -> int:
     document = candidate_template()
     if args.strategy_file:
-        document["strategy"] = load_strategy(args.strategy_file).as_dict()
+        strategy = load_strategy(args.strategy_file)
+        check_live_rule(strategy)
+        document["strategy"] = strategy.as_dict()
     _show(document)
     return 0
 
@@ -156,7 +160,7 @@ def _review_payload(args) -> dict:
         "candidate_path": str(Path(args.candidate).resolve()),
         "authorization_path": str(Path(args.authorization).resolve()),
         "earnings_database": str(Path(args.earnings_database).resolve()),
-        "poll_seconds": args.poll_seconds or 5.0,
+        "poll_seconds": args.poll_seconds,
     }
 
 
@@ -168,7 +172,8 @@ def command_worker_run(args) -> int:
     phrase = f"AUTHORIZE {review['scope_digest']}"
     _approval(
         ("Approving also withdraws your earlier approval, which was for another setup, account or trading rule. "
-         if review["replaces_approval"] else "") + "This approval permits real-money autonomous orders within the displayed account, symbols and limits. "
+         if review["replaces_approval"] else "") + "This approval permits real-money autonomous orders within the displayed account, symbols and limits, "
+        f"with a check every {args.poll_seconds:g} seconds. {'' if review['can_buy'] else 'It buys nothing before it ends. '}"
         "Stop or revoke remains available; broker orders already sent may still fill.",
         phrase,
     )
@@ -222,7 +227,7 @@ def command_worker_control(args) -> int:
         client = _client(launch=False)
         scope = client.request("status", {})["scope_digest"]
         if not scope:
-            raise RuntimeError("Review an exact candidate first")
+            raise RuntimeError("Review a setup first with session review")
         phrase = f"AUTHORIZE {scope}"
         _approval("Approve real-money autonomous orders for the reviewed scope.", phrase)
         _show(client.request("authorize", {"phrase": phrase}))
@@ -232,7 +237,7 @@ def command_worker_control(args) -> int:
         status = current_worker_status(client)
         scope = status["scope_digest"]
         if not scope:
-            raise RuntimeError("Review and authorize an exact candidate first")
+            raise RuntimeError("Review and approve a setup first with session review and session authorize")
         _show(client.request("start", {"scope_digest": scope,
                                         "expected_generation": status["generation"]}))
         return 0
@@ -283,14 +288,14 @@ def command_resolve_order(args) -> int:
 def command_worker_stop(_args) -> int:
     """Fence submissions even if the broker or worker control channel is unresponsive."""
     target = data_dir()
-    try:
-        result = LocalControlClient(target).request("stop", {}, timeout_seconds=8)
-        _show(result)
-        return 0
-    except Exception as error:  # Windows pipe and credential errors share no common base class.
-        _show({**stop_existing_worker(target), "broker_cleanup_verified": False,
-               "worker_response": str(error)})
-        return 0
+    with ThreadPoolExecutor(1) as beside:
+        saved = beside.submit(stop_existing_worker, target)  # At once: a frozen worker finds it on disk when it wakes.
+        try:
+            result = LocalControlClient(target).request("stop", {}, timeout_seconds=8)
+        except Exception as error:  # Windows pipe and credential errors share no common base class.
+            result = {**saved.result(), "broker_cleanup_verified": False, "worker_response": str(error)}
+    _show(result)
+    return 0
 
 
 def command_research_mcp(args) -> int:

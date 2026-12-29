@@ -1,9 +1,4 @@
-from __future__ import annotations
-
-from .base import Repository
-
-
-class SchemaRepository(Repository):
+class SchemaMethods:
     def _initialize(self) -> None:
         with self._lock, self._connection:
             self._connection.executescript(
@@ -11,42 +6,6 @@ class SchemaRepository(Repository):
                 PRAGMA journal_mode=WAL;
                 PRAGMA synchronous=FULL;
                 PRAGMA foreign_keys=ON;
-                CREATE TABLE IF NOT EXISTS quotes (
-                    id INTEGER PRIMARY KEY,
-                    observed_at TEXT NOT NULL,
-                    symbol TEXT NOT NULL,
-                    bid REAL NOT NULL,
-                    ask REAL NOT NULL,
-                    last REAL NOT NULL,
-                    venue_timestamp TEXT NOT NULL,
-                    bid_timestamp TEXT,
-                    ask_timestamp TEXT,
-                    batch_id TEXT,
-                    batch_position INTEGER
-                );
-                CREATE INDEX IF NOT EXISTS idx_quotes_symbol_time ON quotes(symbol, observed_at);
-                CREATE TABLE IF NOT EXISTS quote_batches (
-                    batch_id TEXT PRIMARY KEY,
-                    stream_id TEXT NOT NULL,
-                    observed_at TEXT NOT NULL,
-                    schema_version INTEGER NOT NULL CHECK(schema_version IN (1,2)),
-                    symbol_count INTEGER NOT NULL CHECK(symbol_count = 3)
-                    ,validation_profile TEXT NOT NULL DEFAULT 'passive_unvalidated'
-                    ,validation_version INTEGER NOT NULL DEFAULT 0
-                    ,max_age_seconds REAL
-                    ,max_skew_seconds REAL
-                );
-                CREATE TABLE IF NOT EXISTS bars (
-                    id INTEGER PRIMARY KEY,
-                    symbol TEXT NOT NULL,
-                    start_at TEXT NOT NULL,
-                    open REAL NOT NULL,
-                    high REAL NOT NULL,
-                    low REAL NOT NULL,
-                    close REAL NOT NULL,
-                    samples INTEGER NOT NULL,
-                    UNIQUE(symbol, start_at)
-                );
                 CREATE TABLE IF NOT EXISTS receipts (
                     id INTEGER PRIMARY KEY,
                     created_at TEXT NOT NULL,
@@ -259,75 +218,4 @@ class SchemaRepository(Repository):
                 """CREATE UNIQUE INDEX IF NOT EXISTS idx_order_intents_account_order
                 ON order_intents(account_number,broker_order_id)
                 WHERE account_number IS NOT NULL AND broker_order_id IS NOT NULL"""
-            )
-            quote_columns = {
-                row["name"] for row in self._connection.execute("PRAGMA table_info(quotes)").fetchall()
-            }
-            if "batch_id" not in quote_columns:
-                self._connection.execute("ALTER TABLE quotes ADD COLUMN batch_id TEXT")
-            if "batch_position" not in quote_columns:
-                self._connection.execute("ALTER TABLE quotes ADD COLUMN batch_position INTEGER")
-            if "bid_timestamp" not in quote_columns:
-                self._connection.execute("ALTER TABLE quotes ADD COLUMN bid_timestamp TEXT")
-            if "ask_timestamp" not in quote_columns:
-                self._connection.execute("ALTER TABLE quotes ADD COLUMN ask_timestamp TEXT")
-            quote_batch_columns = {
-                row["name"] for row in self._connection.execute("PRAGMA table_info(quote_batches)").fetchall()
-            }
-            if "stream_id" not in quote_batch_columns:
-                self._connection.execute(
-                    "ALTER TABLE quote_batches ADD COLUMN stream_id TEXT NOT NULL DEFAULT ''"
-                )
-            for column, declaration in {
-                "validation_profile": "TEXT NOT NULL DEFAULT 'passive_unvalidated'",
-                "validation_version": "INTEGER NOT NULL DEFAULT 0",
-                "max_age_seconds": "REAL",
-                "max_skew_seconds": "REAL",
-            }.items():
-                if column not in quote_batch_columns:
-                    self._connection.execute(f"ALTER TABLE quote_batches ADD COLUMN {column} {declaration}")
-            quote_batch_sql = (
-                str(
-                    self._connection.execute(
-                        "SELECT sql FROM sqlite_master WHERE type='table' AND name='quote_batches'"
-                    ).fetchone()["sql"]
-                )
-                .replace(" ", "")
-                .lower()
-            )
-            if "check(schema_version=1)" in quote_batch_sql:
-                self._connection.execute(
-                    """
-                    CREATE TABLE quote_batches_v2_migration (
-                        batch_id TEXT PRIMARY KEY,
-                        stream_id TEXT NOT NULL,
-                        observed_at TEXT NOT NULL,
-                        schema_version INTEGER NOT NULL CHECK(schema_version IN (1,2)),
-                        symbol_count INTEGER NOT NULL CHECK(symbol_count = 3),
-                        validation_profile TEXT NOT NULL DEFAULT 'passive_unvalidated',
-                        validation_version INTEGER NOT NULL DEFAULT 0,
-                        max_age_seconds REAL,
-                        max_skew_seconds REAL
-                    )
-                    """
-                )
-                self._connection.execute(
-                    """
-                    INSERT INTO quote_batches_v2_migration(
-                        batch_id,stream_id,observed_at,schema_version,symbol_count,
-                        validation_profile,validation_version,max_age_seconds,max_skew_seconds
-                    ) SELECT batch_id,stream_id,observed_at,schema_version,symbol_count,
-                        validation_profile,validation_version,max_age_seconds,max_skew_seconds
-                      FROM quote_batches
-                    """
-                )
-                self._connection.execute("DROP TABLE quote_batches")
-                self._connection.execute("ALTER TABLE quote_batches_v2_migration RENAME TO quote_batches")
-            self._connection.execute(
-                """CREATE UNIQUE INDEX IF NOT EXISTS idx_quotes_batch_position
-                ON quotes(batch_id,batch_position) WHERE batch_id IS NOT NULL"""
-            )
-            self._connection.execute(
-                """CREATE UNIQUE INDEX IF NOT EXISTS idx_quotes_batch_symbol
-                ON quotes(batch_id,symbol) WHERE batch_id IS NOT NULL"""
             )

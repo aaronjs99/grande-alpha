@@ -43,6 +43,13 @@ def trading_date(timestamp: datetime, market_hours: str = "regular_hours") -> da
     return local.date()
 
 
+def next_opening(now: datetime) -> datetime:
+    """The first regular opening after this moment."""
+    noon = datetime.combine(now.astimezone(EASTERN).date(), time(12), tzinfo=EASTERN)
+    return next(opens for days in range(15) if (opens := (bounds := session_bounds(
+        noon + timedelta(days=days), "regular_hours"))[0]) < bounds[1] and opens > now)
+
+
 def session_bounds(timestamp: datetime, market_hours: str) -> tuple[datetime, datetime]:
     trade_date = trading_date(timestamp, market_hours)
     if regular_session_times(trade_date) is None:
@@ -95,7 +102,7 @@ def session_minutes(market_hours: str) -> int:
 
 
 class DecisionPolicy:
-    """Pure strategy-to-position policy shared by live and virtual execution."""
+    """What the replay of past prices and the paper decisions do with a signal. Live trading plans in mixed_portfolio."""
 
     def __init__(self, config: PolicyConfig) -> None:
         self.config = config

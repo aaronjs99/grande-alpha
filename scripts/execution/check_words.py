@@ -1,0 +1,56 @@
+"""One wording for what the engine's checks and refusals say in codes, for the desktop and the phone."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+TEST_RULES = ("Stocks and crypto", "Rules for tests only, never used live")  # What paper runs without a rule for funds.
+CHECKS = {
+    "NO_TICKET": "Nothing to buy or sell",
+    "THESIS_NOT_VALID": "Not bought: rule",
+    "BELOW_MINIMUM": "Order too small",
+    "RISK_BLOCKED": "Order held back",
+    "RESPONSE_RECORDED": "Order sent",
+    "WAITING_ON_ORDER": "Order still open",
+    "WAITING_ON_POSITION": "Waiting after a fill",
+    "WAITING_ON_DATA": "Waiting for prices",
+    "HOLDING_WITHOUT_DATA": "No signal, still holding",
+    "READ_UNAVAILABLE": "Robinhood did not answer",
+    "BUSY": "Last check still running",
+}
+REASONS = {
+    "MOVE_TURNED_AROUND": "the move turned around",
+    "RULE_WANTS_CASH": "the rule asks for cash",
+    "ETF_SIGNAL_UNQUALIFIED": "QQQ too volatile, or its prices too old",
+    "NO_ROOM_IN_LIMITS": "no room in your limits",
+    "HOLDING_HORIZON_REACHED": "held for the longest time",
+    "DATA_UNAVAILABLE": "no signal for too long",
+    "QUOTE_NOT_EXECUTABLE": "quote too old or too wide",
+    "INSTRUMENT_NOT_TRADABLE": "not tradable now",
+    "ORDER_OR_DAILY_CAP": "daily limit used up",
+    "ORDER_RATE_LIMIT": "one minute's orders used up",
+    "PORTFOLIO_EXPOSURE_CAP": "holds all it may buy",
+    "DAILY_LOSS_STOP": "loss stop",
+    "INSUFFICIENT_SETTLED_BUYING_POWER": "not enough settled cash; SGOV, BIL and unsettled money do not count",
+    "OPPOSING_LEVERAGED_POSITION": "opposite fund still held",
+    "UNMANAGED_INVENTORY": "a rest of another fund is held",
+}
+
+
+def why(reasons: Any) -> str:
+    """The reasons of a check or an order in plain words; a code without words is still named."""
+    def plain(code: re.Match) -> str:
+        return REASONS.get(code[0]) or f"safety check: {code[0].lower().replace('_', ' ')}"
+
+    text = "; ".join(map(str, reasons or ())).replace("pending_approval", "waiting for your yes")
+    if "_CAP" in text:  # Then the cash is not what is missing.
+        text = re.sub(r"(; )?INSUFFICIENT_SETTLED_BUYING_POWER", "", text)
+    return re.sub(r"[A-Z]+(?:_[A-Z]+)+", plain, text)
+
+
+def said(check: dict[str, Any]) -> str:
+    """What a check came to, such as "Order held back: loss stop"; nothing before the first one."""
+    if not check.get("status"):
+        return ""
+    return CHECKS.get(check["status"], "Checked") + (f": {why(check['reasons'])}" if check.get("reasons") else "")
