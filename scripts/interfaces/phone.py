@@ -215,6 +215,8 @@ class _Watch(threading.Thread):
             state = next((told[key].words for key in ("silent", "saved", *ALARMS, "android") if key in told), status["phase"])
             title = "Live" if state in {"Running", "Connected", "Idle"} else f"Live. {for_phone(state)}"
             if not (at := instant(status["last_cycle"].get("at"))):
+                if status["phase"] == "Waiting for market":
+                    return title, "", True
                 return title, "First check is running" if self.app.unchecked() < FIRST_CHECK else "No check yet", True
             at = at.astimezone()
             return title, f"Last check {clock(at)}" + ("" if at.date() == utc_now().astimezone().date() else f" on {at:%A}"), True

@@ -464,7 +464,7 @@ class SetupWindow(PictureWindow):
         self.note.setVisible(live or not low)
         end = super()._place_words(land)
         if live:
-            if end - 24 > land:  # The quietest words go before they lie on the stops. The approval has them too.
+            if end + 24 > land:  # The quietest words go before they lie in the light above the stops. The approval has them too.
                 self.note.hide()
                 end = super()._place_words(land)
             return end

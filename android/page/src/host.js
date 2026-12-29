@@ -13,7 +13,7 @@ function ask(operation, payload = {}) {
   if (!window.GrandeHost) return Promise.reject(Error("This page cannot reach GRANDE's engine. Close the app and open it again"));
   const id = String(ask.number = (ask.number || 0) + 1);
   return new Promise((done, fail) => {
-    const late = setTimeout(() => fail(Error("GRANDE's engine did not answer in time")), (SECONDS[operation] || 40) * 1e3);
+    const late = setTimeout(() => fail(Error("GRANDE's engine did not answer in time")), Math.max(SECONDS[operation] || 40, device.starting ? 90 : 0) * 1e3);  // A slow phone needs its time for the first start.
     waiting.set(id, { done, fail, late });
     GrandeHost.postMessage(JSON.stringify({ id, operation, payload }));
   }).finally(() => {

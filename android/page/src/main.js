@@ -1,21 +1,26 @@
 // ---------- Actions ----------
 const NEVER_WAITS = new Set(["close", "shutdown"]);
-let stops = 0;
+/** One thing at a time. A sign-in waits in the browser and holds nothing up; another one can begin as soon as its page was there. */
+const waits = action => busy && !NEVER_WAITS.has(action) && (busy !== "connect" || action === "connect" && !away);
+let away;  // Since the last action began, something has covered this page.
+let stops = 0, turns = 0;
 const go = to => { location.hash = to; };
 /** The next screen of the same page. */
 const next = () => { draw(); const title = document.querySelector("#page h1"); scrollTo(0, 0); title.scrollIntoView({ block: "nearest" }); title.focus({ preventScroll: true }); };
 
 /** Only one at a time, except STOP and exit, which never wait. The job may return a sentence for the owner. */
 async function run(name, job, refused = refuse) {
-  if (busy) return;
+  if (waits(name)) return;
   busy = name;
+  away = false;
+  const turn = ++turns, current = () => turn === turns && busy === name;
   fault = undefined;
   say("");
   draw();
   try {
     const text = await job();
     if (text) say(text);
-  } catch (error) { refused(error.message); } finally { if (busy === name) busy = ""; }
+  } catch (error) { if (current()) refused(error.message); } finally { if (current()) busy = ""; }
   draw();
   await refresh(true);
 }
@@ -128,7 +133,7 @@ function started() { underway = "started"; judge(known); }
 /** STOP or exit, whatever else is going on. Without an answer the phone's own record blocks new orders, and Today says so. */
 async function end(operation, words, page) {
   if (busy === "connect") busy = "";  // The sign-in may still end in the browser; the page does not wait for it.
-  const real = atWork(), answer = ask(operation);  // It goes out before anything is drawn.
+  const { starting } = device, real = atWork(), answer = ask(operation);  // It goes out before anything is drawn.
   let text, saved;
   stops++;
   underway = "stopping";
@@ -146,7 +151,7 @@ async function end(operation, words, page) {
       failed = "";
       saved = true;
     } catch (fallback) {
-      if (!real && /^Nothing was running/.test(fallback.message)) text = "Nothing was running";
+      if ((!real || starting) && /^Nothing was running/.test(fallback.message)) text = "Nothing was running";
       else {
         failed = `${sentence(fallback.message)} Use the Robinhood app now.`;
         judge(known);
@@ -243,7 +248,7 @@ addEventListener("click", ({ target }) => {
   else if (pressed?.dataset.do && !pressed.hasAttribute("aria-disabled")) DO[pressed.dataset.do](pressed.dataset.extra);
 });
 addEventListener("keydown", ({ key }) => key === "Escape" && lifted && DO.leave());
-for (const kind of ["input", "change"]) addEventListener(kind, ({ target }) => {
+addEventListener("input", ({ target }) => {
   const id = target.type === "radio" ? target.name : target.id;
   if (id.startsWith("word-")) typed[id] = target.value; else form[id] = target.type === "checkbox" ? target.checked : target.value;
   if (target.type === "datetime-local") unfinished[target.validity.badInput ? "add" : "delete"](target.id.slice(2));
@@ -254,10 +259,17 @@ addEventListener("grandedevice", () => refresh(true));
 let resized;
 addEventListener("resize", () => {
   if (document.activeElement.matches("input")) document.activeElement.scrollIntoView({ block: "nearest" });  // The keyboard has come.
+  if (goal.width !== innerWidth) {  // After a turn the label may lie outside, so all is drawn again.
+    goal.key = "";
+    put($("labels"), "");
+  }
   clearTimeout(resized);
   resized = setTimeout(draw, 120);
 });
-document.addEventListener("visibilitychange", () => refresh());
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) away = true;
+  refresh();
+});
 matchMedia("(prefers-color-scheme:dark)").onchange = draw;
 document.fonts.load("1em Office").finally(() => refresh());
 setInterval(() => document.hidden || refresh(), 2e3);

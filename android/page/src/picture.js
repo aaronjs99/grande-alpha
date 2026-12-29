@@ -83,13 +83,14 @@ function paint(page, sheet) {
   edges();
   if (goal.view && document.activeElement?.matches("input:not([type=checkbox])") && goal.page === page && goal.sheet === sheet && goal.width === innerWidth) return;  // The keyboard is only a guest.
   const root = document.documentElement, canvas = $("sky"), edge = (selector, side) => document.querySelector(selector).getBoundingClientRect()[side] + scrollY;
-  root.style.setProperty("--high", `${innerHeight}px`);
+  root.style.setProperty("--high", innerHeight ? `${innerHeight}px` : "");  // Without a height yet, as behind a locked screen, the style asks the window.
+  edges();
   const beside = canvas.offsetLeft > 0, width = canvas.offsetWidth, height = sheet || beside ? innerHeight : Math.max(innerHeight, document.body.offsetHeight), head = $("top").offsetHeight;
   canvas.style.height = `${height}px`;
   const view = { ...VIEWS[page](), wide: width > height * 1.1, dark: root.dataset.theme === "dark", ...page === "paper" && { head },
     top: sheet || beside ? head : edge("#page .say", "bottom") + 8, land: beside ? $("stop").parentNode.getBoundingClientRect().top : sheet ? edge("#sheet section", "top") : edge("#page .foot", "top") };
   // Times count by the minute, and the newest price only with them.
-  const key = JSON.stringify([page, width, height, { ...view, curve: view.curve?.slice(0, -1) }], (name, value) => typeof value === "number" && Math.abs(value) < 9 ? Math.round(value * 390) : value);
+  const key = JSON.stringify([page, sheet, width, height, { ...view, curve: view.curve?.slice(0, -1) }], (name, value) => typeof value === "number" && Math.abs(value) < 9 ? Math.round(value * 390) : value);
   const now = performance.now(), check = live() && status.last_cycle?.at, rings = goal.check && check && check !== goal.check && now - goal.rung > 2e4;
   if (key === goal.key && !rings) return;
   const near = goal.page === page && Math.abs(view.at - goal.at) < .012;  // Farther away, the light does not glide.

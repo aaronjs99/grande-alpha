@@ -72,13 +72,14 @@ let reading, missed, files;
 /** One round at a time. After an action, wait for the running round and ask again. */
 async function refresh(again) {
   if (again && reading) await reading;
-  return reading ||= read().finally(() => { reading = null; });
+  return reading = reading || read().finally(() => { reading = null; });
 }
 
 async function read() {
   const before = status.generation, traded = () => JSON.stringify([day?.last_order_at, day?.held]), earlier = traded(), past = underway, over = () => { if (past === underway && past !== "stopping") underway = ""; };
   try {
     device = await ask("app_device");
+    for (const kept in formats) delete formats[kept];  // The time zone may be another one.
     const next = await ask("app_now", { device });
     missed = false;
     ({ status, android, day } = next);
@@ -87,6 +88,7 @@ async function read() {
     over();
     judge(next.told);
   } catch (error) {
+    if (!known && device.starting && /in time$/.test(error.message)) return;  // Nothing of GRANDE runs yet.
     if (known && !missed) { missed = true; return draw(); }  // One late answer is no alarm.
     status = {};
     over();
@@ -104,8 +106,8 @@ async function read() {
 
 /** What lies in the phone's files. It may take long, so nothing that is told of this moment waits for it. */
 function readFiles() {
-  files ||= (async () => {
-    setup ||= await ask("app_setup_read");
+  files = files || (async () => {
+    setup = setup || await ask("app_setup_read");
     if (shown === "paper") journal = await ask("app_paper_journal");
   })().catch(error => { if (!message && !failed) say(error.message); }).finally(() => { files = null; draw(); });
   if (shown === "trades" && day?.last_order_at) for (const by of ["month", grouping]) {  // The picture always shows the months.

@@ -789,6 +789,45 @@ async def check_session(window, sent) -> None:
     window._apply_status({**READY, "scope_digest": ""})
     window._load_candidate(path)
     window._show_setup("broker")
+    # Whoever closed the sign-in page can begin again, and nothing of the first one is told any more.
+    asked: list[asyncio.Future] = []
+
+    async def signing_in(operation, _payload, **_options):
+        if operation != "connect":
+            return {**READY, "scope_digest": ""}
+        asked.append(asyncio.get_running_loop().create_future())
+        return await asked[-1]
+
+    window._apply_status({**READY, "connected": False, "scope_digest": ""})
+    with (patch.object(window, "_request", signing_in), patch.object(window, "_launcher"), patch.object(window, "_client"),
+          patch.object(window, "_show_error") as told):
+        rounds = []
+        for number in (1, 2):
+            rounds.append(asyncio.create_task(window._connect()))
+            async with asyncio.timeout(5):
+                while len(asked) < number:
+                    await asyncio.sleep(.01)
+            require(window.connect_button.isEnabled() and window.connect_button.text() == "Sign in again", "A closed sign-in page left nothing to press")
+        asked[0].set_exception(RuntimeError("fixture"))
+        await rounds[0]
+        require(window._busy == "connect" and not told.called, "The sign-in that was given up ended or alarmed the new one")
+        asked[1].set_result({"accounts": [{"masked": "FIXTURE", "agentic_allowed": True}]})
+        await rounds[1]
+        require(not window._busy and not told.called and window.setup_dialog.accounts == ["FIXTURE"], "The second sign-in did not count")
+        # The second one fails before it reaches the worker, and then the first page is used after all.
+        first = asyncio.create_task(window._connect())
+        async with asyncio.timeout(5):
+            while len(asked) < 3:
+                await asyncio.sleep(.01)
+        shown = []
+        with patch.object(window, "_launcher", side_effect=lambda *_args, **_options: (
+                shown.append((window.connect_button.isEnabled(), window.connect_button.text())), 1 / 0)):
+            await window._connect()
+        asked[2].set_result({"accounts": []})
+        await first
+        require(shown == [(False, "Connecting…")], f"While the worker starts the button says {shown}")
+        require(not window._busy, "A sign-in that was given up left the window busy")
+        window.setup_dialog.accounts = ["FIXTURE"]
     # An open approval comes back instead of a new sign-in.
     review = {"account": "FIXTURE", "scope_digest": "a", "generation": 2, "limits": {"max_exposure_usd": 100}}
     window._review_result, window._approval_dialog = review, StartApprovalDialog(window, review)
@@ -925,7 +964,9 @@ def check_sums(directory) -> None:
             window._apply_status({**READY, "scope_digest": ""})
             setup = window.setup_dialog
             setup.accounts = ["••••1234"]
-            for most in ("25000.50", "9999999.99"):
+            for most, at in (("25000.50", NOW), ("9999999.99", NOW.replace(hour=5))):  # In the light of noon and of midnight.
+                lit = patch("grande_alpha.ui.setup_window.utc_now", return_value=at)
+                lit.start()
                 document = example_candidate()
                 document["scope"] |= {"account_number": "FIXTURE", "allowed_symbols": ["TQQQ"], "max_exposure_usd": float(most), "max_daily_notional_usd": 1e7}
                 path.write_text(json.dumps(document), encoding="utf-8")
@@ -944,6 +985,7 @@ def check_sums(directory) -> None:
                                 and shown.fontMetrics().horizontalAdvance(shown.text()) <= shown.visibleRegion().boundingRect().width(),
                                 f"{shown.text()} is cut on {page or 'the approval'} at {width} with text x {scale}: {faults}")
                 approval.reject()
+                lit.stop()
             trades = TradeHistoryDialog(window)
             trades.show()
             for size in ((350, 650), (700, 700), (1100, 740), (1440, 900)):

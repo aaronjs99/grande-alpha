@@ -608,6 +608,51 @@ async def check_transport(directory: Path) -> None:
                 refresh_status = 200
                 await runtime.close()
 
+            # Whoever closed the sign-in page can begin again at once, also after Stop: the newest sign-in counts.
+            # A connection that is opened without a sign-in, as for a resumed session, is not cut off by it.
+            for stopped in (False, True):
+                runtime = BrokerSessionRuntime(directory, control=control, broker_factory=local_broker,
+                                               contract_validator=lambda _broker: None)
+                worker, waiting, prompts = SessionWorker(control, runtime), [oauth.OAuthCallbackServer(0), callback], len(browser)
+                accepted, refresh_status = "", 503
+                with patch.object(robinhood_transport, "OAuthCallbackServer", lambda waiting=waiting: waiting.pop(0)):
+                    closed = asyncio.create_task(worker.handle("connect", {}))
+                    async with asyncio.timeout(10):
+                        while len(browser) == prompts:
+                            await asyncio.sleep(.02)
+                    if stopped:
+                        await worker.stop()
+                    await asyncio.wait_for(worker.handle("connect", {}), 10)
+                    await asyncio.wait([closed], timeout=5)
+                require(runtime.connected and len(browser) == prompts + 2 and closed.done()
+                        and str(closed.exception()) == session_runtime.NEWER_SIGN_IN,
+                        f"A sign-in whose page was closed could not be begun again{' after Stop' if stopped else ''}")
+                refresh_status = 200
+                await runtime._disconnect_broker()
+                open_delay = .3
+                resuming = asyncio.create_task(runtime.connect(False))
+                await asyncio.sleep(.1)
+                await runtime.connect()
+                require(resuming.done() and resuming.exception() is None, "A sign-in ended the connection of a resumed session")
+                open_delay = 0.0
+                await runtime.close()
+
+            # Connect pressed twice while a saved sign-in is renewed: its new token must not be lost, and no page opens.
+            runtime = BrokerSessionRuntime(directory, control=control, broker_factory=local_broker,
+                                           contract_validator=lambda _broker: None)
+            saved = local_broker(True).storage
+            saved._set("tokens", json.dumps(json.loads(saved._get("tokens")) | {"expires_at": 1.0}))
+            rotating, refresh_delay, prompts, before = True, .3, len(browser), len(grants)
+            pressed = asyncio.create_task(runtime.connect())
+            async with asyncio.timeout(10):
+                while len(grants) == before:
+                    await asyncio.sleep(.02)
+            twice = await asyncio.gather(pressed, runtime.connect(), return_exceptions=True)
+            require(all(isinstance(answer, dict) for answer in twice) and runtime.connected and len(browser) == prompts,
+                    f"A second press on Connect destroyed the saved sign-in: {twice}")
+            rotating, refresh_delay = False, 0.0
+            await runtime.close()
+
             # A session resumed during an outage waits for Robinhood and for its account, but not after Stop.
             exits.enter_context(patch.object(session_runtime, "CONNECT_AGAIN_SECONDS", .1))
             for stopped in (False, True):

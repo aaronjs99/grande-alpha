@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.30.1 - 2026-12-29
+
+- If you close Robinhood's sign-in page, choose **Sign in again**. Before, GRANDE waited up to five minutes for the closed page.
+- On the desktop, no words of the live setup fade into a bright sky at a large text size.
+
+**On the phone**
+
+- While the app starts for the first time it says **Opening**. On a slow phone it had said **May still trade** and **STOP failed**,
+  although nothing of GRANDE runs yet at that moment.
+- The first tap on **Done** counts while the keyboard is open.
+- An open sign-in page holds up nothing else in the app.
+- If Android ends a live session without a word, for example at an update of Android System WebView, **Live session interrupted**
+  now comes on every version of Android, as a rule within half an hour. Only you can resume the session.
+- Alarms still sound when many old ones wait unread, times follow a change of the time zone, and before the market opens the
+  notification no longer says that a check is running.
+
 ## 0.30.0 - 2026-12-29
 
 **Review and approve your live setup again after this update, because the trading rules were repaired. Until then GRANDE does not

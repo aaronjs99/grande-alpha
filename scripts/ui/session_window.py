@@ -98,6 +98,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPa
         self._stop_in_flight = False
         self._stop_requested = False
         self._exit_in_flight = False
+        self._sign_in: object = None
         self._research_busy = False
         self._paper_busy = False
         self._status_in_flight = False
@@ -290,10 +291,12 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPa
     async def _launch(self) -> None:
         """Start the worker, or find the one that runs."""
         self._launch_in_progress = True
+        self._refresh_controls()
         try:
             self._client = await asyncio.to_thread(self._launcher, self.data_dir, recover_existing=False)
         finally:
             self._launch_in_progress = False
+            self._refresh_controls()
         self._worker_seen = True
 
     def _write_durable_stop_fence(self) -> dict[str, Any]:
@@ -304,17 +307,18 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPa
         return await asyncio.get_running_loop().run_in_executor(self._stoppers, self._write_durable_stop_fence)
 
     async def _connect(self) -> None:
-        if (self._resume_approval() or self._busy or self._paper_busy or self._stop_in_flight or self._exit_in_flight
-                or not self._can_connect()):
+        if (self._resume_approval() or self._busy not in ("", "connect") or self._launch_in_progress or self._paper_busy
+                or self._stop_in_flight or self._exit_in_flight or not self._can_connect()):
             return
+        turn = self._sign_in = object()  # A newer one, after the page of this one was closed, takes over.
         self._set_busy("connect")
         self._clear_banner()
         self._log("info", "Starting or finding the local worker…")
         try:
             await self._launch()
-            result = await self._request(
-                "connect", {"authenticate": True}, timeout_seconds=300
-            )
+            result = await self._request("connect", {"authenticate": True}, timeout_seconds=300)
+            if turn is not self._sign_in:
+                return
             self._busy = "read"
             accounts = result.get("accounts") or []
             agentic = [item.get("masked", "") for item in accounts if item.get("agentic_allowed") is True]
@@ -327,9 +331,11 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPa
             self._log("success", self.connect_detail.text())
             await self._refresh_status(show_errors=True)
         except Exception as error:
-            self._show_error(f"Connection did not complete: {error}", "Could not connect")
+            if turn is self._sign_in:
+                self._show_error(f"Connection did not complete: {error}", "Could not connect")
         finally:
-            self._set_busy("")
+            if turn is self._sign_in:
+                self._set_busy("")
 
     async def _review(self) -> None:
         """Let Robinhood check the setup, then ask for the approval of exactly what was checked."""

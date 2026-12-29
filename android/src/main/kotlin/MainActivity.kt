@@ -38,6 +38,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val ORIGIN = "https://${WebViewAssetLoader.DEFAULT_DOMAIN}"
 private const val PAGE = "$ORIGIN/assets/index.html"
@@ -111,9 +112,11 @@ class MainActivity : ComponentActivity() {
         WebViewCompat.addWebMessageListener(this, "GrandeHost", setOf(ORIGIN)) { _, message, _, isMainFrame, reply ->
             if (isMainFrame) requests.execute {
                 val request = JSONObject(message.data!!)
+                val signIn = request.opt("operation") == "connect"
+                if (signIn) signIns.incrementAndGet()
                 val answer = answer(request)
                 runOnUiThread {
-                    if (request.opt("operation") == "connect") returnFromBrowser()
+                    if (signIn && signIns.decrementAndGet() == 0) returnFromBrowser() // Else a newer one stands in the browser.
                     reply.postMessage(answer)
                 }
             }
@@ -216,6 +219,7 @@ class MainActivity : ComponentActivity() {
     private val unrestricted get() = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
 
     private fun device() = JSONObject()
+        .put("starting", !Engine.running)
         .put("version", packageManager.getPackageInfo(packageName, 0).versionName)
         .put("battery_unrestricted", unrestricted)
         .put("battery_restricted", EngineService.restricted(this))
@@ -264,11 +268,13 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private val requests = Executors.newCachedThreadPool()
+        private val signIns = AtomicInteger()
         private var current = WeakReference<MainActivity>(null)
 
-        /** False unless the page is on the screen: Android opens nothing for an app in the background. */
-        fun browse(url: String): Boolean = current.get()
-            ?.takeIf { it.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
-            ?.openSignIn(url) ?: false
+        /** The page, if it is on the screen. */
+        val visible get() = current.get()?.takeIf { it.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
+
+        /** Android opens nothing for an app in the background. */
+        fun browse(url: String): Boolean = visible?.openSignIn(url) ?: false
     }
 }

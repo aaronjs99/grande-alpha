@@ -109,6 +109,7 @@ class RobinhoodTransport:
     """
 
     _not_found_since: float | None = None
+    sign_in_page_open = False  # From the moment the browser is asked for it until its answer.
 
     @property
     def _session_open(self) -> bool:
@@ -231,6 +232,7 @@ class RobinhoodTransport:
                     "This non-interactive connection requires cached OAuth credentials"
                 )
             callback.state = parse_qs(urlparse(url).query)["state"][0]
+            self.sign_in_page_open = True
             if not await asyncio.to_thread(webbrowser.open, url, 2):
                 raise LocalBrokerError("No browser could be opened for the Robinhood sign-in")
 
@@ -240,7 +242,10 @@ class RobinhoodTransport:
                 raise BrokerError(
                     "This non-interactive connection cannot receive a new OAuth callback"
                 )
-            return await asyncio.to_thread(callback.wait, 300.0)
+            try:
+                return await asyncio.to_thread(callback.wait, 300.0)
+            finally:
+                self.sign_in_page_open = False
 
         metadata = OAuthClientMetadata.model_validate(
             {
