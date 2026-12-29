@@ -79,6 +79,7 @@ async function read() {
   const before = status.generation, traded = () => JSON.stringify([day?.last_order_at, day?.held]), earlier = traded(), past = underway, over = () => { if (past === underway && past !== "stopping") underway = ""; };
   try {
     device = await ask("app_device");
+    for (const kept in formats) delete formats[kept];  // The time zone may be another one.
     const next = await ask("app_now", { device });
     missed = false;
     ({ status, android, day } = next);

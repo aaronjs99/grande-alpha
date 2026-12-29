@@ -57,7 +57,7 @@ const endsPaper = () => paperOn() && h`<p>This ends the play money run</p>`;
 
 // ---------- 1: the night before ----------
 const connecting = note => screen({ title: "Real money", lines: [busy === "connect" ? "Sign in within five minutes" : "Nothing trades yet", note],
-  foot: h`${lossLine()}${endsPaper()}<p>GRANDE can read all your accounts</p>`, acts: [button("connect", busy === "connect" ? "Sign in again" : "Connect Robinhood", { kind: "slip" })] });
+  foot: h`${lossLine()}${endsPaper()}<p>GRANDE can read all your accounts</p>`, acts: [button("connect", busy !== "connect" ? "Connect Robinhood" : away ? "Sign in again" : "Connecting", { kind: "slip" })] });
 
 // ---------- 2: the note grows while limits are filled in ----------
 const local = at => new Date(at - new Date(at).getTimezoneOffset() * MINUTE).toISOString().slice(0, 16);

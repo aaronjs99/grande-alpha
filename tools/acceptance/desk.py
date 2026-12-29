@@ -813,6 +813,20 @@ async def check_session(window, sent) -> None:
         asked[1].set_result({"accounts": [{"masked": "FIXTURE", "agentic_allowed": True}]})
         await rounds[1]
         require(not window._busy and not told.called and window.setup_dialog.accounts == ["FIXTURE"], "The second sign-in did not count")
+        # The second one fails before it reaches the worker, and then the first page is used after all.
+        first = asyncio.create_task(window._connect())
+        async with asyncio.timeout(5):
+            while len(asked) < 3:
+                await asyncio.sleep(.01)
+        shown = []
+        with patch.object(window, "_launcher", side_effect=lambda *_args, **_options: (
+                shown.append((window.connect_button.isEnabled(), window.connect_button.text())), 1 / 0)):
+            await window._connect()
+        asked[2].set_result({"accounts": []})
+        await first
+        require(shown == [(False, "Connecting…")], f"While the worker starts the button says {shown}")
+        require(not window._busy, "A sign-in that was given up left the window busy")
+        window.setup_dialog.accounts = ["FIXTURE"]
     # An open approval comes back instead of a new sign-in.
     review = {"account": "FIXTURE", "scope_digest": "a", "generation": 2, "limits": {"max_exposure_usd": 100}}
     window._review_result, window._approval_dialog = review, StartApprovalDialog(window, review)
@@ -949,7 +963,9 @@ def check_sums(directory) -> None:
             window._apply_status({**READY, "scope_digest": ""})
             setup = window.setup_dialog
             setup.accounts = ["••••1234"]
-            for most in ("25000.50", "9999999.99"):
+            for most, at in (("25000.50", NOW), ("9999999.99", NOW.replace(hour=5))):  # In the light of noon and of midnight.
+                lit = patch("grande_alpha.ui.setup_window.utc_now", return_value=at)
+                lit.start()
                 document = example_candidate()
                 document["scope"] |= {"account_number": "FIXTURE", "allowed_symbols": ["TQQQ"], "max_exposure_usd": float(most), "max_daily_notional_usd": 1e7}
                 path.write_text(json.dumps(document), encoding="utf-8")
@@ -968,6 +984,7 @@ def check_sums(directory) -> None:
                                 and shown.fontMetrics().horizontalAdvance(shown.text()) <= shown.visibleRegion().boundingRect().width(),
                                 f"{shown.text()} is cut on {page or 'the approval'} at {width} with text x {scale}: {faults}")
                 approval.reject()
+                lit.stop()
             trades = TradeHistoryDialog(window)
             trades.show()
             for size in ((350, 650), (700, 700), (1100, 740), (1440, 900)):

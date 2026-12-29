@@ -139,7 +139,6 @@ class BrokerSessionRuntime:
         self._waiting = False
         self._connect_lock = asyncio.Lock()
         self._connect_task: asyncio.Task | None = None
-        self._signing_in = False
         self._sign_in: object = None
         self._closing = False
         self._research_enable_lock = asyncio.Lock()
@@ -167,8 +166,8 @@ class BrokerSessionRuntime:
         if self._closing:
             raise RuntimeError("The broker runtime is closing")
         mine = None
-        if authenticate:  # Whoever asks again has closed the page of the last sign-in, so that one is not waited for.
-            if self._signing_in and not self._connect_task.cancelling():
+        if authenticate:  # Whoever asks again while a sign-in page is open has closed it, so its answer is not waited for.
+            if getattr(self.broker, "sign_in_page_open", False) and self._connect_task and not self._connect_task.cancelling():
                 self._connect_task.cancel()
             mine = self._sign_in = object()
         async with self._connect_lock:
@@ -177,7 +176,6 @@ class BrokerSessionRuntime:
             if mine not in (None, self._sign_in):
                 raise RuntimeError(NEWER_SIGN_IN)
             self._connect_task = asyncio.create_task(self._connect_once(authenticate))
-            self._signing_in = authenticate
             try:
                 result = await self._connect_task
                 if self._closing:
@@ -190,7 +188,7 @@ class BrokerSessionRuntime:
                     raise
                 raise RuntimeError(NEWER_SIGN_IN) from None
             finally:
-                self._connect_task, self._signing_in = None, False
+                self._connect_task = None
 
     def allow_reopen(self, allowed: bool) -> None:
         """Stop forbids reopening a lost connection until the next command that uses the broker."""

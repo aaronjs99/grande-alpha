@@ -271,9 +271,10 @@ class MainActivity : ComponentActivity() {
         private val signIns = AtomicInteger()
         private var current = WeakReference<MainActivity>(null)
 
-        /** False unless the page is on the screen: Android opens nothing for an app in the background. */
-        fun browse(url: String): Boolean = current.get()
-            ?.takeIf { it.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
-            ?.openSignIn(url) ?: false
+        /** The page, if it is on the screen. */
+        val visible get() = current.get()?.takeIf { it.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
+
+        /** Android opens nothing for an app in the background. */
+        fun browse(url: String): Boolean = visible?.openSignIn(url) ?: false
     }
 }

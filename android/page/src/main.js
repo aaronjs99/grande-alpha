@@ -1,7 +1,8 @@
 // ---------- Actions ----------
 const NEVER_WAITS = new Set(["close", "shutdown"]);
-/** One thing at a time, but a sign-in whose page was closed can be begun again. */
-const waits = action => busy && !NEVER_WAITS.has(action) && !(busy === "connect" && action === "connect");
+/** One thing at a time. A sign-in waits in the browser and holds nothing up; another one can begin as soon as its page was there. */
+const waits = action => busy && !NEVER_WAITS.has(action) && (busy !== "connect" || action === "connect" && !away);
+let away;  // Since the last action began, something has covered this page.
 let stops = 0, turns = 0;
 const go = to => { location.hash = to; };
 /** The next screen of the same page. */
@@ -11,6 +12,7 @@ const next = () => { draw(); const title = document.querySelector("#page h1"); s
 async function run(name, job, refused = refuse) {
   if (waits(name)) return;
   busy = name;
+  away = false;
   const turn = ++turns, current = () => turn === turns && busy === name;
   fault = undefined;
   say("");
@@ -246,25 +248,28 @@ addEventListener("click", ({ target }) => {
   else if (pressed?.dataset.do && !pressed.hasAttribute("aria-disabled")) DO[pressed.dataset.do](pressed.dataset.extra);
 });
 addEventListener("keydown", ({ key }) => key === "Escape" && lifted && DO.leave());
-for (const kind of ["input", "change"]) addEventListener(kind, ({ target }) => {
+addEventListener("input", ({ target }) => {
   const id = target.type === "radio" ? target.name : target.id;
   if (id.startsWith("word-")) typed[id] = target.value; else form[id] = target.type === "checkbox" ? target.checked : target.value;
   if (target.type === "datetime-local") unfinished[target.validity.badInput ? "add" : "delete"](target.id.slice(2));
   if (fault?.id === id) fault = undefined;
-  kind === "change" ? setTimeout(draw) : draw();  // The tap that ends the typing still has to meet its button.
+  draw();
 });
-addEventListener("grandedevice", () => {
-  for (const kept in formats) delete formats[kept];  // The time zone may be another one.
-  refresh(true);
-});
+addEventListener("grandedevice", () => refresh(true));
 let resized;
 addEventListener("resize", () => {
   if (document.activeElement.matches("input")) document.activeElement.scrollIntoView({ block: "nearest" });  // The keyboard has come.
-  if (goal.width !== innerWidth) put($("labels"), "");  // After a turn its place may lie outside.
+  if (goal.width !== innerWidth) {  // After a turn the label may lie outside, so all is drawn again.
+    goal.key = "";
+    put($("labels"), "");
+  }
   clearTimeout(resized);
   resized = setTimeout(draw, 120);
 });
-document.addEventListener("visibilitychange", () => refresh());
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) away = true;
+  refresh();
+});
 matchMedia("(prefers-color-scheme:dark)").onchange = draw;
 document.fonts.load("1em Office").finally(() => refresh());
 setInterval(() => document.hidden || refresh(), 2e3);

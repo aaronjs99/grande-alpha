@@ -637,6 +637,22 @@ async def check_transport(directory: Path) -> None:
                 open_delay = 0.0
                 await runtime.close()
 
+            # Connect pressed twice while a saved sign-in is renewed: its new token must not be lost, and no page opens.
+            runtime = BrokerSessionRuntime(directory, control=control, broker_factory=local_broker,
+                                           contract_validator=lambda _broker: None)
+            saved = local_broker(True).storage
+            saved._set("tokens", json.dumps(json.loads(saved._get("tokens")) | {"expires_at": 1.0}))
+            rotating, refresh_delay, prompts, before = True, .3, len(browser), len(grants)
+            pressed = asyncio.create_task(runtime.connect())
+            async with asyncio.timeout(10):
+                while len(grants) == before:
+                    await asyncio.sleep(.02)
+            twice = await asyncio.gather(pressed, runtime.connect(), return_exceptions=True)
+            require(all(isinstance(answer, dict) for answer in twice) and runtime.connected and len(browser) == prompts,
+                    f"A second press on Connect destroyed the saved sign-in: {twice}")
+            rotating, refresh_delay = False, 0.0
+            await runtime.close()
+
             # A session resumed during an outage waits for Robinhood and for its account, but not after Stop.
             exits.enter_context(patch.object(session_runtime, "CONNECT_AGAIN_SECONDS", .1))
             for stopped in (False, True):

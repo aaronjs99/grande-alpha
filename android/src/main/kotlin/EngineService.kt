@@ -128,7 +128,7 @@ class EngineService : Service() {
         /** Only the owner continues a session, so this just calls him. It reads the record itself, because starting Python takes long. */
         fun tellIfInterrupted(context: Context) {
             watch(context)
-            if (workers > 0) return
+            if (workers > 0 || MainActivity.visible != null) return // The page tells him itself.
             val records = File(context.filesDir, "GRANDEAlpha/grande_alpha.db").path
             val running = try {
                 SQLiteDatabase.openDatabase(records, null, SQLiteDatabase.OPEN_READONLY) { /* The default would delete a damaged file. */ }

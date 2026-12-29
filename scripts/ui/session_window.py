@@ -291,10 +291,12 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPa
     async def _launch(self) -> None:
         """Start the worker, or find the one that runs."""
         self._launch_in_progress = True
+        self._refresh_controls()
         try:
             self._client = await asyncio.to_thread(self._launcher, self.data_dir, recover_existing=False)
         finally:
             self._launch_in_progress = False
+            self._refresh_controls()
         self._worker_seen = True
 
     def _write_durable_stop_fence(self) -> dict[str, Any]:
@@ -314,8 +316,9 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPa
         self._log("info", "Starting or finding the local worker…")
         try:
             await self._launch()
-            self._refresh_controls()
             result = await self._request("connect", {"authenticate": True}, timeout_seconds=300)
+            if turn is not self._sign_in:
+                return
             self._busy = "read"
             accounts = result.get("accounts") or []
             agentic = [item.get("masked", "") for item in accounts if item.get("agentic_allowed") is True]
