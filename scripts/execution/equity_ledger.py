@@ -107,8 +107,12 @@ class NightOrder:
 
     @property
     def until(self) -> datetime:
-        """When Robinhood ends it by itself: at the end of its trading day, 8 PM New York time or 5 PM on a half day."""
-        return session_bounds(self.submitted_at, NIGHT_ROUTE[1])[1]
+        return night_order_ends(self.submitted_at)
+
+
+def night_order_ends(submitted_at: datetime) -> datetime:
+    """When Robinhood ends a night order by itself: at the end of its trading day, 8 PM New York time or 5 PM on a half day."""
+    return session_bounds(submitted_at, NIGHT_ROUTE[1])[1]
 
 
 def night_orders(db: sqlite3.Connection, since: datetime, account: str | None = None) -> list[NightOrder]:

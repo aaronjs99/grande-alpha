@@ -95,7 +95,7 @@ def hindrances(device: dict) -> tuple[Trouble, ...]:
     if device.get("battery_restricted"):
         found.append(Trouble("restricted", "Battery restricted", "Android may stop GRANDE", text="Allow GRANDE to use the battery in the background."))
     elif device.get("battery_unrestricted") is False:
-        found.append(Trouble("battery", "Android may stop checks", "", text="It does so while the screen is off. Then nothing is sold, not even to limit a loss."))
+        found.append(Trouble("battery", "Android may stop checks", "", text="It does so while the screen is off. Then nothing is sold, and a loss can grow."))
     if device.get("notifications_allowed") is False:
         found.append(Trouble("alarms", "Alarms are off", "", text="You would not hear that trading ended. Allow both kinds, Session and Alerts, with sound."))
     return tuple(found)

@@ -1329,7 +1329,7 @@ async def check_exit(directory: Path) -> None:
         stopped.mkdir()
         with contextlib.closing(WorkerControlStore(stopped / "grande_alpha.db")) as saved, saved._db:
             saved.stop()
-            saved._db.execute("CREATE TABLE equity_v1_intents (state TEXT, account TEXT)")
+            saved._db.execute("CREATE TABLE equity_v1_intents (state TEXT, account TEXT, payload TEXT NOT NULL)")
             saved._db.execute("CREATE TABLE equity_v1_fills (account TEXT, symbol TEXT, side TEXT, quantity REAL, price REAL)")
             saved._db.execute("INSERT INTO equity_v1_fills VALUES('x','TQQQ','buy',2.5,80),('x','TQQQ','sell',2.4999,80)")
         # An ordinary next start; a STOP that no worker answered; a worker that is silent; one that crashed; a lost order;
@@ -1343,7 +1343,7 @@ async def check_exit(directory: Path) -> None:
             with contextlib.closing(sqlite3.connect(stopped / "grande_alpha.db")) as saved, saved:
                 saved.execute("UPDATE worker_control SET running=?", (running,))
                 saved.execute("DELETE FROM equity_v1_intents")
-                saved.execute("INSERT INTO equity_v1_intents VALUES(?,'x')", (state,))
+                saved.execute("INSERT INTO equity_v1_intents VALUES(?,'x',?)", (state, '{"side": "buy"}'))
                 if name == "holding":
                     saved.execute("INSERT INTO equity_v1_fills VALUES('x','SQQQ','buy',1.5,20),('y','SQQQ','buy',1,20)")  # Two accounts.
             window = SessionWindow(directory, auto_probe=False, launcher=unavailable)

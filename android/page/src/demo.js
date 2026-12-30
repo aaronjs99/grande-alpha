@@ -45,7 +45,7 @@
     stopped: null, cancelled: false, coverage: {}, cycle: {}, outlook: {}, money: {}, began: 0, blind: 0 };  // Since when it collects prices, and since when the rule gives no signal.
   let origin = FIRST, now = FIRST - 12 * MIN, rough = 1, push = () => 0, trouble = () => "", taken = () => random() < .5;  // The last three are for the situations.
   let level = 1, price = { TQQQ: 60 + 30 * random(), SQQQ: 14 + 8 * random() }, path = [];
-  let held, cash = 0, loss;  // One holding, all that the fills have brought, and the last loss stop.
+  let held, cash = 0, loss;  // One holding, all that the fills have brought, and the last loss.
   let last = {}, seen = null, unconfirmed = false;  // The engine's last answer, when it came, and a STOP that it has not confirmed.
   const orders = [], checks = [], quotes = [], marks = [], lots = [];  // Of all days, the oldest first: also the result of each day, and each sale.
   let elsewhere = {};  // What is left in another account.
@@ -395,7 +395,7 @@
     const open = running ? [] : orders.filter(({ state }) => state === "open" || state === "unknown"), sure = open.length > 0 && open.every(({ state }) => state === "open"), order = !running && nightOrder(), waits = order && endOf(order) > now;
     const sums = { ...elsewhere };
     if (held && !running) sums[held.symbol] = (sums[held.symbol] || 0) + held.quantity;
-    return { order_unresolved: open.length > 0, ...engine.traded && {
+    return { order_unresolved: open.length > 0, ...engine.traded && { order_side: open.length && open.every(({ side }) => side === open[0].side) ? open[0].side : null,
       night_order: waits ? { text: `${order.side} ${order.shares} ${order.symbol} at $${order.limit.toFixed(2)}`, until: iso(endOf(order)) } : null, order_open: sure, order_over: sure && !waits && open.every(({ night }) => night), order_unclear: open.some(({ unclear }) => unclear) },
     held: Object.entries(sums).map(([symbol, quantity]) => `${quantity.toFixed(6)} ${symbol}`) };
   }
@@ -413,7 +413,15 @@
     return recorded ? { ...answer, ...behind, generation, idle: answer.idle && !behind.order_unresolved } : answer;
   }
 
-  const tell = ({ at, side, symbol, dollars, quantity, price, state, result, night, reasons }) => ({ at: iso(at), side, symbol, dollars, quantity, price, state, result, night, reasons: why(reasons) });
+  const tell = order => {
+    const { at, side, symbol, dollars, quantity, price, state, result, night, reasons, shares = side === "sell" ? quantity : null, limit = null } = order;
+    return { at: iso(at), side, symbol, asked: shares, limit, dollars, quantity, price, state: state === "open" && night && endOf(order) <= now ? "over" : state, result, night, reasons: why(reasons) };
+  };
+  /** When the rule sells a fund even if QQQ does not turn: at the opening after the night that bought it, or after two days. */
+  function sellsBy({ since, at_night }) {
+    const due = since + 2 * DAY;
+    return iso(!at_night && marketAt(due, false)[0].kind === "day" ? due : nextOpening(at_night ? since : due));
+  }
   function day() {
     const { account } = engine, night = nightOn(), [current] = marketAt(now, night), opening = openingOf(now, night), open = trades(opening), began = opening - 810 * MIN;
     const [starts, ends] = current.kind === "night" ? [current.starts, current.ends] : open ? [opening, opening + 390 * MIN] : [], since = starts ? Math.min(began, starts) : began, prices = [], order = nightOrder();
@@ -428,7 +436,7 @@
     const carried = !!held && held.since < began, usd = known && today.last - (earlier ? earlier.last : 0);
     return { now: iso(now), began_at: iso(began), opens_at: open ? iso(opening) : null, closes_at: open ? iso(opening + 390 * MIN) : null, starts_at: starts ? iso(starts) : null, ends_at: ends ? iso(ends) : null, next_opens_at: iso(nextOpening(now)),
       checks: account ? checks.filter(({ to }) => to >= since).map(check => ({ ...check, from: iso(check.from), to: iso(check.to), said: said(check) })) : [], prices, base,
-      orders: account ? orders.filter(({ at }) => at >= since).map(tell) : [], held: account && held ? [{ symbol: held.symbol, quantity: held.quantity, cost: held.cost, at_night: held.at_night }] : [], last_order_at: account && orders.length ? iso(latest().at) : null,
+      orders: account ? orders.filter(({ at }) => at >= since).map(tell) : [], held: account && held ? [{ symbol: held.symbol, quantity: held.quantity, cost: held.cost, at_night: held.at_night, sells_by: sellsBy(held) }] : [], last_order_at: account && orders.length ? iso(latest().at) : null,
       night_order: account && order ? { side: order.side, symbol: order.symbol, shares: order.shares, price: order.limit, at: iso(order.at), asked: !!order.asked, waits_until: iso(order.at + MIN), until: iso(endOf(order)) } : null,
       limits: account ? limitsOf(setup.scope) : null, used: account && engine.traded ? { orders: counted().length, traded: traded() } : null, approval: account ? { starts_at: setup.scope.starts_at, expires_at: setup.scope.expires_at, night } : null, poll_seconds: account ? poll : null, account: account || null,
       loss: loss?.paused || lossDay() ? { at: iso(loss.at), today: lossDay(), paused: loss.paused, until: null } : null, lost: today ? today.peak - today.last : null,
@@ -436,7 +444,9 @@
   }
 
   // ---------- What it means, said as execution/situation.py and interfaces/phone_view.py say it. Only what cannot happen here is left out ----------
-  const why = reasons => reasons.join("; ").replace(/[A-Z]+(_[A-Z]+)+/g, code => ENGINE.reasons[code] || `safety check: ${code.toLowerCase().replace(/_/g, " ")}`);
+  const plainly = text => text.replace(/Robinhood [a-z]+_\w+ timed out after (\d+)s/g, "no answer within $1 seconds").replace(/Robinhood [a-z]+_\w+ /g, "the connection ").replace("the remote outcome is unknown", "nobody knows what became of the order");
+  const why = reasons => plainly(reasons.join("; ")).replace(/\b([A-Z.]+ (?:buy|sell) is) (\w+)(?=;|$)/g, (all, order, state) => `${order} ${ENGINE.order_states[state] || "not filled yet"}`)
+    .replace(/(\S+): \d+ of (\d+) minutes/g, "$1 is sold after $2 minutes without one").replace(/[A-Z]+(_[A-Z]+)+/g, code => ENGINE.reasons[code] || `safety check: ${code.toLowerCase().replace(/_/g, " ")}`);
   const said = ({ status, reasons }) => status ? `${ENGINE.checks[status]}${reasons.length ? `: ${why(reasons)}` : ""}` : "";
   const cents = value => value == null ? null : Number(value.toFixed(2)) + 0;
   const amount = value => value.toLocaleString("en-US", { maximumFractionDigits: value < 5e-5 ? 6 : 4 });
@@ -445,7 +455,7 @@
   const sharesOf = held => Object.entries(held).map(([symbol, quantity]) => `${amount(quantity)} ${symbol}`).join(", ").replace(/, (?=[^,]*$)/, " and ");
   const fundsOf = symbols => symbols.length === 1 ? symbols[0] : `${symbols.length} funds`;
   const listed = texts => Object.fromEntries(texts.map(text => text.split(" ")).map(([quantity, symbol]) => [symbol, Number(quantity)]));
-  const UNKNOWN = ["silent", "saved"], UNATTENDED = ["interrupted", "left", "ended", "differs", "order", "unsettled", "remains", "night"], BLIND = ["approve", "cancel", "sell", "broker", "checks", "prices", "quotes", "judging", "clock"], OVER = /^(No buying today|Buying no fund)$/;
+  const UNKNOWN = ["silent", "saved"], UNATTENDED = ["interrupted", "left", "ended", "differs", "stray", "order", "unsettled", "remains", "night"], BLIND = ["approve", "cancel", "sell", "broker", "checks", "prices", "quotes", "judging", "clock"], OVER = /^(No buying today|Buying no fund)$/;
 
   function view(status, last, day, device, { now, stopped, seen }) {
     const at = ms(now), { phase, error, ending_order: ending = false } = status, live = status.running === true, silent = status.worker_reachable === false, absent = status.absent === true;
@@ -454,11 +464,12 @@
     const nights = live ? status.market.night : !!day.approval?.night, [current, next] = marketAt(at, nights), trading = current.kind !== "closed", opens = nextOpening(at);
     const kept = day.held = day.held.filter(({ cost }) => cost > ENGINE.residue), fundsHeld = Object.fromEntries(kept.map(({ symbol, quantity }) => [symbol, quantity]));
     const held = live ? cycle.holdings || fundsHeld : listed(status.held), symbols = Object.keys(held), holds = symbols.length > 0, naming = sharesOf(held);
+    const doubt = status.order_unresolved && !live && !ending, unsure = doubt && !holds;  // An order that nobody answers for may have changed what is held.
 
-    /** Such as "10:31 AM" today, "Sun 5:00 PM", or "Jan 11, 9:30 AM" where the weekday alone could mean two days; `coming` says it in a sentence. */
+    /** Such as "10:31 AM" today, "Sun 5:00 PM", or "Jan 11, 9:30 AM" where the weekday alone could mean two days; `coming` calls the next day tomorrow. */
     const midnight = time => Date.parse(date(time, undefined, { year: "numeric" })), daysTo = time => Math.round((midnight(time) - midnight(at)) / DAY);
     const moment = time => `${!daysTo(time) ? "" : Math.abs(daysTo(time)) < 7 ? `${stamp(time, undefined, { weekday: "short" })} ` : `${stamp(time, undefined, { month: "short", day: "numeric" })}, `}${clock(time)}`;
-    const coming = time => daysTo(time) === 1 ? `tomorrow ${clock(time)}` : daysTo(time) > 1 && daysTo(time) < 7 ? `${stamp(time, undefined, { weekday: "long" })} ${clock(time)}` : moment(time);
+    const coming = time => daysTo(time) === 1 ? `tomorrow ${clock(time)}` : moment(time);
     const minutes = Math.ceil((next.starts - at) / MIN), market = trading ? ["Ready", `Market open ${current.kind === "night" ? "at night " : ""}until ${clock(current.ends)}`]
       : minutes < 60 ? [`${minutes}`, `minute${minutes > 1 ? "s" : ""} until the market opens`] : ["Market closed", `Opens ${coming(next.starts)}`];
 
@@ -466,8 +477,8 @@
     const source = status.money ? status : last, account = status.account || day.account, found = source.money || {}, purse = !account || found.account === account ? found : { prices: found.prices };
     const old = time => !!time && Math.abs(at - ms(time)) > MIN + (live ? 1e3 * day.poll_seconds : 0), { marked_at: marked = null, value_at = null, prices = {} } = purse;
     const result = day.today && !(day.today.unsure && !(marked >= day.began_at)) ? day.today : null, moves = kept.length > 0 || !!marked && (day.last_order_at || "") >= marked;
-    const money = { value: cents(purse.value), value_at, value_old: old(value_at), today: cents(result?.usd), today_at: result && marked, today_old: !!result && moves && (!marked || old(marked)), today_since: result?.since || null,
-      held: symbols.every(symbol => symbol in fundsHeld) ? kept.map(({ symbol, quantity, cost }) => {
+    const money = { value: cents(purse.value), value_at, value_old: old(value_at), today: cents(result?.usd), today_at: result && marked, today_old: !!result && (unsure || moves && (!marked || old(marked))), today_since: result?.since || null,
+      held: !unsure && symbols.every(symbol => symbol in fundsHeld) ? kept.map(({ symbol, quantity, cost }) => {
         const [price, time = null] = prices[symbol] || [], paid = cents(cost), worth = price ? cents(quantity * price) : null;
         return { symbol, shares: quantity, paid, worth, gain: worth === null ? null : cents(worth - paid), at: time, old: old(time) };
       }) : null };
@@ -477,8 +488,8 @@
 
     // What rests until the opening, and the order of the night.
     const rests = live && nights && current.kind !== "day" ? Object.fromEntries(kept.filter(item => !item.at_night).map(({ symbol }) => [symbol, iso(opens)])) : {}, sellable = symbols.filter(symbol => !rests[symbol]);
-    const sleeper = `${fundsOf(symbols)} rest${symbols.length === 1 ? "s" : ""}`, resting = holds && !sellable.length && (expires <= opens ? [sleeper, `Approval ends ${moment(expires)}`, `The approval ends ${moment(expires)}, before any sale`]
-      : [sleeper, `Until ${moment(opens)}`, `${sleeper} until ${moment(opens)}`]);
+    const sleeper = `${fundsOf(symbols)} rest${symbols.length === 1 ? "s" : ""}`, resting = holds && !sellable.length && (expires <= opens ? [sleeper, `Approval ends ${coming(expires)}`, `The approval ends ${coming(expires)}, before any sale`]
+      : [sleeper, `Until ${coming(opens)}`, `${sleeper} until ${coming(opens)}`]);
     const order = day.night_order && (live || ending || ms(day.night_order.until) > at) ? day.night_order : null, state = order && (!live && !ending ? "left" : !ending && !order.asked && at < ms(order.waits_until) ? "waiting" : "cancelling");
     const night_order = order && { side: order.side, symbol: order.symbol, shares: order.shares, price: order.price, until: state === "waiting" ? order.waits_until : order.until, state };
 
@@ -517,14 +528,15 @@
 
     // Everything that is wrong, the worst first. `told` names it beside a worse one, and `bar` are its lines beside STOP.
     const troubles = [], add = (key, words, line, { text = "", told = words, bar } = {}) => troubles.push({ key, words, line, told, text: `${joined(words, line).slice(words.length)} ${text}`.trimEnd(), bar });
-    const lost = status.order_unclear ? ENGINE.unresolved : status.order_over ? ENGINE.run_out : status.order_open ? ENGINE.left_open : ENGINE.unsettled, orderLeft = () => {
+    const lost = status.order_unclear ? ENGINE.unresolved : status.order_over ? ENGINE.run_out : status.order_open ? ENGINE.left_open : ENGINE.unsettled;
+    /** The same in few words, for a line that has more to tell. */
+    const orderTold = status.night_order ? `An order may still be open until ${coming(ms(status.night_order.until))}` : status.order_unresolved ? lost[0] : "";
+    const orderLeft = () => {
       if (status.night_order && !status.order_unclear) add("night", "An order may still be open", `Until ${coming(ms(status.night_order.until))}. Cancel it in the Robinhood app`,
         { text: `It is the night order to ${status.night_order.text}. Until then it can fill, and what the night bought is not sold before its end is known. After that Robinhood ends it by itself.` });
       else if (status.order_unresolved) add(status.order_unclear ? "order" : status.order_open ? "remains" : "unsettled", lost[0], lost[1], { text: lost[3] });
     };
-    /** The same in few words, for a line that has more to tell. */
-    const orderTold = status.night_order ? `An order may still be open until ${coming(ms(status.night_order.until))}` : status.order_unresolved ? lost[0] : "";
-    const nobody = `Nobody manages ${naming}`, leftHere = () => {
+    const nobody = `Nobody manages ${naming}${{ buy: ", maybe more", sell: ", maybe less" }[status.order_side] || ""}`, leftHere = () => {
       const here = symbols.filter(symbol => symbol in fundsHeld).length, away = here === symbols.length ? "" : here ? ", partly in another account" : ", in another account";
       add("left", "Nobody is watching", `${naming} still held${away}. GRANDE does not sell ${symbols.length === 1 ? "it" : "them"} now`, { told: nobody, text: `A new approval ${away && "of that account "}manages it again. ${ENGINE.sold_by_hand}` });
     };
@@ -539,14 +551,14 @@
         { text: "GRANDE asks Robinhood again and again to cancel it. Until it ends, no other order is sent, not even a sale of what the night bought.", bar: ["Live, order open", sent ? `Since ${moment(ms(sent))}` : ""] });
       if (stuck.length) {
         const what = sharesOf(Object.fromEntries(stuck.map(symbol => [symbol, held[symbol]])));
-        add("sell", "Cannot sell", `No usable price for ${what}`, { told: `Cannot sell ${what}`, text: "Not even to limit a loss. If this lasts, use the Robinhood app.", bar: ["Live, cannot sell", `${fundsOf(stuck)}, no price`] });
+        add("sell", "Cannot sell", `No usable price for ${what}`, { told: `Cannot sell ${what}`, text: "The loss can grow. If this lasts, use the Robinhood app.", bar: ["Live, cannot sell", `${fundsOf(stuck)}, no price`] });
       }
       if (loss) {
         const blocked = quiet || slow || early || lacks.some(name => sellable.includes(name)) || unwatched >= GAP || /^(READ_UNAVAILABLE|WAITING_ON_ORDER|SETTLING|WAITING_FOR_YES)$/.test(code), sales = closed ? "Market closed" : resting ? resting[2] : blocked ? "" : "It still sells";
-        add("loss", loss.words, [loss.today ? "No more buys today" : "Since the loss stop", sales].filter(Boolean).join(". "), { text: loss.text, bar: ["Live, only selling", loss.words] });
+        add("loss", loss.words, [loss.today ? "No more buys today" : "After the loss limit", sales].filter(Boolean).join(". "), { text: loss.text, bar: ["Live, only selling", loss.words] });
       }
-      if (unwatched >= GAP) add("checks", "No checks", `for ${lasting(unwatched)}. Nothing is sold meanwhile`, { told: `No checks for ${lasting(unwatched)}`, text: "Not even to limit a loss. If this lasts, use the Robinhood app.", bar: ["Live, no checks", `Since ${moment(at - unwatched)}`] });
-      if (quiet) add("broker", "Robinhood is silent", `for ${lasting(at - silentFor)}. Nothing is sold meanwhile`, { told: `Robinhood silent for ${lasting(at - silentFor)}`, text: `${reasons && `${reasons}. `}${ENGINE.asking}`, bar: ["Live, no answer", `Since ${moment(silentFor)}`] });
+      if (unwatched >= GAP) add("checks", "No checks", `for ${lasting(unwatched)}. Nothing is sold meanwhile`, { told: `No checks for ${lasting(unwatched)}`, text: "The loss can grow. If this lasts, use the Robinhood app.", bar: ["Live, no checks", `Since ${moment(at - unwatched)}`] });
+      if (quiet) add("broker", "Robinhood is silent", `for ${lasting(at - silentFor)}. Nothing is sold meanwhile`, { told: `Robinhood silent for ${lasting(at - silentFor)}`, text: `${reasons && `${capital(plainly(reasons))}. `}${ENGINE.asking}`, bar: ["Live, no answer", `Since ${moment(silentFor)}`] });
       if (lasts.includes("signal") && sellable.length > stuck.length && !onItsWay && !pace && waits) judging();
       else if (!holds && lasts.includes("QQQ") && waits) add("quotes", waits, "No buying yet", { bar: ["Live, no prices", ""] });
       if (slow) add("clock", "Phone clock is slow", "Set it in Android's settings. Until then nothing trades", { bar: ["Live, clock is slow", "Nothing trades"] });
@@ -558,7 +570,7 @@
     /** The rule has given no signal for a while, though its fund is held. Later comes the sale, unless the market or the approval ends before. */
     const judging = () => {
       const [, lasted, limit] = /\S+: (\d+) of (\d+) minutes/.exec(reasons) || [], [, within] = /will be sold within (\d+) minute/.exec(cause) || [], [soonest] = sellable.map(symbol => blind[symbol]).filter(Boolean).sort();
-      const bar = soonest ? [`Live, holds ${fundsOf(symbols)}`, `Sells by ${moment(soonest)}`] : undefined, sale = limit ? ` ${due(symbols[0], limit - lasted, `GRANDE sells after ${limit} minutes without a signal`)}.` : "", text = `Nothing is bought meanwhile.${sale}`;
+      const bar = soonest ? [`Live, holds ${fundsOf(symbols)}`, `Sells by ${coming(soonest)}`] : undefined, sale = limit ? ` ${due(symbols[0], limit - lasted, `GRANDE sells after ${limit} minutes without a signal`)}.` : "", text = `Nothing is bought meanwhile.${sale}`;
       if (rule === "not_today") add("judging", within && at + within * MIN < current.ends ? `Sale within ${lasting(within * MIN)}` : waits, waiting, { text: cause.includes(". ") ? `Nothing is bought meanwhile. ${cause.split(". ").slice(1).join(". ")}.` : text, bar });
       else if (lasts.includes("QQQ")) add("prices", waits, "No buying yet", { text: rule === "warming" ? `${cause}. ${text}` : text, bar: ["Live, no prices", ""] });
       else add("judging", waits, "The rule cannot judge yet", { text: rule === "warming" ? `${cause}. ${text}` : text, bar });
@@ -575,8 +587,12 @@
     const ended = () => {
       const [, there, symbol, here] = /reports (\S+) (\w+) but GRANDE recorded (\d[\d.e-]*\d|\d)/.exec(error) || [];
       if (symbol) return add("differs", "Holdings differ", `Robinhood has ${amount(Number(there))} ${symbol}, GRANDE recorded ${amount(Number(here))}`, { text: `${error.split(". ").slice(1).join(". ") || error}.` });
+      const [, stray] = /an open order that is not in GRANDE's records \((.+?)\)/.exec(error) || [];
+      if (stray) return add("stray", "Ended by another order", [`Not from GRANDE: ${stray}`, holds && nobody].filter(Boolean).join(". "),
+        { told: "Another order ended trading", text: "Let it finish or cancel it in the Robinhood app, then approve again. Holdings and open orders stay at Robinhood." });
       const words = /^The approved time window has ended/.test(error) ? "Approved time is over" : "Ended by itself";
-      add("ended", words, [holds && nobody, orderTold].filter(Boolean).join(". ") || "Nothing is bought or sold now", { told: holds ? `${words}. ${nobody}` : words === "Ended by itself" ? "Trading ended by itself" : words, text: `${error}. Holdings and open orders stay at Robinhood.${orderTold && " You can cancel an open order in its app."}` });
+      add("ended", words, [holds && nobody, orderTold].filter(Boolean).join(". ") || "Nothing is bought or sold now", { told: holds ? `${words}. ${nobody}` : words === "Ended by itself" ? "Trading ended by itself" : words,
+        text: `${capital(plainly(error))}. Holdings and open orders stay at Robinhood.${orderTold && " You can cancel an open order in its app."}` });
     };
     /** The quiet line, and what is held of which neither it nor the large words speak. */
     const withHeld = (line, words) => {
@@ -585,12 +601,12 @@
     };
     if (loss) {
       const reached = `Reached ${daysTo(ms(loss.at)) ? `on ${date(ms(loss.at), undefined, { year: undefined })}` : `at ${clock(ms(loss.at))}`}.`;
-      Object.assign(loss, { words: loss.today ? "Loss stop reached" : "Buying is paused", text: `${reached}${loss.paused ? ` ${loss.today ? "After today, buying" : "Buying"} stays off until you clear the pause.` : ""}` });
+      Object.assign(loss, { words: loss.today ? "Loss limit reached" : "Buying is paused", text: `${reached}${loss.paused ? ` ${loss.today ? "After today, buying" : "Buying"} stays off until you clear the pause.` : ""}` });
     }
     if (silent) silentTroubles(); else if (live) liveTroubles(); else if (!ending) { orderLeft(); if (phase === "Error" && error) ended(); else if (holds) leftHere(); }
     const own = troubles.length;
     if (device.battery_restricted) add("restricted", "Battery restricted", "Android may stop GRANDE", { text: "Allow GRANDE to use the battery in the background." });
-    else if (device.battery_unrestricted === false) add("battery", "Android may stop checks", "", { text: "It does so while the screen is off. Then nothing is sold, not even to limit a loss." });
+    else if (device.battery_unrestricted === false) add("battery", "Android may stop checks", "", { text: "It does so while the screen is off. Then nothing is sold, and a loss can grow." });
     if (device.notifications_allowed === false) add("alarms", "Alarms are off", "", { text: "You would not hear that trading ended. Allow both kinds, Session and Alerts, with sound." });
     const android = troubles.slice(own);
     if (!live) troubles.length = own;
@@ -619,8 +635,8 @@
     }
 
     // The one large thing.
-    const paper = status.research?.paper, playing = !!paper?.active, digits = (status.account_masked || last.account_masked || day.account || "").slice(-4), worst = troubles[0], has = keys => troubles.some(({ key }) => keys.includes(key));
-    const mark = `${mayTrade ? `Live ${digits}` : digits && worst ? `Account ${digits}` : "GRANDE Alpha"}${mayTrade && has(["interrupted"]) ? ", interrupted" : ""}`;
+    const paper = status.research?.paper, playing = !!paper?.active, digits = (status.account_masked || last.account_masked || day.account || (status.money || last.money)?.account || "").slice(-4), worst = troubles[0], has = keys => troubles.some(({ key }) => keys.includes(key));
+    const mark = `${mayTrade ? `Live ${digits}` : digits ? `Account ${digits}` : "GRANDE Alpha"}${mayTrade && has(["interrupted"]) ? ", interrupted" : ""}`;
     const unsettled = day.orders.some(({ state }) => state === "open" || state === "unknown"), holding = holds ? `${naming} held` : unsettled ? "One order is still open" : "Nothing held", also = (line, word = holding) => holds ? `${line}. ${word}` : line;
     const calm = () => {
       if (!live) return playing ? ["paper", "No real money trades", "", "Play money"] : status.connected ? ["connected", phase === "Stopped" ? "Stopped" : "Connected", "Not trading"] : ["ready", ...market];
@@ -631,7 +647,7 @@
       if (early) return ["begins", `Begins ${coming(begins)}`, also(holds ? "Nothing is sold before" : "Nothing is bought before")];
       if (onItsWay) return ["sent", "Order sent", also("Not filled yet")];
       const missing = begins > ms(cycle.at) ? [] : lacking(0), stuck = sellable.filter(symbol => missing.includes(symbol)).sort().join(" and ");
-      const note = stuck ? `Cannot sell ${stuck} right now` : /^Selling/.test(pace) ? pace : resting ? resting[2] : holds && missing.includes("signal") ? waits : spent ? "No more buys today" : pace || (code === "RISK_BLOCKED" ? "An order was held back" : waits || (code === "WAITING_ON_DATA" ? "Waiting for newer prices" : ""));
+      const note = stuck ? `Cannot sell ${stuck} right now` : /^Selling/.test(pace) ? pace : resting ? resting[2] : holds && missing.includes("signal") ? waits : spent ? "No more buys today" : /ONE_SHARE_OVER_LIMIT/.test(reasons) ? "One share costs more than your limit" : pace || (code === "RISK_BLOCKED" ? "An order was held back" : waits || (code === "WAITING_ON_DATA" ? "Waiting for newer prices" : ""));
       if (!holds) return waits && note === waits ? ["watching", waits, !unsettled && waiting || holding] : ["watching", "Watching", note || holding];
       return ["holding", usd(kept.reduce((sum, { cost }) => sum + cost, 0)), `put into ${naming}${note ? `. ${note}` : heldSince ? ` at ${clock(heldSince)}` : ""}`];
     };
@@ -648,18 +664,18 @@
         : status.stopped_at && at - ms(status.stopped_at) < 1e4 ? show("square", "Stopped", status.order_unresolved ? "An order may be open" : holds ? `${symbols.length === 1 ? naming : fundsOf(symbols)} still held` : "Nothing held") : null;
       const icon = current.kind === "night" ? "moon" : holds ? "sun" : "half", sent = cycle.order, quiet = troubles.find(({ key, bar }) => bar && key === "judging") || troubles.find(({ key, bar }) => bar && key === "loss");
       const shut = phase === "Waiting for market" && !trading;
-      if ((code || shut) && night_order && !(state === "cancelling" && !shut && code === "READ_UNAVAILABLE")) return show("moon", `Live, ${order.side}ing ${order.symbol}`, state === "waiting" ? `Order waits until ${moment(ms(night_order.until))}` : "Order is being cancelled");
+      if ((code || shut) && night_order && !(state === "cancelling" && !shut && code === "READ_UNAVAILABLE")) return show("moon", `Live, ${order.side}ing ${order.symbol}`, state === "waiting" ? `Order waits until ${coming(ms(night_order.until))}` : "Order is being cancelled");
       if (code === "SETTLING") return show("ring", "Live, checking an order", `Sent ${moment(ms(sent.at))}`);
-      if (shut) return show("clock", "Live, market closed", `Opens ${moment(next.starts)}`);
+      if (shut) return show("clock", "Live, market closed", `Opens ${coming(next.starts)}`);
       if (!code) return show("ring", "Live, starting", "Takes up to 3 minutes");
-      if (early) return show("clock", "Live, waiting", `Until ${moment(begins)}`);
+      if (early) return show("clock", "Live, waiting", `Until ${coming(begins)}`);
       if (onItsWay) return show("ring", `Live, ${sent.text.split(",")[0].replace(" ", "ing ")}`, `Sent ${moment(ms(sent.at))}`);
       if (code === "READ_UNAVAILABLE") return show("clock", "Live, waiting", "For Robinhood");
       if (resting) return show("moon", `Live, ${resting[0]}`, resting[1]);
       if (quiet) return show(icon, ...quiet.bar);
       if (holds || spent || !waits) return show(icon, holds ? spent ? "Live, only selling" : `Live, holds ${fundsOf(symbols)}` : spent ? "Live, no more buys" : "Live, watching");
       if (OVER.test(waits)) return show(icon, "Live, not buying");
-      return at < first ? show("clock", "Live, waiting", `Until ${moment(first)}`) : show(icon, `Live, ${rule === "no_prices" ? "no prices" : "collecting prices"}`);
+      return at < first ? show("clock", "Live, waiting", `Until ${coming(first)}`) : show(icon, `Live, ${rule === "no_prices" ? "no prices" : "collecting prices"}`);
     };
     /** How far the next purchase or sale is, while nothing else is the question. */
     const watch = () => {
@@ -730,7 +746,7 @@
     };
     const plain = list => list.map(({ key, words, told, line, text }) => ({ key, words, told, line: line && `${capital(line)}.`, text }));
     const stretch = { kind: current.kind, starts_at: iso(current.starts), ends_at: iso(current.ends), next: { kind: next.kind, starts_at: iso(next.starts) }, night: nights };
-    return { status, day, android: plain(android), told: { key, mark: name, words, lines: line ? line.split(". ") : [], troubles: plain(troubles), light, live, free: silent ? status.control_record === "missing" || status.local_stop_recorded : !live, held: naming, check: said(cycle),
+    return { status, day, android: plain(android), told: { key, mark: name, words, lines: line ? line.split(". ") : [], troubles: plain(troubles), light, live, free: silent ? status.control_record === "missing" || status.local_stop_recorded : !live, held: unsure ? null : naming, check: said(cycle),
       money, meters, share_prices: found.prices || {}, bar: bar(), stretch, night_order, rests, watch: watch(), signal: has(["prices", "quotes", "judging"]) ? "" : cause,
       market: (trading ? market[1] : joined(...market).slice(0, -1)).replace(/^Market /, "").replace("the market", "it") } };
   }
@@ -877,6 +893,7 @@
       launch();
       if (phrase !== `REVOKE ${engine.account}`) no("Exact-account revocation was declined");
       OPERATIONS.stop();
+      if (engine.ending) endNight();  // The engine answers when it knows.
       engine.approved = "";
       return { revoked: true, orders_cancelled: engine.cancelled };
     },
@@ -1015,7 +1032,7 @@
     sold: ["Bought and sold", () => { push = minute => rise(50, 120)(minute) - rise(170, 230)(minute); trade(262, { allowed_symbols: ["TQQQ"], max_orders: 8 }); }],
     cash: ["Sold because the rule asks for cash", () => { push = minute => rise(35, 90)(minute) - rise(110, 390)(minute); trade(110, {}, 390, breakout()); while (held) step(); }],
     limit: ["Orders of the day used up", () => { push = minute => rise(50, 120)(minute) - rise(170, 300)(minute); trade(300, { max_order_usd: 4, allowed_symbols: ["TQQQ"] }); }],
-    loss: ["Daily loss stop", () => { push = minute => rise(40, 90)(minute) - rise(100, 112, .0009)(minute); trade(140, { max_order_usd: 100, max_exposure_usd: 1200, max_daily_notional_usd: 800, max_daily_loss_usd: 4 }); }],
+    loss: ["Daily loss limit", () => { push = minute => rise(40, 90)(minute) - rise(100, 112, .0009)(minute); trade(140, { max_order_usd: 100, max_exposure_usd: 1200, max_daily_notional_usd: 800, max_daily_loss_usd: 4 }); }],
     paused: ["Loss pause of an earlier day", () => { loss = { at: origin - 4120 * MIN, paused: true }; trade(70); }],
     gap: ["Phone was asleep", () => { push = minute => rise(35, 110)(minute) + rise(180, 225, .00003)(minute); trouble = minute => minute > 142 && minute < 180 ? "silent" : ""; trade(225); }],
     refused: ["Robinhood refuses an order", () => { bought(); trouble = minute => minute > 95 ? ["RISK_BLOCKED", ["TQQQ: The broker refused to check this order"]] : ""; trade(104); }],

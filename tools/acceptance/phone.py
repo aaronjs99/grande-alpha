@@ -235,6 +235,13 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
             watch.known = {moment(1)}
             watch.tell_orders({"at": moment(1508), "text": ""})
         require(shell.alerts[3:] == ["2 orders sent"], f"Two orders between two looks were told as {shell.alerts[3:]}")
+        # Of an order whose answer was lost nobody knows whether it was ever there.
+        for lost, heading, text in (([1508], "Order without an answer", "Sell TQQQ, about $10.00, no answer. Look for it in the Robinhood app."),
+                                    ([1507, 1508], "2 orders sent", "Sell TQQQ, about $10.00; sell TQQQ, about $10.00, no answer. Look for it in the Robinhood app.")):
+            watch.known.clear()
+            with patch.object(app, "app_day", return_value={"orders": [{"at": moment(at), "side": "sell", "symbol": "TQQQ", "dollars": 10, "state": "unknown" if at == 1508 else "open"} for at in lost]}):
+                watch.tell_orders({"at": moment(1508), "text": ""})
+            require((shell.alerts[-1], shell.text) == (heading, text), f"An order without an answer was told as {shell.alerts[-1]}: {shell.text}")
         # The owner sets a slow clock right between two checks. That is no gap in the checks.
         shell.alerts.clear()
         for minute, ahead in ((1510, 0), (1510.5, 0), (1510.6, 10), (1510.9, 10)):
@@ -347,7 +354,7 @@ def _check_night_alarms(app: PhoneApp, shell: _Shell, status) -> None:
         shell.alerts.clear()
         watch.look()
         watch.look()
-        require(shell.alerts == ["Loss stop reached"] and "It still sells" in shell.text, f"At night a loss stop is told as {shell.alerts}: {shell.text}")
+        require(shell.alerts == ["Loss limit reached"] and "It still sells" in shell.text, f"At night a loss stop is told as {shell.alerts}: {shell.text}")
         watch, holding = _Watch(app, None), [{"symbol": "TQQQ", "quantity": .3282, "cost": 20.0, "at_night": False}]
         watch.known.clear()
         answer.side_effect = [checked(60, holdings={"TQQQ": .3282})]
@@ -360,7 +367,7 @@ def _check_night_alarms(app: PhoneApp, shell: _Shell, status) -> None:
         over = "The approved time window has ended; review and start a setup that expires later"
         for end, heard in ((ended(lost), "quiet Ended by itself"), (ended(lost, held=held), "Ended by itself"), (ended(lost, order_unresolved=True), "Ended by itself"), (ended(lost, held=None), "Ended by itself"),
                            (ended("The broker reports 3.0 SQQQ but GRANDE recorded 0. It cannot trade this account until they match"), "Holdings differ"),
-                           (ended("Robinhood lists an open order that is not in GRANDE's records (SQQQ buy). Let it finish"), "Ended by itself"),
+                           (ended("Robinhood lists an open order that is not in GRANDE's records (SQQQ buy). Let it finish"), "Ended by another order"),
                            (ended(over), "Approved time is over"), (ended("Authorization has been revoked"), "Ended by itself"), (ended("live session failed (KeyError); see worker.log"), "Ended by itself")):
             watch, answer.side_effect = _Watch(app, None), [checked(60), end]
             shell.alerts.clear()
@@ -473,7 +480,7 @@ def _check_loss_stop(app: PhoneApp, shell: _Shell, now: datetime) -> None:
     watch = _Watch(app, None)
     with contextlib.closing(AuditStore(app.directory / "grande_alpha.db")) as audit:
         live = {"running": True, "phase": "Running", "account": "TEST-1", "last_cycle": {}}
-        for result, told in ((0, []), (-5, ["Loss stop reached"]), (-5, [])):
+        for result, told in ((0, []), (-5, ["Loss limit reached"]), (-5, [])):
             audit.record_mixed_daily_pnl("TEST-1", day, result, 5, scope_digest="a" * 64, recovery_delay=None, recovery_unit="manual")
             shell.alerts.clear()
             watch.find_troubles(live)
@@ -796,7 +803,7 @@ def _check_answer(app: PhoneApp) -> None:
         # Loss stop, paper beside a holding, and one late answer; then nobody knows, and at last a STOP that nobody has confirmed.
         loss = {"at": at.isoformat(), "today": True, "paused": True, "until": None}
         found = now(status(), day(loss=loss))
-        require(found["told"]["words"] == found["day"]["loss"]["words"] == "Loss stop reached" and found["told"]["lines"][1] == "It still sells"
+        require(found["told"]["words"] == found["day"]["loss"]["words"] == "Loss limit reached" and found["told"]["lines"][1] == "It still sells"
                 and "clear the pause." in found["day"]["loss"]["text"], f"The loss stop is told as {found}")
         paper = {"running": False, "connected": False, "research": {"paper": {"active": True, "source": "demo"}}, "held": [], "order_unresolved": False}
         require(now(status() | paper, day(held=[], orders=[]))["told"]["words"] == "No real money trades", "A paper run is told as real money")
@@ -1006,7 +1013,8 @@ def check_phone(directory: Path) -> None:
                     "candidate_path", "authorization_path", "earnings_database")})
                 control.start("a" * 64)
             day = ask_day(app)
-            require(day["held"] == [{"symbol": "TQQQ", "quantity": 1, "cost": 80, "at_night": False}] and day["used"] == {"orders": 1, "traded": 10}
+            (held,) = day["held"]
+            require((held["symbol"], held["quantity"], held["cost"], held["at_night"]) == ("TQQQ", 1, 80, False) and datetime.fromisoformat(held["sells_by"]) > now and day["used"] == {"orders": 1, "traded": 10}
                     and [(order["state"], order["dollars"], order["price"], order["reasons"]) for order in day["orders"]]
                     == [("unknown", 10, None, "fixture")] and day["poll_seconds"] == 7 and day["approval"]["expires_at"]
                     and day["limits"]["max_orders"] == 5 and day["last_order_at"] == now.isoformat() and day["account"] == "TEST-1"

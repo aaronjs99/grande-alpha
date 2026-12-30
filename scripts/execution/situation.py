@@ -23,7 +23,7 @@ from grande_alpha.domain.policy import (
     night_quiet,
     trading_date,
 )
-from grande_alpha.execution.check_words import CHECKS, why_failed
+from grande_alpha.execution.check_words import CHECKS, plainly, why_failed
 from grande_alpha.execution.check_words import why as worded
 from grande_alpha.execution.equity_ledger import used_up
 from grande_alpha.execution.mixed_engine import check_pause
@@ -66,7 +66,8 @@ ON_ITS_WAY = {"RESPONSE_RECORDED", "WAITING_ON_POSITION", "WAITING_ON_ORDER"}  #
 HELD_BACK = {"WAITING_ON_ORDER", "SETTLING", "WAITING_FOR_YES"}  # Nothing else is sent, and no check looks at a price.
 MANY_FAILURES = 3  # So many orders in a row that Robinhood did not take are no accident.
 UNKNOWN = {"stop", "records", "silent", "saved"}  # Nobody knows what GRANDE does now.
-UNATTENDED = {"interrupted", "left", "ended", "differs"}  # Nobody watches.
+UNATTENDED = {"interrupted", "left", "ended", "differs", "stray"}  # Nobody watches.
+RENEWED = UNATTENDED - {"differs", "stray"}  # What a new approval ends. Before the others end, the owner has something to do at Robinhood.
 BLIND = {"approve", "open", "cancel", "sell", "broker", "waiting", "checks", "prices", "quotes", "judging", "clock", "day"}  # It runs, but does not see or cannot act.
 UNJUDGED = {"prices", "quotes", "judging"}  # They say themselves what the rule waits for.
 CALM = {"loss", "judging", "foreign"}  # The bar tells these as what GRANDE does, not as a trouble.
@@ -138,6 +139,10 @@ def daylight(light: str, trades: bool, held: Any) -> str:
 def sentence(words: str, line: str) -> str:
     """Both as one text; a line that begins small goes on where the large words end."""
     return "".join((words, "" if not line else " " if line[0].islower() else ". ", line, "."))
+
+
+def _capital(text: str) -> str:
+    return f"{text[:1].upper()}{text[1:]}"
 
 
 def clock(at: datetime) -> str:
@@ -246,7 +251,9 @@ def holdings(status: dict[str, Any], last: dict[str, Any], day: dict[str, Any] |
     """What GRANDE holds by its own records: of the last check while it trades, else of its saved fills. None: it is not known."""
     if (status.get("running") is not True and status.get("held") is not None
             and status.get("control_record") != "unavailable"):
-        return _listed(status["held"])
+        held = _listed(status["held"])
+        # An order that nobody answers for may have bought since.
+        return None if not held and status.get("order_unresolved") is True and not _ending(status) else held
     recorded = (day or {}).get("held")
     rests = {item["symbol"] for item in recorded or () if item["cost"] <= RESIDUE_USD}  # The engine calls this little nothing.
     checks = [cycle for source in (status, last) if (cycle := source.get("last_cycle") or {}).get("holdings") is not None]
@@ -290,15 +297,17 @@ def money(status: dict[str, Any], last: dict[str, Any], day: dict[str, Any] | No
                 "gain": None if worth is None else _cents(worth - paid), "at": at, "old": old(at)}  # The three add up.
 
     held = [holding(item) for item in day.get("held") or () if item["cost"] > RESIDUE_USD]
-    unnamed = set(holdings(status, last, day) or ()) - {item["symbol"] for item in held}  # Such as those of an earlier account.
+    known = holdings(status, last, day)
+    unnamed = known is not None and known.keys() - {item["symbol"] for item in held}  # Such as those of an earlier account.
+    unsure = known is None and status.get("order_unresolved") is True
     result, marked = day.get("today") or {}, kept.get("marked_at")
     if result.get("unsure") and not (marked and datetime.fromisoformat(marked) >= datetime.fromisoformat(day["began_at"])):
         result = {}
     moves = held or marked and (day.get("last_order_at") or "") >= marked
     return {"value": _cents(kept.get("value")), "value_at": kept.get("value_at"), "value_old": old(kept.get("value_at")),
             "today": _cents(result.get("usd")), "today_at": marked if result else None,
-            "today_old": bool(result and moves) and (marked is None or old(marked)), "today_since": result.get("since"),
-            "held": None if "held" not in day or unnamed else held}
+            "today_old": bool(result) and (unsure or bool(moves) and (marked is None or old(marked))), "today_since": result.get("since"),
+            "held": None if "held" not in day or unnamed or unsure else held}
 
 
 def share_prices(status: dict[str, Any], last: dict[str, Any]) -> dict[str, list[Any]]:
@@ -331,9 +340,8 @@ def meters(day: dict[str, Any] | None, figures: dict[str, Any]) -> dict[str, lis
 
 
 def _coming(at: datetime, now: datetime) -> str:
-    """A time ahead as part of a sentence, such as "tomorrow 9:30 AM" or "Monday 9:30 AM"."""
-    days = _days(at, now)
-    return f"tomorrow {clock(at)}" if days == 1 else f"{at.astimezone():%A} {clock(at)}" if 1 < days < 7 else when(at, now)
+    """A time ahead in a few letters, such as "tomorrow 9:30 AM" or "Mon 9:30 AM"."""
+    return f"tomorrow {clock(at)}" if _days(at, now) == 1 else when(at, now)
 
 
 def trades_night(status: dict[str, Any], day: dict[str, Any] | None) -> bool | None:
@@ -354,10 +362,6 @@ def stretch(status: dict[str, Any], day: dict[str, Any] | None, now: datetime) -
 
 def _utc(at: datetime | None) -> str | None:
     return at and at.astimezone(UTC).isoformat()
-
-
-def _sentence(text: str) -> str:
-    return f"{text[:1].upper()}{text[1:]}"
 
 
 def market(now: datetime, night: bool | None = False) -> tuple[str, str]:
@@ -387,7 +391,7 @@ def _managed(status, day, held, now):
 def rest_end(opens: datetime, day: dict[str, Any] | None, now: datetime) -> tuple[str, str]:
     """What ends the rest of a holding, and when: the opening, or the approval if that ends before."""
     ends = _approved(day, "expires_at")
-    return ("Approval ends", when(ends, now)) if ends and ends <= opens else ("Until", when(opens, now))
+    return ("Approval ends", _coming(ends, now)) if ends and ends <= opens else ("Until", _coming(opens, now))
 
 
 def _rest(status, day, held, now):
@@ -454,7 +458,7 @@ def loss_trouble(loss: dict[str, Any], now: datetime, sales: str = "") -> Troubl
         text += f" {'After today, buying' if today else 'Buying'} stays off until you clear the pause."
     elif loss.get("paused") and not (today and trading_date(until, "all_day_hours") == trading_date(at, "all_day_hours")):
         text += f" Buying stays off until {until.astimezone():%a, %b} {until.astimezone().day}{year}, {clock(until)}."
-    words, line = ("Loss stop reached", "No more buys today") if today else ("Buying is paused", "Since the loss stop")
+    words, line = ("Loss limit reached", "No more buys today") if today else ("Buying is paused", "After the loss limit")
     return Trouble("loss", words, ". ".join(filter(None, (line, sales))), text=text.strip(), bar=("Live, only selling", words))
 
 
@@ -562,7 +566,7 @@ def _cannot_sell(cycle, held, causes):
     unpriced = causes == {"QUOTE_NOT_EXECUTABLE"}
     other = "" if unpriced else worded(sorted(cause for cause in causes if not cause.startswith("The broker")))
     return Trouble("sell", "Cannot sell", f"No usable price for {shares(held)}" if unpriced else f"{shares(held)} held", f"Cannot sell {shares(held)}",
-                   f"{f'{_sentence(other)}. ' if other else ''}Not even to limit a loss. If this lasts, use the Robinhood app.",
+                   f"{f'{_capital(other)}. ' if other else ''}The loss can grow. If this lasts, use the Robinhood app.",
                    ("Live, cannot sell", f"{_funds(held)}{', no price' if unpriced else ' still held'}"))
 
 
@@ -596,7 +600,7 @@ def _sells_by(status, day, held, managed, current, now):
         return None
     at = min(left.values())
     first = {symbol for symbol, soonest in left.items() if soonest == at}
-    return f"Live, holds {_funds(held)}", f"Sells {'' if first == held.keys() else f'{_funds(first)} '}by {when(at, now)}"
+    return f"Live, holds {_funds(held)}", f"Sells {'' if first == held.keys() else f'{_funds(first)} '}by {_coming(at, now)}"
 
 
 def _live_troubles(status, day, held, unchecked, now):
@@ -643,12 +647,12 @@ def _live_troubles(status, day, held, unchecked, now):
                            "Market closed" if closed else resting[2] if resting else "" if blocked else "It still sells")
     if unchecked >= CHECK_GAP:
         yield Trouble("checks", "No checks", f"for {span(unchecked)}. Nothing is sold meanwhile", f"No checks for {span(unchecked)}",
-                      "Not even to limit a loss. If this lasts, use the Robinhood app.", ("Live, no checks", f"Since {when(now - timedelta(seconds=unchecked), now)}"))
+                      "The loss can grow. If this lasts, use the Robinhood app.", ("Live, no checks", f"Since {when(now - timedelta(seconds=unchecked), now)}"))
     if silent:
         since = max(opened, instant(cycle["unread_since"]))
         lasted = span((now - since).total_seconds())
         yield Trouble("broker", "Robinhood is silent", f"for {lasted}. Nothing is sold meanwhile", f"Robinhood silent for {lasted}",
-                      f"{reasons}. {ASKING}" if reasons else ASKING,  # The reason names a night order that may still be open.
+                      f"{_capital(plainly(reasons))}. {ASKING}" if reasons else ASKING,  # The reason names a night order that may still be open.
                       ("Live, no answer", f"Since {when(since, now)}"))
     elif waiting:
         yield Trouble("waiting", "Waiting for Robinhood", "", text=f"Nothing is sold meanwhile. {ASKING}", bar=("Live, waiting", "For Robinhood"))
@@ -716,12 +720,11 @@ def _silent_troubles(status, last, day, held, stop_requested, seen, now):
     yield from _order_left(status, now)
     if may_trade(status, last) and absent:
         checked = instant((last.get("last_cycle") or {}).get("at")) or instant(next((check["to"] for check in reversed((day or {}).get("checks") or ())), None))
-        yield Trouble("interrupted", "Nobody is watching", still or "Live was interrupted",
-                      f"Nobody manages {shares(held)}" if held else "Live was interrupted",
+        yield Trouble("interrupted", "Nobody is watching", still or "Live was interrupted", _unmanaged(status, held) or "Live was interrupted",
                       "GRANDE was ended while it traded. Nothing is checked, bought or sold, and open orders stay at Robinhood.",
                       ("Live, interrupted", f"Last check {when(checked, now)}" if checked else "Nobody is watching"))
     elif held and status.get("local_stop_recorded") is True:
-        yield _left(held, day)
+        yield _left(status, held, day)
     if lost:
         yield Trouble("lost", "No contact", "The play money run does not answer", text="It may have ended.", bar=("Play money, no answer", f"Since {since}" if since else "It may have ended"), play=play)
 
@@ -755,26 +758,34 @@ def _order_told(status, now):
     return f"An order may still be open until {_coming(instant(night['until']), now)}" if night else next((trouble.words for trouble in _order_left(status, now)), "")
 
 
-def _left(held, day):
+def _unmanaged(status, held):
+    """What is held without a session, as far as the records know: an order without a known end may have changed it. Empty without a holding."""
+    return held and f"Nobody manages {shares(held)}{ {'buy': ', maybe more', 'sell': ', maybe less'}.get(status.get('order_side'), '')}"
+
+
+def _left(status, held, day):
     """Something is held, and no session sells it."""
     here = {item["symbol"] for item in (day or {}).get("held") or () if item["cost"] > RESIDUE_USD}
     away = "" if not day or held.keys() <= here else ", partly in another account" if held.keys() & here else ", in another account"
-    return Trouble("left", "Nobody is watching", f"{shares(held)} still held{away}. GRANDE does not sell {'it' if len(held) == 1 else 'them'} now", f"Nobody manages {shares(held)}",
+    return Trouble("left", "Nobody is watching", f"{shares(held)} still held{away}. GRANDE does not sell {'it' if len(held) == 1 else 'them'} now", _unmanaged(status, held),
                    f"A new approval {'of that account ' if away else ''}manages it again. {SOLD_BY_HAND}")
 
 
 def end_trouble(status: dict[str, Any], held: dict[str, float] | None, now: datetime) -> Trouble:
     """Why a session ended without STOP, and what it left: something held, or an order that may still fill."""
-    error = str(status.get("error") or "")
+    error = _capital(plainly(str(status.get("error") or "")))
     if differs := re.search(r"reports (\S+) (\w+) but GRANDE recorded (\d[\d.e-]*\d|\d)", error):  # No approval helps against that.
         there, symbol, here = float(differs[1]), differs[2], float(differs[3])
         lines, rest = (f"Robinhood has {_count(there)} {symbol}", f"GRANDE recorded {_count(here)}"), error.partition(". ")[2]
         return Trouble("differs", "Holdings differ", ", ".join(lines), text=f"{rest if rest and _count(there) != _count(here) else error}.")
+    nobody, order = _unmanaged(status, held), _order_told(status, now)
+    if stray := re.search(r"an open order that is not in GRANDE's records \((.+?)\)", error):
+        return Trouble("stray", "Ended by another order", ". ".join(filter(None, (f"Not from GRANDE: {stray[1]}", nobody))), "Another order ended trading",
+                       "Let it finish or cancel it in the Robinhood app, then approve again. Holdings and open orders stay at Robinhood.")
     words = ("Approved time is over" if error.startswith("The approved time window has ended") else
              "Could not continue" if status.get("phase") == "Recovery blocked" else "Ended by itself")
-    order = _order_told(status, now)
-    return Trouble("ended", words, ". ".join(filter(None, (held and f"Nobody manages {shares(held)}", order))) or "Nothing is bought or sold now",
-                   f"{words}. Nobody manages {shares(held)}" if held else "" if words != "Ended by itself" else "Trading ended by itself",
+    return Trouble("ended", words, ". ".join(filter(None, (nobody, order))) or "Nothing is bought or sold now",
+                   f"{words}. {nobody}" if held else "" if words != "Ended by itself" else "Trading ended by itself",
                    " ".join(filter(None, (f"{error}." if error else "", "Holdings and open orders stay at Robinhood.", order and "You can cancel an open order in its app."))))
 
 
@@ -801,7 +812,7 @@ def find_troubles(status, last, day, held, *, now, stop_failed=False, stop_reque
         if session_end(status):
             found.append(end_trouble(status, held, now))
         elif held:
-            found.append(_left(held, day))
+            found.append(_left(status, held, day))
         if status.get("connected") is True and _paper_of(status, last)[1].get("active") is not True:
             found += _asked(status)
     if status.get("worker_reachable") is not False and outdated_worker(status):
@@ -872,7 +883,7 @@ def _live_situation(status, day, held, now, mark, unchecked):
     """Real money at work, and all is well."""
     cycle = status.get("last_cycle") or {}
     code, reasons = cycle.get("status"), " ".join(map(str, cycle.get("reasons") or ()))
-    unsettled = any(order.get("state") in {"open", "unknown"} for order in (day or {}).get("orders") or ())
+    unsettled = any(order.get("state") in {"open", "unknown", "over"} for order in (day or {}).get("orders") or ())
     holding = f"{shares(held)} held" if held else "Holdings not known" if held is None else "One order is still open" if unsettled else "Nothing held"
     if code == "SETTLING":
         return Situation("settling", mark, "Checking the last order", f"{shares(held)} held" if held else "Nothing else is sent meanwhile")
@@ -899,6 +910,7 @@ def _live_situation(status, day, held, now, mark, unchecked):
             waits if held and "signal" in lacks else  # It says more of a holding than that nothing more is bought.
             "No more buys today" if _used_up(day) else
             "Not enough settled cash" if "INSUFFICIENT_SETTLED_BUYING_POWER" in reasons and "_CAP" not in reasons else
+            "One share costs more than your limit" if "ONE_SHARE_OVER_LIMIT" in reasons else
             pace or "An order was held back" if code == "RISK_BLOCKED" and not (held and reasons == "PORTFOLIO_EXPOSURE_CAP") else  # All that may be bought is held.
             waits or ("Waiting for newer prices" if code == "WAITING_ON_DATA" else ""))
     if not held:
@@ -923,17 +935,17 @@ def _live_bar(status, day, held, troubles, now, unchecked):
     unread = not closed and (cycle.get("status") == "READ_UNAVAILABLE" or status.get("phase") == "Waiting for Robinhood")
     # A session of the day looks after a night order, too. Whether one is being cancelled nobody knows without an answer.
     if (cycle or closed) and (order := night_order(status, day, now)) and not (unread and order["state"] == "cancelling"):
-        return Bar("moon", f"Live, {order['side']}ing {order['symbol']}", f"Order waits until {when(instant(order['until']), now)}" if order["state"] == "waiting" else
+        return Bar("moon", f"Live, {order['side']}ing {order['symbol']}", f"Order waits until {_coming(instant(order['until']), now)}" if order["state"] == "waiting" else
                    "Order is being cancelled")
     sent = instant((cycle.get("order") or {}).get("at"))
     if cycle.get("status") == "SETTLING":
         return Bar("ring", "Live, checking an order", f"Sent {when(sent, now)}" if sent else checked)
     if closed:
-        return Bar("clock", "Live, market closed", f"Opens {when(coming.starts_at, now)}")
+        return Bar("clock", "Live, market closed", f"Opens {_coming(coming.starts_at, now)}")
     if not cycle:
         return Bar("ring", "Live, starting", STARTING if unchecked < FIRST_CHECK else checked)
     if begins := _begins(day, now):
-        return Bar("clock", "Live, waiting", f"Until {when(begins, now)}")
+        return Bar("clock", "Live, waiting", f"Until {_coming(begins, now)}")
     if cycle.get("status") in ON_ITS_WAY and not _settled(cycle, day):
         side, _space, symbol = str((cycle.get("order") or {}).get("text") or "").partition(",")[0].partition(" ")
         return Bar("ring", f"Live, {side}ing {symbol}" if symbol else "Live, order sent", f"Sent {when(sent, now)}" if sent else checked)
@@ -952,7 +964,7 @@ def _live_bar(status, day, held, troubles, now, unchecked):
     if waits in OVER:
         return Bar(icon, "Live, not buying", checked)
     if (begins := _rule_begins(coverage)) and now < begins:
-        return Bar("clock", "Live, waiting", f"Until {when(begins, now)}")
+        return Bar("clock", "Live, waiting", f"Until {_coming(begins, now)}")
     return Bar(icon, "Live, no prices" if coverage.get("rule_state") == "no_prices" else "Live, collecting prices", checked)
 
 
@@ -1072,8 +1084,8 @@ def _holding(status, day, fund, troubles, waits, gauge, current, now) -> dict[st
     due, latest = (cycle.get("outlook") or {}).get("due"), _latest_sale(status, day, fund, current, now)
     # A check that got as far as a plan says itself what is due.
     if fund in (due or ()) or _passed(gauge, fund) or due is None and latest and latest <= instant(cycle["at"]):
-        refused = _sentence(worded([_tried(cycle, troubles, fund)]))
-        return {"kind": "selling", "why": refused, "line": "" if refused else _sentence(_approved_pace(day))}
+        refused = _capital(worded([_tried(cycle, troubles, fund)]))
+        return {"kind": "selling", "why": refused, "line": "" if refused else _capital(_approved_pace(day))}
     found = {"until": _utc(_judges_again(coverage, now)), "line": _pace(cycle, day), "sells_by": _utc(latest)}
     if ends and (latest is None or ends <= latest):
         found |= {"sells_by": None, "ends": _utc(ends)}
@@ -1116,7 +1128,7 @@ def watched(status, day, held, troubles, now) -> dict[str, Any] | None:
         return found | _holding(status, day, fund, troubles, waits, gauge, current, now)
 
     def blocked(why: str, until: datetime | None = None, barred: dict | None = None, line: str = "") -> dict[str, Any]:
-        return found | {"kind": "blocked", "why": _sentence(why), "line": line, "until": _utc(until) if until and until > now else None,
+        return found | {"kind": "blocked", "why": _capital(why), "line": line, "until": _utc(until) if until and until > now else None,
                         "barred": {side: worded([reasons]) for side, reasons in (barred or {}).items()}}
 
     barred = _barred(cycle, troubles, figures, ends, current, now)
@@ -1197,12 +1209,13 @@ def situation(status: dict[str, Any], last: dict[str, Any] | None = None, day: d
     unchecked = _unchecked(status, unchecked, now)
     troubles = find_troubles(status, last, day, held, now=now, stop_failed=stop_failed, stop_requested=stop_requested, unchecked=unchecked, seen=seen)
     if unread and status.get("control_record") != "unavailable":
-        troubles += (Trouble("day", "Records unreadable", "Today's orders are not shown", text=f"{_sentence(unread)}. Look at the Robinhood app."),)
+        troubles += (Trouble("day", "Records unreadable", "Today's orders are not shown", text=f"{_capital(unread)}. Look at the Robinhood app."),)
     if reachable and status.get("running") is True:
         troubles += also
-    digits = re.sub(r"\D", "", str(status.get("account_masked") or last.get("account_masked") or (day or {}).get("account") or ""))[-4:]
+    read = (status if "money" in status else last).get("money") or {}  # Before the first approval only this names the account whose value is shown.
+    digits = re.sub(r"\D", "", str(status.get("account_masked") or last.get("account_masked") or (day or {}).get("account") or read.get("account") or ""))[-4:]
     live = status.get("running") is True or not reachable and may_trade(status, last)
-    mark = " ".join(filter(None, ("Live", digits))) if live else f"Account {digits}" if digits and troubles else "GRANDE Alpha"
+    mark = " ".join(filter(None, ("Live", digits))) if live else f"Account {digits}" if digits else "GRANDE Alpha"
     if live and any(trouble.key == "interrupted" for trouble in troubles):
         mark += ", interrupted"
     if live and all(trouble.key == "approvals" for trouble in troubles):  # Not wrong at this moment, so it is only the last quiet line.

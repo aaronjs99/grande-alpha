@@ -288,7 +288,7 @@ async def _barred(directory: Path, clock: list) -> None:
         return Portfolio(1000.0, 5.0, 5.0)
 
     day, night, quiet, cash = "11-04 11:00", "11-04 22:00", "11-05 03:57", {"get_portfolio": no_cash}
-    small, pause = "One share costs more than the limit", "Short pause at night"
+    small, pause = "One share costs more than your limit", "Short pause at night"
     for number, (at, limits, broker, says, funds) in enumerate((  # The funds that are barred; the first screen shows a gauge while one is not.
             (day, {}, cash, "Not enough settled cash; SGOV, BIL and unsettled money do not count", "SQQQ TQQQ"),
             (night, {}, cash, "Not enough settled cash; SGOV, BIL and unsettled money do not count", "SQQQ TQQQ"),

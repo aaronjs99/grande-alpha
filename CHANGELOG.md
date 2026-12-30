@@ -45,6 +45,20 @@ default; **Trade at night** in **Limits** turns it off. [How it works](docs/USER
   an answer would have ended the session.
 - Troubles are told in fewer words. If GRANDE cannot read its own records, it says **Records unreadable**.
 - While a session runs, GRANDE also says what an earlier one has left in another account: **Left in another account**.
+- What an order bought or sold is shown within seconds, however rarely you have the prices checked, and also when you press **STOP**
+  right after it.
+- While nobody knows how an order ended, GRANDE says **Holdings not known**, or that it may be more or less than it shows. Until now
+  it could say **Nothing held**.
+- An order that is filled in part shows both numbers, such as **2 of 7 filled**, and its limit in place of a price that nobody paid.
+  A night order that has run out unseen says **May have filled**.
+- If an order that is not from GRANDE ends a session, GRANDE names it: **Ended by another order**.
+- The daily loss stop is now called **Loss limit** everywhere. It has never sold anything.
+- While nobody knows how an order ended, GRANDE says **Holdings not known**, or that it may be more or less than it shows. Until now
+  it could say **Nothing held**.
+- An order that is filled in part shows both numbers, such as **2 of 7 filled**, and its limit in place of a price that nobody paid.
+  A night order that has run out unseen says **May have filled**.
+- If an order that is not from GRANDE ends a session, GRANDE names it: **Ended by another order**.
+- The daily loss stop is now called **Loss limit** everywhere. It has never sold anything.
 
 **On the desktop**
 
@@ -59,9 +73,13 @@ default; **Trade at night** in **Limits** turns it off. [How it works](docs/USER
 
 - The sign-in through a PC, a session and real orders have worked on a real phone. The orders were placed with version 0.30.2.
 - The lasting notification says the same as the two lines beside **STOP**, and a tap on it opens **Home**.
+- Before **Stop and exit** and **Withdraw** the page says what that ends and whether an order stays open at Robinhood.
+- When a session has ended and something is still held, the bar says so on every page.
+- Before **Stop and exit** and **Withdraw** the page says what that ends and whether an order stays open at Robinhood.
+- When a session has ended and something is still held, the bar says so on every page.
 - You can look up the orders of earlier days. Each sale shows what it brought after costs.
 - The prices of both funds are there as soon as Robinhood is connected.
-- In the night market only what cannot wait rings, such as a night order that GRANDE cannot cancel for ten minutes, the loss stop,
+- In the night market only what cannot wait rings, such as a night order that GRANDE cannot cancel for ten minutes, the loss limit,
   and the end of a session. If only the connection was lost and nothing is left, that end rings at the opening. An order comes
   without a sound.
 - If an order that a session left open fills later, the phone says so: **Order filled**.

@@ -634,7 +634,7 @@ MOVE = {"unit": "move", "value": .001249, "price": 612.34, "at": NOW.isoformat()
         "buys": {"SQQQ": -.003, "TQQQ": .003}, "turns": {"SQQQ": 0, "TQQQ": 0}, "over": None, "settled": False}
 RANGE = MOVE | {"unit": "price", "value": 610.4, "price": 610.4, "first": None, "first_at": None, "range": [609.2, 611.0], "buys": {"SQQQ": 609.02, "TQQQ": 611.18},
                 "turns": {"SQQQ": 611.0, "TQQQ": 609.2}}
-SINCE, DEAR = clock(NOW - timedelta(minutes=30)), "one share costs more than the limit"
+SINCE, DEAR = clock(NOW - timedelta(minutes=30)), "one share costs more than your limit"
 
 
 def waiting(state="ready", gauge=None, *, held=None, note="", barred=(), held_until=(), due=(), **figures) -> dict:

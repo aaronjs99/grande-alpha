@@ -1,7 +1,7 @@
 // ---------- Limits: connect, set up in five steps, approve, and what is in force ----------
 const NUMBERS = {  // How the engine's names begin in SESSION_FIELDS of candidate_profile.py, because refusals begin with them; then the page's, and the unit.
   max_exposure_usd: ["Total exposure", "Buys up to"], max_order_usd: ["Dollars per order", "Per order"], max_daily_notional_usd: ["Daily traded amount", "Traded a day"],
-  max_orders: ["Orders per day", "Orders a day"], max_daily_loss_usd: ["Daily loss stop", "Loss limit"],
+  max_orders: ["Orders per day", "Orders a day"], max_daily_loss_usd: ["Daily loss limit", "Loss limit"],
   max_spread_bps: ["Maximum spread", "Largest spread", "× 0.01%"], max_quote_age_seconds: ["Maximum quote age", "Oldest price", "s"], max_orders_per_minute: ["Orders per minute", "Orders a minute"],
 };
 const [AMOUNTS, PACE] = [Object.keys(NUMBERS).slice(0, 5), Object.keys(NUMBERS).slice(5)];
@@ -77,7 +77,7 @@ PAGES.limits = () => {
   const { fine } = mistakes(), all = steps(), next = all.find(({ set }) => !set);
   return { title: "Limits", body: h`${pause()}${setup.damaged && note("Setup unreadable. Set your limits again.")}${all.map((step, i) => row({ to: `limits/${step.id}`, title: step.title, small: step.bad || step.small || "Choose", icon: step.bad ? "triangle" : step.set ? "check" : i + 1, look: step.bad ? "wrong" : step.set ? "done" : step === next ? "next" : "later" }))}
       ${row({ to: "limits/fine", icon: fine ? "triangle" : "limits", look: fine && "wrong", title: "Fine limits", small: fine || (FINE.every(isPreset) ? "Preset" : "Changed") })}`,
-    foot: next ? link(`limits/${next.id}`, next.verb, "filled") : h`${paperOn() && note(ENDS_PLAY)}${reviewIt()}` };
+    foot: next ? link(`limits/${next.id}`, next.verb, "filled") : h`${paperOn() && note(ENDS_PLAY)}<p class="small">Sends no order.</p>${reviewIt()}` };
 };
 const reviewIt = () => button("review", busy === "review" ? "Checking" : "Review", "filled");
 /** Fills several fields at once. */
@@ -91,9 +91,10 @@ const pause = () => day?.loss?.paused && card({ title: day.loss.words, text: day
 
 /** What is approved while it runs or was interrupted. Nothing of it can be changed without STOP. */
 function inForce() {
-  const { limits, approval, account } = day || {}, scope = setup?.document.scope, ends = ms(approval?.expires_at), resume = wrong("interrupted") && setup?.ready && !over();
-  return { title: "Limits", body: h`${pause()}${approval && h`<p class="small">Approved until ${ends ? coming(ends) : "I press STOP"}</p>`}${stuck() && !underway && note(resume ? "Resume or STOP first." : "Press STOP first.")}${meters()}
-    ${acts(live() ? link("limits?change", "Change limits", "outlined") : resume && link("home/resume", "Resume", "outlined"), link("limits/terms", "All terms"))}
+  const { limits, approval, account } = day || {}, scope = setup?.document.scope, ends = ms(approval?.expires_at), cut = wrong("interrupted");
+  return { title: "Limits", body: h`${pause()}${approval && h`<p class="small">${ends && ends <= now() ? `Approval ended ${coming(ends)}` : `Approved until ${ends ? coming(ends) : "I press STOP"}`}</p>`}
+    ${stuck() && !underway && (!cut || resumable()) && note(cut ? "Resume or STOP first." : "Press STOP first.")}${meters()}
+    ${acts(live() ? link("limits?change", "Change limits", "outlined") : cut && remedy("interrupted", "outlined"), link("limits/terms", "All terms"))}
     ${approval && scope && summary(account, scope.allowed_symbols, ruleNow(), limits, ends, approval.night).map((small, i) => small && row({ to: STEPS[i][0] === "rule" && "limits/rule", icon: "check", look: "done", title: STEPS[i][1], small }))}` };
 }
 DIALOGS.change = () => ({ title: "Change limits?", text: `This stops trading.${told.held ? ` ${told.held} stays held, and nobody manages it until you approve again.` : ""}`, safe: "Keep running", act: button("change", "Stop and change", "filled") });
@@ -106,7 +107,7 @@ function stepOf(id) {
 }
 const stepPage = (id, body) => () => live() || stuck() || !setup ? PAGES.limits() : { ...stepOf(id), beside: "limits", loose: /^(funds|amounts)$/.test(id), body: body() };
 const plain = value => typeof value === "number" ? value.toLocaleString("en-US", { maximumFractionDigits: 8 }) : value;  // Not what is being typed.
-const numbers = keys => keys.map(key => input(`f-${key}`, NUMBERS[key][1], plain(entry(key)), { money: /_usd$/.test(key), unit: NUMBERS[key][2], help: key === "max_daily_loss_usd" && "Stops buying. It does not sell." }));
+const numbers = keys => keys.map(key => input(`f-${key}`, NUMBERS[key][1], plain(entry(key)), { money: /_usd$/.test(key), unit: NUMBERS[key][2], help: { max_daily_notional_usd: "Then only sales", max_orders: "Then only sales", max_daily_loss_usd: "Stops buying. It does not sell." }[key] }));
 Object.assign(PAGES, {
   "limits/account": stepPage("account", () => {
     const all = endings(), ending = number().slice(-4), one = all.includes(ending) ? ending : form.account || all.length === 1 && all[0], id = "f-account_number";
@@ -130,7 +131,7 @@ Object.assign(PAGES, {
   }),
   "limits/fine": stepPage("fine", () => {
     const unit = entry("loss_recovery_unit"), manual = unit === "manual";
-    return h`${group("Buy again after a loss stop")}${seg("recovery", "Buy again after a loss stop", [["manual", "When I clear it"], ["days", "After a time"]], manual ? "manual" : "days")}
+    return h`${group("Buy again after the loss limit")}${seg("recovery", "Buy again after the loss limit", [["manual", "When I clear it"], ["days", "After a time"]], manual ? "manual" : "days")}
       <div class="two">${!manual && [input("f-loss_recovery_delay", "How many", entry("loss_recovery_delay")), select("f-loss_recovery_unit", "Unit", ["minutes", "hours", "days", "weeks", "months", "years"].map(unit => [unit, capital(unit)]), unit)]}${numbers(PACE.slice(0, 2))}</div>${numbers(PACE.slice(2))}
       ${input("f-poll_seconds", "Seconds between checks", entry("poll_seconds"), { help: `0.25 to ${chosen("f")?.profile.interval_seconds / 2 || 360}. Longer saves battery.` })}
       ${more("policy", "Allocation limits", h`<p>Starting points, not optimized.</p><div class="two">${Object.entries(POLICY).map(([name, label]) => input(`f-policy-${name}`, label, entry(`policy-${name}`)))}</div>`)}${!FINE.every(isPreset) && acts(button("fine", "Back to preset"))}`;
@@ -159,9 +160,10 @@ async function save() {
   for (const id of unfinished) throw Error(`${NAMES[id.slice(2)]}: enter a complete date and time`);
   if (number() && accounts.length && !endings().includes(number().slice(-4))) throw Error(`${NAMES.account_number}: this is not the connected account, which ends ${endings().join(" or ")}`);
   if (!chosenFunds().length) throw Error("Choose funds");
-  await ask("app_setup_save", { document: documentFromForm(await checkedRule("f")), poll_seconds: amount(entry("poll_seconds")), night: ownNight() });
+  const rule = await checkedRule("f"), document = documentFromForm(rule), sent = { ...form };
+  await ask("app_setup_save", { document, poll_seconds: amount(entry("poll_seconds")), night: ownNight() });
   setup = await ask("app_setup_read");  // With the sliders as this setup has them now.
-  for (const id in form) if (id.startsWith("f-")) delete form[id];
+  for (const id in sent) if (id.startsWith("f-") && form[id] === sent[id]) delete form[id];  // What was entered meanwhile is not saved yet.
   forgetReview();
 }
 
@@ -183,16 +185,21 @@ PAGES["limits/connect"] = () => {
   if (status.connected || live() || stuck()) return PAGES.limits();
   const sent = busy === "signedIn" || signIn && signIn === sentLink, known = !signIn && setup?.document.scope.account_number;  // Who has set up an account may still be signed in, and then no link is needed.
   const step = (sign, look, title, small, inside) => h`${row({ icon: sign, look, title, small })}${inside && h`<div class="under">${inside}</div>`}`;
-  return { title: "Connect Robinhood", body: h`${!known && h`${sent ? step("check", "done", "Send a link to your PC") : step(1, "next", "Send a link to your PC", "Robinhood refuses the sign-in on phones.")}
-    ${step(2, sent ? "next" : "later", "Sign in there", sent && "Decline margin. The link works once, for 15 minutes.", sent && button("sendLink", "Send again"))}
-    ${step(3, "later", "Paste the last address", "", sent && input("address", "Address of the last page", form.address || "", { kind: h`inputmode="url" autocapitalize="none" spellcheck="false" enterkeyhint="done"`, help: "It begins with localhost:37654" }))}`}
-    <p class="small apart">GRANDE can then read all your accounts. Nothing trades yet.</p>${paperOn() && note(ENDS_PLAY)}${acts(link("limits/may", "What it may do"))}`,
+  return { title: "Connect Robinhood", body: h`${!known && h`${sent ? step("check", "done", "Send a link to your PC") : h`<p class="small">GRANDE needs its own Agentic cash account.</p>${step(1, "next", "Send a link to your PC", "Phones cannot sign in.")}`}
+    ${step(2, sent ? "next" : "later", "Sign in there", sent && "Decline margin. The link works once, for 15 minutes.", sent && button("connect", "New link"))}
+    ${step(3, "later", "Paste the last address", sent && "An error page there is right.", sent && input("address", "The whole address", form.address || "", { kind: h`inputmode="url" autocapitalize="none" spellcheck="false" enterkeyhint="done"`, help: "Like localhost:37654/callback?…" }))}`}
+    <p class="small apart">GRANDE then reads all your accounts. Nothing trades yet.</p>${paperOn() && note(ENDS_PLAY)}${acts(link("limits/may", "What it may do"))}`,
     foot: sent ? button("signedIn", busy === "signedIn" ? "Connecting" : "Finish", "filled", { need: !form.address && ["Paste the last address", "address"] })
       : signIn ? h`${noted("sendLink")}${button("sendLink", "Send link", "filled")}` : button("connect", busy === "connect" ? "Connecting" : known ? "Connect" : "Send link", "filled") };
 };
-/** Robinhood's link takes a moment. As soon as it is there it is sent, once by itself. Once connected, the list takes the place of the sign-in. */
+/** Robinhood's link takes a moment. As soon as it is there it is sent, once by itself. Once connected, the list takes the place of the sign-in, or the
+    order that needed the connection does. */
 READS.limits = async () => {
-  if (status.connected && shown === "limits/connect") location.replace("#limits");
+  if (status.connected && shown === "limits/connect") {
+    if (from[shown] !== "home/resolve") return location.replace("#limits");
+    history.back();
+    return new Promise(done => addEventListener("hashchange", done, { once: true }));  // Until then nothing is read again, so it goes back only once.
+  }
   if (busy !== "connect" || !signIn || tried === signIn) return;
   tried = signIn;
   await DO.sendLink();
@@ -213,11 +220,11 @@ function connected(answer) {
 // ---------- The approval, and all its terms ----------
 PAGES["limits/approve"] = () => {
   const title = "Approve real money";
-  if (!review) return { title, body: h`<p>${CHANGED}</p>`, foot: reviewIt() };
+  if (!review) return { title, body: !refused && h`<p>Review first.</p>`, foot: reviewIt() };
   const { limits, allowed_symbols, starts_at, expires_at, night } = review, small = night && tooSmall(limits, allowed_symbols), begins = ms(starts_at);
   return { title, body: h`${row({ title: `Account ${review.account_masked.slice(-4)}`, value: allowed_symbols.join(", ") })}
     ${facts(allowed(limits, plainRule(review.strategy_label), begins > now() ? until(begins) : "Now", expires_at), "two")}
-    ${risks(`${LOSE} No proven edge.`, h`<b>STOP does not sell.</b>`, "The loss limit only stops buying.", night ? "Day and night. At night whole shares at a fixed price; past prices showed no extra gain." : "Only in the day.", small,
+    ${risks(`${LOSE} No proven edge.`, h`<b>STOP does not sell.</b>`, "The loss limit only stops buying. No daily limit stops a sale.", night ? "Day and night. At night whole shares at a fixed price; past prices showed no extra gain." : "Only in the day.", small,
       night && "If GRANDE is cut off, a night order can stay open until 8 PM New York.", "Only this device may trade.", review.approvals_required && "Robinhood asks you about each order.", !review.can_buy && `It buys nothing${expires_at ? " before it ends" : ""}.`, review.replaces_approval && "Replaces your earlier approval.")}
     ${hindrance() || wordField("approve", "AUTHORIZE", busy === "approve" ? "Starting" : "Approve")}${acts(link("limits/terms", "All terms"), small && link("limits/amounts", "Change amounts"))}` };
 };
@@ -229,12 +236,12 @@ PAGES["limits/terms"] = () => {
       ...allowed(limits, plainRule(review?.strategy_label) || ruleNow(), starts_at && until(starts_at), expires_at), ["Night", night ? "Yes" : "No"],
       ["Buys again", unit === "manual" ? "When I clear the pause" : `After ${scope.loss_recovery_delay} ${unit}`], ["Largest spread", `${limits.max_spread_bps / 100}%`], ["Oldest price", count(limits.max_quote_age_seconds, "second")], ["Orders a minute", `${limits.max_orders_per_minute}`],
       ["Checks", poll && `Every ${count(poll, "second")}`], ["Replaces", review?.replaces_approval && "Your earlier approval"]]) : h`<p>${going ? "Limits unreadable" : "Nothing is approved yet"}.</p>`}
-    ${review && h`<p class="apart">${review.evidence}</p>`}<p class="apart">${RISK}</p><p>${EDGE}</p><p>STOP blocks new orders and cancels an open night order. Other sent orders can still fill. Neither STOP nor the end of the approval sells anything.</p><p>Only one device may trade an account, and GRANDE cannot check this. Stop your PC first.</p>
+    ${review && h`<p class="apart">${review.evidence}</p>`}<p class="apart">${RISK}</p><p>${EDGE}</p><p>STOP blocks new orders and, while GRANDE runs, cancels an open night order. Other sent orders can still fill. Neither STOP nor the end of the approval sells anything.</p><p>Only one device may trade an account, and GRANDE cannot check this. Stop your PC first.</p>
     ${rule && more("strategy", "Settings of the strategy", ruleFacts(rule))}${allocation_policy && more("policy", "Allocation limits", facts(Object.entries(POLICY).map(([name, label]) => [label, `${allocation_policy[name]}`])))}
     ${review && more("full", "In full", h`<p>Code of these terms, added to your word:</p><p>${review.scope_digest.match(/.{8}/g).join(" ")}</p>`)}
     ${!stuck() && day?.account && acts(link("limits/terms?withdraw", "Withdraw the approval", "outlined"))}` };
 };
-DIALOGS.withdraw = () => ({ title: "Withdraw the approval?", text: STOPS, safe: "Keep", act: button("revoke", "Withdraw", "filled") });
+DIALOGS.withdraw = () => ({ title: "Withdraw the approval?", text: ending(), safe: "Keep", act: button("revoke", "Withdraw", "filled") });
 
 Object.assign(DO, {
   connect: () => run("connect", async () => {
@@ -279,11 +286,13 @@ Object.assign(DO, {
   },
   save: () => run("save", async () => {
     await save();
+    if (changed()) return;
     if (from[shown] === "limits") history.back(); else location.replace("#limits");
     return "Saved";
   }, refuseSetup),
   review: () => run("review", async () => {
     if (changed() || !setup.ready) await save();
+    if (changed()) return;
     const { candidate_path, authorization_path, earnings_database, poll_seconds } = setup;
     review = await ask("review", { candidate_path, authorization_path, earnings_database, poll_seconds });
     go("limits/approve");
@@ -301,10 +310,13 @@ Object.assign(DO, {
     if (brief(text) === CHANGED) forgetReview();
     refuse(text, "", "", brief(text) === CHANGED ? "review" : "approve");
   }),
-  change: () => DO.stop(),
+  async change() {
+    await DO.stop();
+    if (told.free) go("limits");
+  },
   revoke: () => run("revoke", async () => {
-    await ask("revoke", { phrase: `REVOKE ${day.account}` });
+    const open = told.night_order || status.order_unresolved, { orders_cancelled } = await ask("revoke", { phrase: `REVOKE ${day.account}` });
     forgetReview();
-    return "Approval withdrawn";
+    return `Approval withdrawn${orders_cancelled ? ". Night order cancelled." : open ? ". An order may still be open." : ""}`;
   }),
 });

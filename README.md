@@ -29,7 +29,7 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 Press **Try play money** and then **Start**. The prices are random and nobody is contacted. Before you use real money:
 
 - **STOP** blocks new orders. It has an open [night order](docs/USER_GUIDE.md#at-night) cancelled, but no other, and does not sell.
-- The **daily loss stop** ends buying for the day. It does not sell either, so a loss can grow past it.
+- The **daily loss limit** ends buying for the day. It does not sell either, so a loss can grow past it.
 - GRANDE trades **day and night** unless you turn the night off. Past prices showed no extra gain at night.
 - **Connecting** lets GRANDE read all your Robinhood accounts. It trades only in the one you choose.
 - Live trading is [not yet proven](docs/USER_GUIDE.md#implemented-behavior-and-remaining-work) with the real broker. Real orders were placed with version 0.30.2, but none at night yet.

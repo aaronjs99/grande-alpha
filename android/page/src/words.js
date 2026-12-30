@@ -41,5 +41,5 @@ function brief(text) {
 
 const ROBINHOOD = "Look at your orders and holdings in the Robinhood app.";
 const EDGE = "No proven edge. Ten years of prices showed no clear advantage of its default rule, and no other rule has shown one.";
-const RISK = "TQQQ and SQQQ can lose all the money you put in. The loss stop only blocks buying, so a loss can grow past it.";
-const LOSE = "You can lose all of it.", STOPS = "Nothing is sold. An open night order is cancelled.", ENDS_PLAY = "This ends the play money run.";
+const RISK = "TQQQ and SQQQ can lose all the money you put in. The loss limit only blocks buying, so a loss can grow past it.";
+const LOSE = "You can lose all of it.", ENDS_PLAY = "This ends the play money run.";

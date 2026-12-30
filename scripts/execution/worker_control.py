@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -46,9 +47,9 @@ def left_behind(connection: sqlite3.Connection, besides: str = "") -> dict[str, 
     tables = {name for name, in connection.execute("SELECT name FROM sqlite_master")}
     if "equity_v1_fills" not in tables:
         return {"order_unresolved": False, "held": []}
-    rows, now = connection.execute("SELECT state,account FROM equity_v1_intents WHERE state IN ('submitting','unknown','open') "
-                                   "AND account<>?", (besides,)).fetchall(), utc_now()
-    states, accounts = ({row[column] for row in rows} for column in (0, 1))
+    rows, now = [(state, account, json.loads(ticket)["side"]) for state, account, ticket in connection.execute(
+        "SELECT state,account,payload FROM equity_v1_intents WHERE state IN ('submitting','unknown','open') AND account<>?", (besides,))], utc_now()
+    states, accounts, sides = ({row[column] for row in rows} for column in (0, 1, 2))
     nights = [order for order in night_orders(connection, now) if order.open and order.account != besides] if "equity_v1_night_orders" in tables else []
     waiting = [order for order in nights if order.until > now]
     answered = states == {"open"}
@@ -61,6 +62,7 @@ def left_behind(connection: sqlite3.Connection, besides: str = "") -> dict[str, 
     return {
         "order_unresolved": bool(rows),
         "order_unclear": bool(unclear),
+        "order_side": sides.pop() if len(sides) == 1 else None,  # Whether more or less than `held` may be held by now.
         # It may fill until then, although nothing manages it.
         "night_order": {"text": waiting[0].text, "until": waiting[0].until.isoformat()} if waiting else None,
         "order_open": answered,  # Robinhood had answered: it only has not ended yet.

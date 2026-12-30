@@ -9,7 +9,7 @@ const SCENES = read("src/demo.js").match(/const SITUATIONS = \{([^]*?)\n  \};/)[
 /** The most different words in the window, by what is shown. The approval needs all of its own, and a tablet shows the list of Limits beside each step. */
 const MOST = { "first opening": 22, "calm Home": 14, "Home with trouble": 26, "Practice before a run": 22, Practice: 18, "Limits, list": 24, "Limits, in force": 35, step: 40, "rule or funds": 60, results: 30 };
 /** Here the engine's reasons are longer, or two troubles come together. */
-const LONGER = { nottoday: 15, onefund: 17, holding: 17, gap: 17, nightheld: 15, turned: 19, limit: 18, after: 16, lasthour: 17, stopping: 17, uncertain: 18, unclear: 29, nightopen: 31, paperonly: 26, "holding practice": 27 };
+const LONGER = { nottoday: 15, nightsmall: 15, onefund: 17, holding: 17, gap: 17, nightheld: 15, turned: 19, limit: 18, after: 17, lasthour: 17, stopping: 17, uncertain: 18, unclear: 29, nightopen: 31, paperonly: 26, "holding practice": 27 };
 const kind = () => shown === "home" ? starting() ? "first opening" : told.troubles.some(({ key }) => !QUIET.test(key)) ? "Home with trouble" : "calm Home" : shown === "practice" ? paperRun() ? "Practice" : "Practice before a run" : shown === "activity/results" ? "results"
   : !/^limits/.test(shown) || /approve|terms/.test(shown) || innerWidth >= 700 ? "" : live() || stuck() ? "Limits, in force" : shown === "limits" && status.connected ? "Limits, list" : /rule|funds/.test(shown) ? "rule or funds" : "step";
 const said = {};

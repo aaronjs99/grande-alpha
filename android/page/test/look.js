@@ -72,8 +72,13 @@ window.Look = (() => {
   /** STOP is there when real or play money runs or nobody knows, and only then; large enough, uncovered, and beside the words of the engine. */
   function stop() {
     const bad = [], now = bar(), node = document.getElementById("stop"), there = drawn(node), { left, top, right, bottom, width, height } = rect(node);
-    if (there !== (!!now && now.icon !== "square")) return [`STOP is ${there ? "there" : "missing"} beside ${JSON.stringify(now)}`];
-    if (!there) return now || !drawn(document.getElementById("session")) ? [] : ["an empty bar is drawn"];
+    if (there !== (!!now && now.icon !== "square" && !now.away)) return [`STOP is ${there ? "there" : "missing"} beside ${JSON.stringify(now)}`];
+    if (now?.away && (atWork() || paperOn())) return ["what may still trade is said to be left alone"];
+    if (!now) return drawn(document.getElementById("session")) ? ["an empty bar is drawn"] : [];
+    if (rect(document.querySelector("#words b")).height < 1 || [...texts("#words")].every(({ node }) => node.data !== now.line1)) bad.push(`the bar hides ${now.line1}`);
+    const said = [document.querySelector("#words b"), document.querySelector("#words small")].map(line => line?.textContent || "");
+    if (`${said}` !== `${[now.line1, now.line2]}`) bad.push(`the bar says ${said} for ${now.line1}, ${now.line2}`);
+    if (!there) return bad;
     if (width < 96 || height < 47.9) bad.push(`STOP is only ${width} x ${height}`);
     if (left < 0 || top < 0 || right > innerWidth || bottom > innerHeight) bad.push(`STOP is outside the window: ${place(rect(node))}`);
     // Its corners are round.
@@ -83,9 +88,6 @@ window.Look = (() => {
     }
     if (contrast(getComputedStyle(node).backgroundColor, ground(document.getElementById("session"))) < 3) bad.push("STOP does not stand out from its ground");
     if (contrast(getComputedStyle(node).color, getComputedStyle(node).backgroundColor) < 4.5) bad.push("the word STOP is hard to read");
-    if (rect(document.querySelector("#words b")).height < 1 || [...texts("#words")].every(({ node }) => node.data !== now.line1)) bad.push(`the bar hides ${now.line1}`);
-    const said = [document.querySelector("#words b"), document.querySelector("#words small")].map(line => line?.textContent || "");
-    if (`${said}` !== `${[now.line1, now.line2]}`) bad.push(`the bar says ${said} for ${now.line1}, ${now.line2}`);
     return bad;
   }
 

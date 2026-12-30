@@ -245,7 +245,7 @@ async def _check_live_session(directory: Path) -> None:
     window._apply_status({**live, "last_cycle": {"status": "RISK_BLOCKED", "reasons": ["DAILY_LOSS_STOP"]}})
     require("FIXTURE TERMS" in window.review_summary.toPlainText() and "running" in window.start_summary.text()
             and window._review_result is None and not window.review_button.isEnabled(), "A started session hid its terms or looked unstarted")
-    require("loss stop" in window.monitor_cycle.text() and "No more buys today" in " ".join(labels(window.trouble_list)),
+    require("loss limit" in window.monitor_cycle.text() and "No more buys today" in " ".join(labels(window.trouble_list)),
             "The window hid why nothing is bought")
     for codes, told in (("INSUFFICIENT_SETTLED_BUYING_POWER", True),
                         ("ORDER_OR_DAILY_CAP; INSUFFICIENT_SETTLED_BUYING_POWER", False), ("INSUFFICIENT_SETTLED_BUYING_POWER; ORDER_OR_DAILY_CAP", False),

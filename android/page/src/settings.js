@@ -26,7 +26,7 @@ PAGES["settings/alarms"] = phonePage("Alarms", ["alarms"], "Alarms are on, with 
 /** What is worth knowing, in at most 60 words: the first sentence says it, the others explain. */
 const TEXTS = { trades: ["How it trades", "A rule reads QQQ.", "When it points up, GRANDE buys TQQQ, when down, SQQQ. It sells when the rule turns, or after two days.",
     "What the day bought rests at night, what the night bought is sold at the opening.", "Each day, each night and after a gap, it first collects prices for 30 minutes or more."],
-  stop: ["What STOP does", "It blocks new orders at once.", "It also ends play money. Nothing is sold. An open night order is cancelled, other sent orders can still fill.", ROBINHOOD], risk: ["Risk", LOSE, RISK, EDGE],
+  stop: ["What STOP does", "It blocks new orders at once.", "It also ends play money. Nothing is sold. While GRANDE runs, it cancels an open night order. Other sent orders can still fill.", ROBINHOOD], risk: ["Risk", LOSE, RISK, EDGE],
   account: ["Your account", "Leave it to GRANDE.", "Other holdings, your own sales, reinvested dividends or a stock split end trading at the first check. SGOV and BIL may stay.", "It trades again when Robinhood holds the number of shares that GRANDE recorded."] };
 for (const id in TEXTS) SHEETS[`settings/${id}`] = () => { const [title, first, ...rest] = TEXTS[id]; return { title, body: h`<p><b>${first}</b></p>${rest.map(text => h`<p>${text}</p>`)}` }; };
 SHEETS["settings/about"] = () => ({ title: "About", body: h`<p>GRANDE Alpha ${device.version}. Experimental, no investment advice.</p><p>Free and open source, Apache-2.0.</p>
@@ -34,7 +34,7 @@ SHEETS["settings/about"] = () => ({ title: "About", body: h`<p>GRANDE Alpha ${de
 
 /** Signing out closes the engine, so it waits until nothing trades. */
 DIALOGS.signout = () => ({ title: "Sign out?", text: told.free ? `A new sign-in needs a PC. The approval stays.${paperOn() ? ` ${ENDS_PLAY}` : ""}` : "Press STOP first.", safe: "Stay", act: button("signOut", "Sign out", "filled", { off: !told.free }) });
-DIALOGS.exit = () => ({ title: "Stop and exit?", text: STOPS, safe: "Stay", act: button("shutdown", "Stop and exit", "filled") });
+DIALOGS.exit = () => ({ title: "Stop and exit?", text: ending(), safe: "Stay", act: button("shutdown", "Stop and exit", "filled") });
 Object.assign(DO, {
   licences: () => run("licences", async () => { licences = (await ask("app_licences")).text; }),
   signOut: () => run("signOut", async () => {

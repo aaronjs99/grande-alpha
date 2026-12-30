@@ -289,13 +289,13 @@ check. The message names the symbol with both quantities. GRANDE can trade there
 trade of the difference in the Robinhood app.
 
 TQQQ and SQQQ have both split several times. After a split into more shares, selling the extra ones makes the quantities equal,
-but GRANDE counts a loss that never happened, and its daily loss stop can block buying. After a reverse split into fewer shares,
+but GRANDE counts a loss that never happened, and its daily loss limit can block buying. After a reverse split into fewer shares,
 do not buy the difference: it costs several times what you hold. GRANDE can then no longer trade that account, so manage the
 holding in the Robinhood app.
 
-### After a loss stop or a crash
+### After the loss limit or a crash
 
-After the daily loss stop GRANDE buys nothing for the rest of the day, but can still sell. It then buys again only after **Clear
+After the daily loss limit GRANDE buys nothing for the rest of the day, but can still sell. It then buys again only after **Clear
 pause** on **Home**, or `session recovery-ack`. Your limits can name a time instead of **when I clear it**, but never on the same
 day.
 
@@ -360,11 +360,11 @@ news and AI exist only on the PC.
 
 - **Sign in on a PC.** Robinhood refuses its sign-in page on phones. In **Limits** choose **Send link**, for example by mail to
   yourself. Open it in the browser of your PC and sign in. The last page cannot open, and that is right: send its whole address,
-  which begins with `localhost:37654`, back to the phone, put it into **Address of the last page** and choose **Finish**. You have
-  15 minutes in all, then **Send link** begins again. The address works once and only on this phone, but show it to nobody. If
-  Robinhood ends the sign-in later, you need a PC again. Until then GRANDE cannot sell; use the Robinhood app.
+  which begins with `localhost:37654`, back to the phone, put it into **The whole address** and choose **Finish**. You have 15
+  minutes in all. If the link is used up or too old, **New link** begins again. The address works once and only on this phone, but
+  show it to nobody. If Robinhood ends the sign-in later, you need a PC again. Until then GRANDE cannot sell; use the Robinhood app.
 - **Let only one device trade an account.** The PC and the phone do not know about each other: each has its own records, approval,
-  daily limits and loss stop. The other device does not know what this one bought, so its sessions end at the first check, and
+  daily limits and loss limit. The other device does not know what this one bought, so its sessions end at the first check, and
   nobody manages the holding. Change only while GRANDE holds nothing and no order is open, and choose **Stop and exit** on the one
   before you connect the other.
 - **Allow notifications and unrestricted battery use**, both in **Settings**. The app does not approve, start or continue a live
@@ -382,10 +382,11 @@ news and AI exist only on the PC.
   | Notification | When it comes |
   |---|---|
   | **Order sent** | Once Robinhood has the order. Check the fill in the Robinhood app |
-  | **Loss stop reached** | At once |
+  | **Order without an answer** | Nobody knows whether Robinhood has the order. Look for it in the Robinhood app |
+  | **Loss limit reached** | At once |
   | **Cannot sell** | What GRANDE holds has had no usable price for five minutes, or Robinhood would not take a sale. GRANDE cannot sell it then |
   | **No QQQ prices** or **QQQ quote too wide** | After five minutes, while something is held. The rule cannot judge without them |
-  | **Approved time is over**, **Ended by itself**, **Holdings differ** or **Nobody is watching** | The session has ended without your STOP |
+  | **Approved time is over**, **Ended by itself**, **Ended by another order**, **Holdings differ** or **Nobody is watching** | The session has ended without your STOP |
   | **Order refused** | At the first refusal by Robinhood. GRANDE asks again at every check |
   | **Robinhood wants your yes** or **Order needs your yes** | After one or two minutes. Until you answer in the Robinhood app, nothing else is bought or sold |
   | **Order still open** | After five minutes. No other order is sent until it ends |
@@ -399,7 +400,7 @@ news and AI exist only on the PC.
   | **Order filled** | An order that was still open when a session ended has filled after all. No session manages what it bought |
   | **Night order may be open** | GRANDE could not cancel an order of the night market for ten minutes. It can still fill. Cancel it in the Robinhood app |
 
-- **In the night market** only these ring: **Night order may be open**, **Loss stop reached**, **Live session interrupted**, a
+- **In the night market** only these ring: **Night order may be open**, **Loss limit reached**, **Live session interrupted**, a
   **STOP** in the notification that is not confirmed, and the end of a session. If a session ended only because the connection was
   lost, and GRANDE's records have nothing held and no order open, you see it without a sound, and it rings at the opening. An
   order, and one that fills after the session, comes without a sound. Everything else waits, and rings after the opening if it is
@@ -482,7 +483,7 @@ Robinhood or a professional. Its confirmations and tax forms count, not GRANDE's
 | Live TQQQ, SQQQ and earnings stocks within one approved scope | Implemented. Real orders were placed with version 0.30.2 | Weeks of real trading. No reliable advantage was found on past prices |
 | Trading at night | Implemented, tested with a simulated broker | A real night order and its cancellation. Past prices showed no extra gain |
 | Recorded orders, partial fills, uncertain orders and recovery | Implemented, tested with a simulated broker | The real answers of Robinhood |
-| Daily loss stop and recovery | Implemented | Changes in the account from outside |
+| Daily loss limit and recovery | Implemented | Changes in the account from outside |
 | Android app with the same worker and alarms | Implemented. The sign-in through a PC, a session and real orders worked on a real phone | A session over several days |
 | Trade history from GRANDE's fills or Robinhood files | Implemented, read only | A real file with splits and transfers |
 | Play money, comparison and the AI connection | Implemented, research only | No advantage shown |

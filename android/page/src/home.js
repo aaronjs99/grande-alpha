@@ -26,7 +26,7 @@ function holdings() {
   const held = told.money?.held, sure = held?.filter(({ symbol }) => !wrong("differs")?.text.includes(symbol)), waits = awaited();
   if (held?.length) return sure.length > 0 && h`${sure.map(heldRow)}${waits}`;
   if (told.held || !held && told.held == null) return !wrong("differs") && row({ icon: "question", title: told.held || "Holdings not known" });
-  return waits || row({ icon: "half", title: "Nothing held", small: paperOn() ? "Play money runs" : told.live ? !alarms().length && !told.night_order && isOpen() && doing() : told.free && told.key !== "stopping" && (day?.account ? "Not trading" : "Not trading yet") });  // The card, the order that waits or the picture of a closed market has said why.
+  return waits || row({ to: /ONE_SHARE_OVER_LIMIT/.test(status.last_cycle?.reasons) && "limits", icon: "half", title: "Nothing held", small: paperOn() ? "Play money runs" : told.live ? !alarms().length && !told.night_order && isOpen() && doing() : told.free && told.key !== "stopping" && (day?.account ? "Not trading" : "Not trading yet") });  // The card, the order that waits or the picture of a closed market has said why.
 }
 
 // ---------- What it waits for: the rule's own figures, as Python judges them. The page only draws them, and no word promises an order ----------
@@ -68,7 +68,7 @@ function watching(watch) {
   if (kind === "selling") return why ? plain("clock", "Cannot sell now", `${why}. Tries again`) : plain("clock", "Selling now", line);
   if (held) return sells_by && ms(sells_by) <= now() ? plain("clock", "Sells with the next check") : blind_by ? plain("clock", why, `Sells by ${at(blind_by)} if this lasts`)
     : end && !(sells_by && ms(sells_by) <= ms(end)) ? plain("clock", why || "The rule cannot judge yet", `Judges again from ${at(end)}`) : sells_by ? plain("clock", `Sells by ${at(sells_by)}`, why) : over ? plain("clock", `Approval ends ${at(over)}`, "Then nobody sells") : why && plain("clock", why, "The rule cannot judge yet");
-  if (kind === "blocked") return plain("half", why, end ? `Can buy from ${at(end)}` : line);
+  if (kind === "blocked") return row({ to: /ONE_SHARE_OVER_LIMIT/.test(status.last_cycle?.reasons) ? "limits" : "home/watch", icon: "half", title: why, small: end ? `Can buy from ${at(end)}` : line });
   const left = Math.max(0, Math.ceil((ms(end) - now()) / MINUTE)), hours = Math.floor(left / 60), collects = kind === "collecting";
   const part = collects ? done / needed : (ms(end) - now()) / (ms(end) - ms(since)), [large, small] = collects ? [Math.floor(done), `of ${needed}`] : hours ? [`${hours} h`, `${left % 60} min`] : [left, "min"];
   const words = collects ? ["Minutes of prices", end && `First buy possible ${at(end)}`] : [`Can buy ${fund ? `${fund} ` : ""}from ${at(end)}`];
@@ -110,15 +110,16 @@ SHEETS["home/watch"] = () => {
 
 SHEETS["home/session"] = () => {
   const { last_cycle: check } = status, at = ms(check?.at), prices = day?.prices || [], quote = prices[prices.length - 1];
-  return { title: bar()?.line1 || "Not trading", body: h`${facts([["Last check", at && `${clock(at)}${told.check && `, ${told.check[0].toLowerCase()}${told.check.slice(1)}`}`], ["QQQ", quote && usd(quote[1])], ["Signal", told.signal], ["Robinhood said", answered()],
+  return { title: bar()?.line1 || "Not trading", body: h`${facts([["Last check", at && [coming(at), told.check].filter(Boolean).join(". ")], ["QQQ", quote && usd(quote[1])], ["Signal", told.signal], ["Robinhood said", answered()],
     ...day?.approval ? allowed(null, live() && ruleNow(), "", day.approval.expires_at) : [], ["Market", told.market && capital(told.market)], ["Time", elsewhere(now()) && time(now())]])}${meters()}${acts(link("limits", "All limits"), link("activity/checks", "All checks"))}` };
 };
 
 SHEETS["home/hold"] = symbol => {
   const item = told.money?.held?.find(item => item.symbol === symbol), [price, at] = told.share_prices[symbol] || [], next = nextSale(symbol);
+  const last = ms(day?.held.find(item => item.symbol === symbol)?.sells_by), ends = ms(day?.approval?.expires_at) || Infinity;
   if (!item) return { title: symbol, body: h`<p>Nothing held</p>` };
   return { title: symbol, body: h`${facts([["Worth", item.worth != null && `${usd(item.worth)}${item.old ? ` at ${coming(item.at)}` : ""}`], ["Gain", item.gain != null && change(item.gain)], ["Shares", shares(item.shares)], ["Paid", usd(item.paid)],
-    ["Price", price && `${usd(price)} at ${coming(at)}`], ["Bought", told.money.held.length === 1 && day.since && until(day.since)], ["Can be sold", next ? next.ends ? "not under this approval" : `from ${next.opens}` : live() && !told.troubles.length && "any time"], ["Sells", live() && ruleNow() !== "Cash" && `when QQQ turns${day.held.find(item => item.symbol === symbol)?.at_night ? ", or at the opening" : ""}`]])}<p class="small">STOP does not sell it.</p>` };
+    ["Price", price && `${usd(price)} at ${coming(at)}`], ["Bought", told.money.held.length === 1 && day.since && until(day.since)], ["Can be sold", next ? next.ends ? "not under this approval" : `from ${next.opens}` : live() && !told.troubles.length && "any time"], ["Sells", live() && ruleNow() !== "Cash" && `when QQQ turns${last > now() && last < ends ? `, else ${coming(last)}` : ""}`]])}<p class="small">STOP does not sell it.</p>` };
 };
 
 // ---------- After an interruption, and an order without an answer ----------
@@ -131,9 +132,10 @@ PAGES["home/resume"] = () => ({ title: "Resume", body: h`${row({ title: `Account
 /** An order that GRANDE could not settle by itself: the one at Robinhood that fits, for the owner to recognise, or his word that none is there. An account
     has at most one. */
 PAGES["home/resolve"] = () => {
-  const [lost] = unresolved || (day?.orders || []).filter(({ state }) => state === "unknown"), { offer, reasons } = lost?.looked || {}, can = !stuck() && !live();
+  const noAnswer = (day?.orders || []).filter(({ state }) => state === "unknown"), [lost] = unresolved || noAnswer, { offer, reasons } = lost?.looked || {}, can = !stuck() && !live();
+  if (!status.order_unresolved && !wrong("order") && !lost && !noAnswer.length && day) return { title: "Orders", body: h`<p>Every order is clear.</p>` };
   const order = ({ side, symbol, dollar_amount, dollars = dollar_amount, quantity, submitted_at, created_at, at = submitted_at || created_at }, title) =>
-    row({ icon: side, title: title || `${orderName({ side, symbol, state: "filled" })}?`, small: at && coming(at), value: dollars ? usd(dollars) : quantity && `${shares(quantity)} shares` });
+    row({ icon: side, title: title || `${orderName({ side, symbol, state: "filled" })}?`, small: at && coming(at), value: dollars ? usd(dollars) : quantity && shareCount(quantity) });
   const sign = (word, text, kind) => wordField("resolve", word, text, { extra: lost.ref, kind });
   const found = offer ? h`<p>One order at Robinhood fits:</p>${order(offer, `${capital(offer.side)} ${offer.symbol}`)}<p>If you did not place it, it is GRANDE's.</p>${sign("TAKE", "It is GRANDE's")}`
     : reasons && (reasons.length ? h`<p>${sentence(reasons.join(". "))}</p>` : h`<p>Look into Robinhood's own history first.</p>${sign("RESOLVE", "Record as absent", "outlined")}<p class="small">It still counts for its day.</p>`);

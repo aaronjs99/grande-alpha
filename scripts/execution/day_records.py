@@ -28,12 +28,13 @@ from grande_alpha.execution.equity_ledger import (
     Holding,
     counted_dollars,
     for_the_night,
+    night_order_ends,
     night_orders,
     replay_fills,
     used_up,
 )
 from grande_alpha.execution.mixed_engine import NIGHT_ORDER_LIFE
-from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
+from grande_alpha.strategy.mixed_portfolio import ETFS, RESIDUE_USD
 
 PRICE_STEP = 180  # Seconds. A regular day of 6.5 hours then has at most 130 prices, and a night of 17.5 hours 350.
 CLOSING = timedelta(minutes=10)  # A price this shortly before the regular close stands for the closing price.
@@ -107,7 +108,7 @@ def _fills(db: sqlite3.Connection, account: str, before: str = "9999") -> tuple[
         if fill["side"] == "sell":
             quantity = fill["quantity"]
             results[fill["ref"]] += quantity * fill["price"] - fill["fee"] - (was.cost * quantity / was.shares if quantity <= was.shares + 1e-6 else math.nan)
-    return [{"symbol": symbol, "quantity": now.shares, "cost": now.cost, "at_night": now.at_night}
+    return [{"symbol": symbol, "quantity": now.shares, "cost": now.cost, "at_night": now.at_night, "opened_at": now.opened_at}
             for symbol, now in sorted(held.items()) if round(now.shares, 6)], results
 
 
@@ -152,15 +153,28 @@ def _orders(db: sqlite3.Connection, account: str, with_reasons: bool) -> tuple[l
         "GROUP BY d.ref ORDER BY d.submitted_at", (account,)).fetchall(), why
 
 
+def _sells_by(holding: dict, days: float) -> str:
+    """When the rule sells a fund even if QQQ does not turn, as long as the market is open then: at the opening after the night that
+    bought it, or when its longest time is over."""
+    opened = datetime.fromisoformat(holding["opened_at"])
+    if holding["at_night"]:
+        return _utc(next_opening(opened))
+    due = opened + timedelta(days=days)
+    return _utc(due if market_stretch(due, False)[0].kind == "day" else next_opening(due))
+
+
 def _told(order: sqlite3.Row, results: dict[str, float], why: dict[str, list]) -> dict:
-    """An order as the screens show it: `dollars` are those it traded, or asked for as long as that is not known. Only a sale has a
-    `result`, in dollars after costs."""
+    """An order as the screens show it. `asked` are the shares of the whole order and `limit` its price at most or at least; an order in
+    dollars has neither. `dollars` are those of the whole order until it has ended, then those it traded, while `quantity` and `price`
+    are always those of its fills. Only a sale has a `result`, in dollars after costs. A night order is "over" when its trading day has
+    ended, for then Robinhood has ended it, but nobody has seen how."""
     ticket, filled, result = json.loads(order["payload"]), order["filled"], results.get(order["ref"])
-    return {"at": order["submitted_at"], "side": ticket["side"], "symbol": ticket["symbol"],
-            "dollars": order["paid"] if filled and order["state"] == "terminal" else order["notional"],
-            "quantity": filled or None, "price": order["paid"] / filled if filled else None,
-            "state": {"terminal": "filled" if filled else "ended", "unknown": "unknown", "resolved_absent": "absent"}.get(order["state"], "open"),
-            "result": None if result is None or math.isnan(result) else result, "night": for_the_night(ticket), "reasons": why.get(order["ref"], [])}
+    state = {"terminal": "filled" if filled else "ended", "unknown": "unknown", "resolved_absent": "absent"}.get(order["state"], "open")
+    if state == "open" and for_the_night(ticket) and night_order_ends(datetime.fromisoformat(order["submitted_at"])) <= utc_now():
+        state = "over"
+    return {"at": order["submitted_at"], "side": ticket["side"], "symbol": ticket["symbol"], "asked": ticket.get("quantity"), "limit": ticket.get("limit_price"),
+            "dollars": order["paid"] if state == "filled" else order["notional"], "quantity": filled or None, "price": order["paid"] / filled if filled else None,
+            "state": state, "result": None if result is None or math.isnan(result) else result, "night": for_the_night(ticket), "reasons": why.get(order["ref"], [])}
 
 
 def _counted(sent) -> list[float]:
@@ -212,12 +226,15 @@ def _read_account(db: sqlite3.Connection, found: dict, night: bool | None) -> No
     if state is None:
         return
     found["account"] = account = state["account"]
+    days = None  # How long the approved rule holds a fund at most.
     with suppress(OSError, ValueError, KeyError, TypeError):  # The setup file may have been edited or removed since its review.
-        scope = load_json(Path(state["candidate_path"]), max_bytes=65_536)["scope"]
+        setup = load_json(Path(state["candidate_path"]), max_bytes=65_536)
+        scope = setup["scope"]
         found |= {"poll_seconds": state["poll_seconds"],
                   "approval": {name: scope[name] for name in ("starts_at", "expires_at")} | {"night": scope.get("night") is True},
                   "limits": {name: scope[name] for name in scope if name.startswith("max_")}}
         night = found["approval"]["night"] if night is None else night
+        days = setup["allocation_policy"]["max_etf_holding_days"]
     if night:
         found |= _hours(now, True)
     if "equity_v1_fills" not in tables:
@@ -226,7 +243,8 @@ def _read_account(db: sqlite3.Connection, found: dict, night: bool | None) -> No
     began, shown = found["began_at"], _date(found["began_at"])
     ended = _utc(datetime.combine(shown, time(20), tzinfo=EASTERN))
     found |= {"loss": loss_stop(db, account, shown), "today": _result(db, account, began), "lost": _lost(db, account, began)}
-    found["held"], results = _fills(db, account)
+    held, results = _fills(db, account)
+    found["held"] = [item | {"sells_by": _sells_by(item, days) if days and item["symbol"] in ETFS else None} for item in held]
     sent, why = _orders(db, account, "receipts" in tables)
     counted = _counted(order for order in sent if began <= order["submitted_at"] < ended)
     found |= {"last_order_at": sent[-1]["submitted_at"] if sent else None, "used": {"orders": len(counted), "traded": sum(counted)},

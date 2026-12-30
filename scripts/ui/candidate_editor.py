@@ -240,7 +240,7 @@ class CandidateEditor(PictureWindow):
         self.recovery_unit.setCurrentIndex(chosen)
         self.recovery_delay = QLineEdit(_shown(scope["loss_recovery_delay"]))
         self.recovery_delay.setPlaceholderText("a whole number for a timed delay")
-        self._add_field(rules, "loss_recovery_unit", "Buy again after a loss stop", self.recovery_unit)
+        self._add_field(rules, "loss_recovery_unit", "Buy again after the loss limit", self.recovery_unit)
         self._add_field(rules, "loss_recovery_delay", "Recovery delay", self.recovery_delay)
         self.recovery_unit.currentIndexChanged.connect(lambda index: rules.setRowVisible(self.recovery_delay, index > 0))
         rules.setRowVisible(self.recovery_delay, chosen > 0)

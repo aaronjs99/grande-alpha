@@ -377,10 +377,11 @@ class _Watch(threading.Thread):
             sent = [order for order in self.app.app_day()["orders"]
                     if order["at"] not in self.known and order.get("state") not in {"unknown", "absent"}]
         self.known |= {last["at"], *(order["at"] for order in sent)}
-        orders = [f"{order['side']} {order['symbol']}, about ${order['dollars']:,.2f}" for order in sent] or [last["text"]]
+        lost = {order["at"] for order in sent if order["state"] == "unknown"}  # Whether Robinhood got it, nobody knows.
+        orders = [f"{order['side']} {order['symbol']}, about ${order['dollars']:,.2f}{', no answer' if order['at'] in lost else ''}" for order in sent] or [last["text"]]
         text = "; ".join(orders)
-        self.shell.alert("Order sent" if len(orders) == 1 else f"{len(orders)} orders sent",
-                         f"{text[:1].upper()}{text[1:]}. Check the fill in the Robinhood app.", self.night)
+        self.shell.alert(f"{len(orders)} orders sent" if len(orders) > 1 else "Order without an answer" if lost else "Order sent",
+                         f"{text[:1].upper()}{text[1:]}. {'Look for it' if lost else 'Check the fill'} in the Robinhood app.", self.night)
 
 
 class PhoneApp:

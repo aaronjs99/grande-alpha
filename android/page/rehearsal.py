@@ -26,7 +26,7 @@ from grande_alpha.execution.candidate_profile import (
     example_candidate,
     first_candidate,
 )
-from grande_alpha.execution.check_words import CHECKS, REASONS
+from grande_alpha.execution.check_words import CHECKS, ORDER_STATES, REASONS
 from grande_alpha.execution.equity_execution import night_refusal
 from grande_alpha.execution.situation import (
     ALONE,
@@ -146,7 +146,7 @@ def rehearsal() -> dict:
     own, *others = rules(first_candidate())
     example = example_candidate()
     example["scope"]["starts_at"] = None  # The demo has a clock of its own, and the page stays the same whenever it is built.
-    return {"version": __version__, "checks": CHECKS, "reasons": REASONS, "lasting": sorted(LASTING), "alone": ALONE, "asking": ASKING, "unresolved": UNRESOLVED, "unsettled": UNSETTLED, "left_open": LEFT_OPEN, "run_out": RUN_OUT,
+    return {"version": __version__, "checks": CHECKS, "reasons": REASONS, "order_states": ORDER_STATES, "lasting": sorted(LASTING), "alone": ALONE, "asking": ASKING, "unresolved": UNRESOLVED, "unsettled": UNSETTLED, "left_open": LEFT_OPEN, "run_out": RUN_OUT,
             "sold_by_hand": SOLD_BY_HAND, "waits": WAITS, "connection_lost": CONNECTION_LOST, "residue": RESIDUE_USD,
             "silent": {"missing": _disconnected_status("missing"), **{f"{'absent' if absent else 'mute'}, {'running' if running else 'stopped'}": _disconnected_status(
                 "available", (0, running), absent=absent) for absent in (False, True) for running in (False, True)}},

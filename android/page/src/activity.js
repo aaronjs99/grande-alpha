@@ -14,15 +14,20 @@ const unread = (reason = !day ? "GRANDE does not answer" : day.unread) => reason
 
 /** "12:20 to 12:40 PM" */
 const between = (from, to, start = clock(from), end = clock(to)) => start === end ? end : `${start.slice(-2) === end.slice(-2) ? start.slice(0, -3) : start} to ${end}`;
-/** What the engine said of a check: ["Order held back", "loss stop"]. */
+/** What the engine said of a check: ["Order held back", "loss limit"]. */
 const saidOf = check => check.said.split(/: (.*)/);
-/** When nobody checked today, and what held GRANDE back for four minutes or more, each at its first time. */
+/** When nobody checked today, and what held GRANDE back for four minutes or more: one line for each, at its last time. */
 function pauses() {
-  const kinds = {}, line = (at, title, small) => ({ at, html: row({ icon: "clock", look: "later", title, small: cut(small) }) });
-  for (const check of day.checks) if (/BLOCKED|UNAVAILABLE|WAITING|SETTLING|WITHOUT|NOT_VALID/.test(check.status) && ms(check.to) - ms(check.from) >= 4 * MINUTE) (kinds[check.said] = kinds[check.said] || { ...check }).to = check.to;
-  return [...day.gaps.map(([from, to]) => line(ms(from), "No checks", to ? between(from, to) : `Since ${clock(from)}`)), ...Object.values(kinds).map(check => {
-    const [what, reason] = saidOf(check), from = ms(check.from), to = ms(check.to), refusal = /refused/.test(reason);
-    return line(from, refusal ? "Order refused" : /loss stop/.test(reason) ? "Not bought" : what, reason && !refusal ? `${capital(reason)}, until ${clock(to)}` : between(from, to));
+  const kinds = {}, stretches = [], line = (at, title, small) => ({ at, html: row({ icon: "clock", look: "later", title, small: cut(small) }) });
+  for (const { status, said, from, to } of day.checks) {
+    const last = stretches[stretches.length - 1];
+    if (last && last.said === said && ms(from) - ms(last.to) <= 7 * MINUTE) last.to = to; else stretches.push({ status, said, from, to });  // After more it is a gap.
+  }
+  for (const stretch of stretches) if (/BLOCKED|UNAVAILABLE|WAITING|SETTLING|WITHOUT|NOT_VALID/.test(stretch.status) && ms(stretch.to) - ms(stretch.from) >= 4 * MINUTE) (kinds[stretch.said] = kinds[stretch.said] || []).push(stretch);
+  return [...day.gaps.map(([from, to]) => line(ms(from), "No checks", to ? between(from, to) : `Since ${clock(from)}`)), ...Object.values(kinds).map(times => {
+    const last = times[times.length - 1], [what, reason] = saidOf(last), from = ms(last.from), to = ms(last.to), refusal = /refused/.test(reason), cause = reason && !refusal && capital(reason);
+    return line(from, refusal ? "Order refused" : /loss limit/.test(reason) ? "Not bought" : what,
+      [cause, times.length > 1 ? `${times.length} times, last ${cause ? `until ${clock(to)}` : between(from, to)}` : cause ? `until ${clock(to)}` : between(from, to)].filter(Boolean).join(", "));
   })];
 }
 const cut = text => h`<span class="cut">${text}</span>`;
@@ -43,10 +48,10 @@ PAGES.activity = () => {
 SHEETS["activity/order"] = n => {
   const order = grouped([...day?.orders || [], ...earlier?.orders || []]).find(order => order.n === n);
   if (!order) return { title: "Order", body: h`<p>This order is not here any more.</p>` };
-  const { state, until: end, shares: number, price } = nightOrder(order), quantity = order.quantity || number;
-  return { title: orderName(order), body: h`<p class="hero">${usd(order.dollars)}</p>${facts([["Time", until(order.at)], ["Shares", quantity && shares(quantity)],
-    ["Price", order.quantity ? usd(order.dollars / order.quantity) : price && `${usd(price)} at ${order.side === "buy" ? "most" : "least"}`], ["Orders", order.number > 1 && `${order.number}`], ["Result", order.result != null && change(order.result)],
-    ["Reason", order.reasons && capital(order.reasons)], ["Market", order.night && "Night"], ["State", state === "cancelling" ? "Being cancelled" : STATES[order.state]], [state === "waiting" ? "Waits until" : "Can fill until", end && coming(end)]])}` };
+  const { state, until: end } = nightOrder(order), some = partly(order), number = order.quantity || order.asked;
+  return { title: orderName(order), body: h`<p class="hero">${usd(order.dollars)}</p>${facts([["Time", until(order.at)], ["Shares", some || number && shares(number)],
+    ["Price", order.state === "filled" ? usd(order.dollars / order.quantity) : order.limit && `${usd(order.limit)} at ${order.side === "buy" ? "most" : "least"}`], [order.state === "ended" ? "Tries" : "Orders", order.number > 1 && `${order.number}`], ["Result", order.result != null && change(order.result)],
+    ["Reason", order.reasons && capital(order.reasons)], ["Market", order.night && "Night"], ["State", state === "cancelling" ? "Being cancelled" : some && order.state === "open" ? "Partly filled" : STATES[order.state]], [state === "waiting" ? "Waits until" : "Can fill until", end && coming(end)]])}` };
 };
 PAGES["activity/checks"] = () => {
   const checks = [...day?.checks || []].reverse();

@@ -18,7 +18,7 @@ test("GRANDE looks for an order by itself, without an alarm", async open => {
   await app.has("#page", "Nothing held Checking the last order");
   assert.equal(await app.count("#page .card"), 0);
   await app.go("home/session");
-  await app.has("#sheet", "checking the last order: TQQQ buy");
+  await app.has("#sheet", "Checking the last order: TQQQ buy");
   await app.tap("#stop");
   await app.until("It still trades", () => status.running === false);
 });
@@ -52,6 +52,11 @@ test("where none fits the owner's word RESOLVE records that", async open => {
   await app.tap(SIGN);
   await app.has("#snack", "TQQQ holdings differ. Recorded as absent. It still counts for its day.");
   assert.deepEqual((await app.sent("resolve_order")).pop(), { ref: REF, phrase: `RESOLVE ${REF}` });
+  await app.at("home");
+  await app.until("The order stays", () => !wrong("order"));
+  await app.go("home/resolve");
+  await app.has("#page", "Every order is clear.");
+  assert.equal(await app.count("#do-lookUp"), 0);
 });
 test("while something speaks against both there is no word to type", async open => {
   const app = await looked(open, { offer: null, reasons: ["Robinhood may not list it yet", "TQQQ holdings differ"] });

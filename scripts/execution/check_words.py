@@ -41,10 +41,10 @@ REASONS = {
     "NIGHT_PAUSE": "short pause at night",
     "BOUGHT_IN_THE_DAY": "bought in the day, so it rests until the opening",
     "BOUGHT_AT_NIGHT": "bought at night, so it is sold at the opening",
-    "ONE_SHARE_OVER_LIMIT": "one share costs more than the limit",
+    "ONE_SHARE_OVER_LIMIT": "one share costs more than your limit",
     "LESS_THAN_ONE_SHARE": "less than one share, which can only be sold in the day",
-    "PORTFOLIO_EXPOSURE_CAP": "holds all it may buy",
-    "DAILY_LOSS_STOP": "loss stop",
+    "PORTFOLIO_EXPOSURE_CAP": "no room for another order",
+    "DAILY_LOSS_STOP": "loss limit",
     "INSUFFICIENT_SETTLED_BUYING_POWER": "not enough settled cash; SGOV, BIL and unsettled money do not count",
     "OPPOSING_LEVERAGED_POSITION": "opposite fund still held",
     "UNMANAGED_INVENTORY": "a rest of another fund is held",
@@ -71,19 +71,32 @@ def why_failed(failed: dict[str, Any]) -> str:
     return FAILURES.get(failed.get("kind")) or ("see Details for what Robinhood said" if failed.get("said") else "no reason given")
 
 
+# How Robinhood calls an order that has not ended. Every other word of it only means that it has not filled.
+ORDER_STATES = {"pending_approval": "waiting for your yes", "partially_filled": "partly filled", "pending_cancelled": "being cancelled"}
+
+
+def plainly(text: str) -> str:
+    """A failure of a request to Robinhood without the name of that request."""
+    text = re.sub(r"Robinhood [a-z]+_\w+ timed out after (\d+)s", r"no answer within \1 seconds", text)
+    text = re.sub(r"Robinhood [a-z]+_\w+ ", "the connection ", text)
+    return text.replace("the remote outcome is unknown", "nobody knows what became of the order")
+
+
 def why(reasons: Any) -> str:
     """The reasons of a check or an order in plain words; a code without words is still named."""
     def plain(code: re.Match) -> str:
         return REASONS.get(code[0]) or f"safety check: {code[0].lower().replace('_', ' ')}"
 
-    text = "; ".join(map(str, reasons or ())).replace("pending_approval", "waiting for your yes")
+    text = plainly("; ".join(map(str, reasons or ())))
+    text = re.sub(r"\b([A-Z.]+ (?:buy|sell) is) (\w+)(?=;|$)", lambda order: f"{order[1]} {ORDER_STATES.get(order[2], 'not filled yet')}", text)
+    text = re.sub(r"(\S+): \d+ of (\d+) minutes", r"\1 is sold after \2 minutes without one", text)  # It goes on after "No signal".
     if "_CAP" in text:  # Then the cash is not what is missing.
         text = re.sub(r"(; )?INSUFFICIENT_SETTLED_BUYING_POWER", "", text).removeprefix("; ")
     return re.sub(r"[A-Z]+(?:_[A-Z]+)+", plain, text)
 
 
 def said(check: dict[str, Any]) -> str:
-    """What a check came to, such as "Order held back: loss stop"; nothing before the first one."""
+    """What a check came to, such as "Order held back: loss limit"; nothing before the first one."""
     if not check.get("status"):
         return ""
     return CHECKS.get(check["status"], "Checked") + (f": {why(check['reasons'])}" if check.get("reasons") else "")

@@ -25,7 +25,7 @@ SESSION_FIELDS = (
     ("max_order_usd", "Dollars per order", "number"),
     ("max_exposure_usd", "Total exposure ($)", "number"),
     ("max_daily_notional_usd", "Daily traded amount ($), then only sales", "number"),
-    ("max_daily_loss_usd", "Daily loss stop ($)", "number"),
+    ("max_daily_loss_usd", "Daily loss limit ($)", "number"),
     ("max_orders", "Orders per day, then only sales", "integer"),
     ("max_orders_per_minute", "Orders per minute", "integer"),
     ("max_spread_bps", "Maximum spread (basis points)", "number"),

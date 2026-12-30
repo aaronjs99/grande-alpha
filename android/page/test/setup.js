@@ -69,7 +69,7 @@ test("sign-in: another link takes the place of the old one without a word", asyn
   // The share list answers only after a newer link was made. That one has not been sent.
   await app.link("https://example.com/newer");
   assert.equal((await app.answer("app_send_link", DONE)).link, "https://example.com/second");
-  await app.until("The page still sends", () => !sending);
+  await app.until("The page still sends it", () => sending !== "https://example.com/second");
   await app.has("#do-sendLink", "Send link");
   assert.equal(await app.count("#address"), 0);
   // An answer that was asked for before a new link says nothing of it.
@@ -80,6 +80,35 @@ test("sign-in: another link takes the place of the old one without a word", asyn
   await app.answer("app_now");
   await app.page.waitForTimeout(100);
   assert.equal(await app.read(() => signIn), "", "The link before is offered again");
+});
+test("sign-in: what it needs comes first, and a link that is spent gives way to a new one", async open => {
+  const app = await signIn(open);
+  await app.has("#page", "GRANDE needs its own Agentic cash account.");
+  await app.sentLink("https://example.com/first");
+  for (const text of ["The link works once, for 15 minutes.", "An error page there is right.", "The whole address"]) await app.has("#page", text);
+  await app.type("address", "half");
+  assert.equal(await app.count("#do-connect .ring"), 0, "The new link looks as if it were on its way");
+  await app.tap("#page .body #do-connect");
+  assert.equal(await app.held("connect"), 2, "No other sign-in begins");
+  await app.answer("connect", no("Another sign-in has taken over"));
+  await app.link("");
+  await app.page.waitForTimeout(300);
+  await app.lacks("#page", /taken over/);
+  await app.sentLink("https://example.com/second");
+  assert.equal(await app.value("address"), "");
+});
+test("sign-in from an order without an answer leads back to it", async open => {
+  const app = await open("unclear");
+  await app.change("app_now", { status: { connected: false } });
+  await app.go("home/resolve");
+  await app.tap("#page a[href='#limits/connect']");
+  await app.at("limits/connect");
+  await app.change("app_now", { status: { connected: true } });
+  await app.refresh();
+  await app.at("home/resolve");
+  await app.has("#do-lookUp", "Look it up");
+  await app.back();
+  await app.at("home");
 });
 test("sign-in: cancelled, brought by the phone's own browser, and too late", async open => {
   const app = await signIn(open, "paper");
@@ -213,6 +242,24 @@ test("amounts: presets, numbers as people write them, and refusals at their fiel
   await app.has("#snack", "Saved");
   await app.has("#page", "Up to $100, $10 per order");
   assert.equal((await app.sent("app_setup_save")).at(-1).document.scope.max_daily_loss_usd, 1000);
+});
+test("an amount that is typed during a save is kept, and not called saved", async open => {
+  const app = await open("review", { at: "limits/amounts" }), saves = async () => (await app.sent("app_setup_save")).map(({ document }) => [document.scope.max_order_usd, document.scope.max_exposure_usd]);
+  await app.hold(/^app_setup_save$/);
+  await app.type("f-max_order_usd", "20");
+  await app.tap("#do-save");
+  await app.until("Nothing is saved", () => held.app_setup_save?.length);
+  await app.type("f-max_exposure_usd", "90");
+  await app.answer("app_setup_save");
+  await app.until("The save does not end", () => !busy);
+  assert.equal(await app.value("f-max_exposure_usd"), "90");
+  assert.equal(await app.text("#snack"), "");
+  await app.at("limits/amounts");
+  await app.hold(/^$/);
+  await app.tap("#do-save");
+  await app.at("limits");
+  await app.has("#page", "Up to $90, $20 per order");
+  assert.deepEqual(await saves(), [[20, 100], [20, 90]]);
 });
 test("the account: the whole number of the one that is connected", async open => {
   const app = await open("first", { at: "limits" }), type = async text => { await app.go("limits/account"); await app.type("f-account_number", text); };
@@ -392,7 +439,7 @@ test("the approval takes the word alone, in any letters", async open => {
   await app.resize([780, 360, 1]);  // The phone is turned.
   assert.equal(await app.value("word-approve"), " authorize ");
   await app.tap("#page a[href='#limits/terms']");
-  for (const text of ["Strategy Recent move", "Ten years of prices showed no clear advantage", "The loss stop only blocks buying", "Only one device may trade an account", "Neither STOP nor the end of the approval sells anything."]) await app.has("#page", text);
+  for (const text of ["Strategy Recent move", "Ten years of prices showed no clear advantage", "The loss limit only blocks buying", "Only one device may trade an account", "Neither STOP nor the end of the approval sells anything."]) await app.has("#page", text);
   await app.tap("#full summary");
   assert.match((await app.text("#full p:last-child")).replace(/\s/g, ""), /^[0-9a-f]{64}$/);
   await app.back();
@@ -409,6 +456,7 @@ test("the approval takes the word alone, in any letters", async open => {
 test("the approval says what else is so", async open => {
   const app = await open("review"), risks = "#page .risks", again = async change => { await app.change("review", change); await review(app); await app.at("limits/approve"); };
   await again({ can_buy: false });
+  await app.has(risks, "The loss limit only stops buying. No daily limit stops a sale.");
   await app.has(risks, "It buys nothing before it ends.");
   await again({ can_buy: false, expires_at: null });
   await app.has(risks, "It buys nothing.");
@@ -431,6 +479,25 @@ test("an approval under the pause of a loss says that nothing is bought, until t
   assert.equal(await app.read(async () => (await ask("recovery_ack")).recovery_pause_cleared), true);
   await reviewed();
   await app.lacks(risks, /before it ends/);
+});
+test("a review stands beside an answer that was asked for before it", async open => {
+  const app = await open("review");
+  await app.has("#page .foot", "Sends no order.");
+  await app.go("limits/approve");
+  await app.has("#page", "Review first.");
+  await app.lacks("#page", /Changed/);
+  await app.go("limits");
+  const before = await app.read(() => ask("app_now", { device }));
+  await app.hold(/^app_now$/);
+  await app.read(() => { refresh(); });
+  await app.until("Nothing is asked", () => held.app_now?.length);
+  await app.tap("#do-review");
+  await app.at("limits/approve");
+  await app.hold(/^$/);
+  await app.answer("app_now", { ok: true, result: before });
+  await app.until("It is still busy", () => !busy);
+  await app.has("#page", "AUTHORIZE");
+  await app.lacks("#page", /Review again|Review first/);
 });
 test("an approval that has become old asks for another review", async open => {
   const app = await open("approve");

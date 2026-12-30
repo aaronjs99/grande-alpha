@@ -139,8 +139,8 @@ function render() {
   const [place, sheet, name, ...rest] = route(), asked = here()[1] || "", before = [shown, lifted, boxed], scale = device.font_scale || 1, at = document.activeElement, around = at.closest("#dialog,#sheet,#page");
   if (place !== shown) forgetLook();
   if (place !== shown || sheet !== lifted) focused()?.blur();  // A field that is drawn away would call for another drawing inside this one.
-  root.classList.toggle("on", attempt(session, true));  // First, so that nothing below can keep STOP away.
   shown = place;
+  root.classList.toggle("on", attempt(session, true));  // First, so that nothing below can keep STOP away.
   if (refused) refused = { ...refused, placed: false, page: refused.page || shown };
   root.style.fontSize = `${(Math.min(innerWidth, screenHeight()) < 600 ? 100 : 125) * scale}%`;  // A tablet stands farther away.
   const open = sheet && attempt(() => SHEETS[name](...rest), { title: "Cannot be shown" });  // Before the page, so that a note stands at the button on top.
@@ -165,18 +165,18 @@ function render() {
 function session() {
   const now = bar();
   if (!now) return false;
-  const { icon: sign, line1, line2, play } = now, box = $("session"), stop = $("stop"), night = sign === "moon" ? " at night" : "";
+  const { icon: sign, line1, line2, play, away } = now, box = $("session"), stop = $("stop"), night = sign === "moon" ? " at night" : "";
   box.className = play ? "paper" : "night";
   put($("words"), h`<button id="do-session" data-do="session" aria-label="${line1}${night}. ${line2 && `${line2}. `}Open details">${icon(sign)}<span><b>${line1}</b>${line2 && h`<small>${line2}</small>`}</span></button>`);
   if ($("spoken").textContent !== line1) $("spoken").textContent = line1;  // Only what matters: the time of the last check changes every minute.
-  stop.hidden = sign === "square";  // Stopped: said for ten seconds, with nothing left to stop.
+  stop.hidden = sign === "square" || !!away;  // Stopped, which is said for ten seconds, or left alone: there is nothing to stop.
   stop.className = line1 === "Stopping" ? "busy" : "";
   stop.setAttribute("aria-label", play ? "STOP play money" : sign === "question" ? "STOP. The state is not known" : "STOP live trading");
   return true;
 }
-/** The details of what runs lie over Home, those of play money are its place. */
+/** The details of what runs lie over Home, those of play money are its place, and of what nobody looks after Home itself tells. */
 DO.session = () => {
-  if (bar().play) return go("practice");
+  if (bar().play || bar().away) return go(bar().play ? "practice" : "home");
   if (shown !== "home") go("home");
   go("home/session");
 };

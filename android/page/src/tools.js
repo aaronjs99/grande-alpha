@@ -81,9 +81,10 @@ const icon = name => name === "ring" ? h`<i class="ring"></i>` : h`<svg class="i
 
 // ---------- Components: each once. FRAME.md shows every call ----------
 /** A button that runs DO[action](extra), at most one of the kind "filled" on a page. While something else runs it only looks disabled, so that it
-    keeps the focus. `need`: what is missing yet and the field for it; a tap says so there. */
+    keeps the focus. `need`: what is missing yet and the field for it; a tap says so there. The ring shows what is under way, but a link that is there
+    waits for the PC and not for the phone. */
 const button = (action, text, kind = "text", { off, extra, need } = {}) =>
-  h`<button class="btn ${kind}" id="do-${action}${extra && "-" + extra}" data-do="${action}" data-extra="${extra}" ${need && h`data-need="${need[0]}" data-at="${need[1]}"`} ${(off || need || waits(action)) && h`aria-disabled="true"`}>${busy === action && icon("ring")}${text}</button>`;
+  h`<button class="btn ${kind}" id="do-${action}${extra && "-" + extra}" data-do="${action}" data-extra="${extra}" ${need && h`data-need="${need[0]}" data-at="${need[1]}"`} ${(off || need || waits(action)) && h`aria-disabled="true"`}>${busy === action && !(action === "connect" && signIn) && icon("ring")}${text}</button>`;
 const link = (to, text, kind = "text") => h`<a class="btn ${kind}" href="#${to}">${text}</a>`;
 const acts = (...buttons) => h`<div class="acts">${buttons}</div>`;
 
@@ -134,6 +135,7 @@ const spelled = value => {
 };
 const cap = value => usd(value).replace(".00", "");
 const shares = value => Number(value).toLocaleString("en-US", { maximumFractionDigits: value < .01 ? 6 : 4 });
+const shareCount = value => `${shares(value)} share${Number(value) === 1 ? "" : "s"}`;
 const count = (n, noun) => `${n.toLocaleString("en-US")} ${noun}${n === 1 ? "" : "s"}`;
 const capital = text => text[0].toUpperCase() + text.slice(1);
 /** A worker's text as a sentence. */

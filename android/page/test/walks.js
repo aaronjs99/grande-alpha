@@ -315,13 +315,13 @@ const SAYS = {
   waiting: { home: ["Nothing held 16 min Can buy from 10:31 AM"], "home/session": ["Strategy Breakout, changed"] },
   nottoday: { home: ["Nothing held No buying today Missed part of the opening range"], "home/session": ["It buys nothing before the approval ends"] },
   lasthour: { home: ["Nothing held 3 h 51 min Can buy from 3:31 PM"], "home/session": ["Strategy Day's move"] },
-  watching: { home: ["Nothing held QQQ +0.17% since 9:40 AM Buys SQQQ −0.30% Buys TQQQ +0.30%"], "home/session": ["Last check 11:40 AM, nothing to buy or sell", "Ends 4:00 PM", "Holds $0 of $100", "Orders 0 of 5"] },
+  watching: { home: ["Nothing held QQQ +0.17% since 9:40 AM Buys SQQQ −0.30% Buys TQQQ +0.30%"], "home/session": ["Last check 11:40 AM. Nothing to buy or sell", "Ends 4:00 PM", "Holds $0 of $100", "Orders 0 of 5"] },
   noprices: { home: ["No QQQ prices No buying yet."] },
-  kept: { home: ["TQQQ 0.1269 shares $10.05", "Sells by 11:52 AM"], "home/session": ["no signal, still holding"] },
+  kept: { home: ["TQQQ 0.1269 shares $10.05", "Sells by 11:52 AM"], "home/session": ["No signal, still holding: TQQQ is sold after 90 minutes without one"] },
   cash: { home: ["Bought TQQQ 10:11 AM $20.00"], "activity/results": ["GRANDE −$0.09"] },
   sold: { home: ["Sold TQQQ 12:56 PM $20.19 +$0.19", "Nothing held QQQ −0.90% since 11:52 AM Buys TQQQ +0.30%"], "activity/results": ["GRANDE +$0.19", "Too few trades to judge."] },
   firstbuy: { "activity/results": ["No result yet It comes with the first sale.", "TQQQ 0.251 shares"] },
-  stalled: { home: ["No checks For 20 minutes. Nothing is sold meanwhile.", "paid $20.00"], "home/trouble": ["Not even to limit a loss."] },
+  stalled: { home: ["No checks For 20 minutes. Nothing is sold meanwhile.", "paid $20.00"], "home/trouble": ["The loss can grow. If this lasts, use the Robinhood app."] },
   over: { home: ["Approved time is over Nobody manages 0.251 TQQQ. Approve again"] },
   held: { home: ["Nobody is watching 0.251 TQQQ still held.", "Approve again"], "home/trouble": ["A new approval manages it again.", "If you sell it yourself"] },
   rests: { home: ["TQQQ Rests until tomorrow 9:30 AM $103.15"], "home/hold/TQQQ": ["Can be sold from tomorrow 9:30 AM", "Sells when QQQ turns", "STOP does not sell it."] },
@@ -329,7 +329,7 @@ const SAYS = {
   night: { home: ["Market open at night until 9:30 AM."], "home/session": ["Ends When I press STOP"] },
   nightorder: { home: ["Buying 7 SQQQ Waits until 12:36 AM $98.70"], activity: ["Open Buying 7 SQQQ"] },
   nightcancel: { home: ["Buying 7 SQQQ Being cancelled"] },
-  nightheld: { "home/hold/SQQQ": ["Worth $101.33", "Bought 12:35 AM", "Sells when QQQ turns, or at the opening"] },
+  nightheld: { "home/hold/SQQQ": ["Worth $101.33", "Bought 12:35 AM", "Sells when QQQ turns, else 9:30 AM"] },
   nightstays: { home: ["Night order still open Cancel it in the Robinhood app. Open Robinhood"] },
   nightopen: { home: ["An order may still be open Until 8:00 PM. Cancel it in the Robinhood app.", "Open Robinhood", "Can fill until 8:00 PM"], "home/trouble": ["night order to buy 7 SQQQ at $14.10", "Approve again"] },
   elsewhere: { home: ["Left in another account 0.3282 TQQQ still held.", "Nothing held"] },
@@ -385,7 +385,7 @@ test("no figure of another account", async open => {
 });
 test("limits that are used up are named", async open => {
   const app = await open("loss", { at: "home/session" });
-  await app.has("#sheet", "Orders 6 of 5");
+  for (const text of ["Traded $475.10 of $800", "Orders 6, only sales after 5", "Loss $9.56, only sales after $4"]) await app.has("#sheet", text);  // It is no broken promise.
   assert.deepEqual(await app.read(() => [shares(17585.3302), usd(-.4), usd(0, true), usd(1234.5, true)]), ["17,585.3302", "−$0.40", "$0.00", "+$1,234.50"]);
 });
 
@@ -433,7 +433,7 @@ test("held without a session: both ways out, and the approval can be withdrawn w
   await app.has("#page", "Connect Robinhood");
   await app.go("limits/terms");
   await app.go("limits/terms?withdraw");
-  await app.has("#dialog", "Nothing is sold. An open night order is cancelled.");
+  await app.has("#dialog", "Withdraw the approval? Nothing is sold. Keep");  // No order is open.
   await app.tap("#do-leave-dialog");
   await app.at("limits/terms");
   assert.deepEqual(await app.sent("revoke"), []);
@@ -441,6 +441,59 @@ test("held without a session: both ways out, and the approval can be withdrawn w
   await app.tap("#do-revoke");
   await app.has("#snack", "Approval withdrawn");
   assert.deepEqual(await app.sent("revoke"), [{ phrase: "REVOKE 5550004821" }]);
+});
+test("what an exit and a withdrawal leave is said as it is", async open => {
+  const nightly = "The open night order is cancelled.", alone = "An open order stays at Robinhood. Cancel it there.";
+  for (const [scene, text] of [["first", "Nothing trades now."], ["holding", "This stops trading. Nothing is sold."], ["paper", "This ends the play money run."], ["nightorder", `This stops trading. Nothing is sold. ${nightly}`], ["nightopen", `Nothing is sold. ${alone}`]]) {
+    const app = await open(scene, { at: "settings?exit" });
+    await app.has("#dialog", `Stop and exit? ${text} `);
+    if (scene === "nightorder") {
+      await app.alter(status => { Object.assign(status, { worker_reachable: false, absent: false, running: null, connected: null, idle: false, local_stop_recorded: false, night_order: null }); });
+      await app.has("#dialog", alone);  // Nobody is there to cancel it.
+      await app.lacks("#dialog", /is cancelled/);
+    }
+  }
+  for (const [orders_cancelled, text] of [[true, "Approval withdrawn. Night order cancelled."], [false, "Approval withdrawn. An order may still be open."]]) {
+    const app = await open("nightopen", { at: "limits/terms?withdraw" });
+    await app.has("#dialog", alone);
+    await app.change("revoke", { orders_cancelled });
+    await app.tap("#do-revoke");
+    await app.has("#snack", text);
+  }
+});
+test("an interruption whose approval is over leads through STOP to another one", async open => {
+  const app = await open("interrupted");
+  await app.alter((status, last, day) => { day.approval.expires_at = new Date(Date.parse(day.now) - 6e4).toISOString(); });
+  await app.read(() => { setup.document.scope.expires_at = day.approval.expires_at; draw(); });
+  await app.go("limits");
+  await app.has("#page", "Approval ended ");
+  await app.lacks("#page", /Approved until|Press STOP first/);
+  await app.has("#do-change", "Stop, then approve again");
+  await app.go("home");
+  await app.tap("#page #do-change");
+  await app.at("limits");
+  assert.equal(await app.stops(), 1);
+  await app.until("It is still stuck", () => told.free);
+});
+test("outside Home the bar names what nobody looks after, without a STOP", async open => {
+  const app = await open("over");
+  assert.ok(!await app.read(() => bar()));  // There the card says it.
+  for (const place of ["activity", "limits", "practice", "settings"]) {
+    await app.go(place);
+    await app.has("#words", "Approved time is over 0.251 TQQQ still held");
+    assert.deepEqual(await app.read(() => Look.stop()), [], place);
+  }
+  await app.tap("#words");
+  await app.at("home");
+  const lost = await open("nightopen", { at: "activity" });
+  await lost.has("#words", "An order may still be open Holdings not known");
+});
+test("an order from elsewhere is ended at Robinhood, before another approval", async open => {
+  const app = await open("stopped");
+  await app.alter(status => { status.phase = "Error"; status.error = "Robinhood lists an open order that is not in GRANDE's records (TQQQ buy). Let it finish or cancel it in the Robinhood app, then start again"; });
+  await app.has("#page", "Ended by another order Not from GRANDE: TQQQ buy.");
+  await app.has("#page #do-robinhood", "Open Robinhood");
+  await app.lacks("#page", /Approve again/);
 });
 test("where the holdings differ nobody is told to approve again", async open => {
   const app = await open("differs");
@@ -450,16 +503,16 @@ test("where the holdings differ nobody is told to approve again", async open => 
   await app.has("#sheet", "It cannot trade this account until they match.");
   assert.doesNotMatch(await app.read(() => ["page", "sheet"].map(id => document.getElementById(id).textContent).join(" ")), /nobody manages|approve again|new approval/i);
 });
-test("the loss stop stays in sight all day, and its pause can be cleared", async open => {
+test("the loss limit stays in sight all day, and its pause can be cleared", async open => {
   const app = await open("loss");
-  await app.has("#page", "Loss stop reached No more buys today. It still sells.");
-  assert.equal(await app.count("#do-clearPause"), 0, "Today's loss stop looks as if it could be cleared");
+  await app.has("#page", "Loss limit reached No more buys today. It still sells.");
+  assert.equal(await app.count("#do-clearPause"), 0, "Today's loss limit looks as if it could be cleared");
   await app.go("home/trouble");
   await app.has("#sheet", "Reached at 11:13 AM. After today, buying stays off until you clear the pause.");
   await app.go("limits");
-  await app.has("#page", "Loss stop reached");
+  await app.has("#page", "Loss limit reached");
   const paused = await open("paused");
-  await paused.has("#page", "Buying is paused Since the loss stop. It still sells.");
+  await paused.has("#page", "Buying is paused After the loss limit. It still sells.");
   await paused.go("limits");
   await paused.has("#page", "Reached on Fri, Jan 8. Buying stays off until you clear the pause.");
   await paused.go("home");
@@ -511,7 +564,8 @@ test("settings: exit stops, and the licences are read when they are asked for", 
   await app.has("#dialog", "Nothing is sold.");
   await app.tap("#do-shutdown");
   await app.has("#snack", "Closed. Something is still held.");
-  await app.until("The bar stays", () => !document.getElementById("session").offsetHeight);
+  await app.until("STOP stays", () => !document.getElementById("stop").offsetHeight);
+  await app.has("#words", "0.251 TQQQ still held");
   assert.equal((await app.sent("shutdown")).length, 1);
 });
 
@@ -663,9 +717,50 @@ test("an order shows its parts", async open => {
   const app = await open("sold", { at: "activity" });
   await app.has("#page", "Today Sold TQQQ 12:56 PM");
   await app.tap("#page .body a[href^='#activity/order/']");
-  for (const text of ["$20.19", "Shares 0.2511", "Orders", "Result +$0.19", "Reason"]) await app.has("#sheet", text);
+  for (const text of ["$20.19", "Shares 0.251", "Orders", "Result +$0.19", "Reason"]) await app.has("#sheet", text);
 });
 
+test("an order that is filled in part, or whose end nobody knows, is told as such", async open => {
+  const app = await open("nightorder", { at: "activity" }), order = '#page .body a[href^="#activity/order/"]';
+  await app.alter((status, last, day) => { day.orders[0].quantity = 2; day.night_order.shares = 5; });
+  await app.has("#page", "Open Buying 7 SQQQ Waits until 12:36 AM $98.70 2 of 7 filled");  // Shares and dollars are both those of the whole order.
+  await app.tap(order);
+  for (const text of ["$98.70", "Shares 2 of 7 filled", "Price $14.10 at most", "State Partly filled"]) await app.has("#sheet", text);
+  await app.back();
+  await app.alter((status, last, day) => { Object.assign(day.orders[0], { quantity: null, state: "over" }); day.night_order = null; });
+  await app.has("#page", "Today Buy SQQQ 12:35 AM $98.70 May have filled");
+  await app.lacks("#page", /Open|not filled/);
+  await app.tap(order);
+  for (const text of ["Shares 7", "Price $14.10 at most", "State May have filled"]) await app.has("#sheet", text);
+});
+test("tries in vain are not added up, and one share is one share", async open => {
+  const app = await open("nightorder", { at: "activity" });
+  await app.alter((status, last, day) => {
+    const at = minutes => new Date(Date.parse(day.now) - minutes * 6e4).toISOString(), [order] = day.orders;
+    day.orders = [{ ...order, at: at(60), asked: 1, quantity: 1, dollars: 14.1, price: 14.1, state: "filled" }, { ...order, at: at(9), dollars: 98.7, limit: 14.1, state: "ended" }, { ...order, at: at(6), state: "ended" }];
+    day.night_order = null;
+  });
+  await app.has("#page", "$98.70 2 tries, not filled");
+  await app.has("#page", "$14.10 1 share");
+  await app.lacks("#page", /197|1 shares/);
+  await app.tap("#page .body a[href^='#activity/order/']");
+  for (const text of ["$98.70", "Shares 7", "Price $14.10 at most", "Tries 2", "State Not filled"]) await app.has("#sheet", text);
+});
+test("what held GRANDE back is one line, and never longer than it was", async open => {
+  const app = await open("watching", { at: "activity" });
+  await app.alter((status, last, day) => {
+    const at = minutes => new Date(Date.parse(day.now) - minutes * 6e4).toISOString(), check = (from, to, state, said, ...reasons) => ({ from: at(from), to: at(to), count: 9, status: state, reasons, said });
+    const quiet = (from, to) => check(from, to, "NO_TICKET", "Nothing to buy or sell"), blocked = (from, to) => check(from, to, "RISK_BLOCKED", "Order held back: quote too old or too wide", "QUOTE_NOT_EXECUTABLE");
+    day.checks = [quiet(125, 100), blocked(99, 92), quiet(91, 41), blocked(40, 35), quiet(34, 20), blocked(19, 18), quiet(17, 0)];
+  });
+  await app.has("#page", "Order held back Quote too old or too wide, 2 times, last until 11:05 AM");
+  assert.equal((await app.text("#page")).split("Order held back").length, 2);
+});
+test("a share that costs more than the limit leads to the limits", async open => {
+  const app = await open("nightsmall");
+  await app.tap("#page a[href='#limits']:has-text('One share costs more than your limit')");
+  await app.at("limits");
+});
 test("orders of earlier days have their day, come a part at a time, and are missed when they do not", async open => {
   const app = await open("results", { at: "activity" }), again = () => app.read(() => { earlier = undefined; refresh(true); }), order = (at, state = "filled") => ({ at, side: "buy", symbol: "TQQQ", dollars: 20, quantity: state === "filled" ? .25 : 0, price: 80, state, result: null, night: false, reasons: "" });
   await app.has("#page", "Tue, Dec 22, 2026 Sold TQQQ 1:41 PM, the move turned around $27.81");

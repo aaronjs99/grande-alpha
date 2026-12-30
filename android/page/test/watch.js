@@ -4,7 +4,7 @@ const assert = require("node:assert/strict"), { test } = require("./page.js"), s
 const WAITS = {  // The kind that Python names, and what a screen reader hears.
   collecting: ["collecting", /^16 of 30 minutes of prices\. First buy possible 10:00 AM$/], lasthour: ["time", /^Can buy from 3:31 PM, in 3 hours 51 minutes$/],
   watching: ["judging", /^QQQ \+0\.\d\d% since 9:40 AM\. Buys SQQQ −0\.30%, Buys TQQQ \+0\.30%$/], range: ["judging", /^QQQ \$610\.\d\d\. Buys SQQQ \$609\.\d\d, Buys TQQQ \$611\.\d\d$/],
-  onefund: ["judging", /\. Buys SQQQ −0\.30%, No TQQQ now, one share costs more than the limit$/], nottoday: ["blocked", /^No buying today Missed part of the opening range$/],
+  onefund: ["judging", /\. Buys SQQQ −0\.30%, No TQQQ now, one share costs more than your limit$/], nottoday: ["blocked", /^No buying today Missed part of the opening range$/],
   holding: ["holding", /^QQQ \$61\d\.\d\d\. Sells below QQQ \$61\d\.\d\d\. Approval ends 4:00 PM, then nobody sells$/], nightheld: ["holding", /^QQQ \$60\d\.\d\d\. Sells above QQQ \$61\d\.\d\d, or by 9:30 AM$/],
   turned: ["selling", /^Selling now One order a minute$/], kept: ["holding", /^Sells by 11:52 AM$/],
 };

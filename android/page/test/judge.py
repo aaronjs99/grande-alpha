@@ -32,7 +32,7 @@ def main() -> None:
 
     answers, (of_status, of_day) = [], shapes()
     for number, (status, last, day, device, known) in enumerate(json.load(sys.stdin)):
-        cycle, afterwards = status.get("last_cycle") or {}, {"night_order", "order_open", "order_over", "order_unclear", "order_elsewhere"}  # Known once something was traded.
+        cycle, afterwards = status.get("last_cycle") or {}, {"night_order", "order_side", "order_open", "order_over", "order_unclear", "order_elsewhere"}  # Known once something was traded.
         unknown = [name for name in re.findall(r"[A-Z]+(?:_[A-Z]+)+", " ".join(cycle.get("reasons", []))) if name not in REASONS]
         if status.get("worker_reachable") is not False and set(status) - afterwards != of_status - afterwards or set(day) != of_day or cycle and cycle["status"] not in CHECKS or unknown:
             raise SystemExit(f"Moment {number} cannot happen: {sorted(set(status) ^ of_status)}, {sorted(set(day) ^ of_day)}, {cycle.get('status')}, {unknown}")

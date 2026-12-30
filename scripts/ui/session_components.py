@@ -77,7 +77,7 @@ def review_text(review: dict[str, Any]) -> str:
         recovery_text = f"  Delay: {recovery.get('delay')} {recovery.get('unit')}"
     else:
         recovery_text = "  Not reported"
-    lines.extend(("", "After the daily loss stop", recovery_text))
+    lines.extend(("", "After the loss limit", recovery_text))
     if (strategy := review.get("strategy")) and ETFS & set(review.get("allowed_symbols") or ()):  # The rule never trades a stock.
         voters = strategy.get("components") or {}
         lines.extend(("", "Rule for TQQQ and SQQQ", f"  {review.get('strategy_label') or strategy['name']}",
