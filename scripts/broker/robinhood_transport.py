@@ -22,9 +22,15 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.shared.auth import OAuthClientMetadata
 from mcp.types import CONNECTION_CLOSED
 
-from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError, TicketRefused
+from grande_alpha.broker.base import (
+    BrokerError,
+    BrokerReadUnavailable,
+    LocalBrokerError,
+    PlacementUnanswered,
+    TicketRefused,
+)
 from grande_alpha.broker.oauth import CALLBACK_PORT, SIGN_IN_SECONDS, OAuthCallbackServer, StoredOAuthProvider
-from grande_alpha.broker.robinhood_contract import _exception_details, _tool_contract
+from grande_alpha.broker.robinhood_contract import _exception_details, _refused_placement, _tool_contract
 
 TOOL_PRIORITIES = {
     "place_equity_order": 1,
@@ -65,9 +71,9 @@ def _unanswered(name: str, problem: str, outcome: str) -> LocalBrokerError:
 
 
 def _harmless(name: str, message: str) -> LocalBrokerError | None:
-    """The error to raise if an error answer need not end the session: the server is busy, or refuses one ticket."""
-    if name in PLACEMENT_TOOLS:
-        return None
+    """The error to raise if an error answer need not end the session: the server is busy, or refuses one ticket or order."""
+    if name in PLACEMENT_TOOLS:  # A busy server or a gateway may have passed the order on all the same.
+        return _refused_placement(message, answered=BUSY_ANSWER.search(message) is None)
     if BUSY_ANSWER.search(message) is not None:
         return _unanswered(name, "is temporarily unavailable", "")
     if name in TICKET_TOOLS and GONE_ANSWER.search(message) is None:
@@ -105,6 +111,7 @@ class RobinhoodTransport:
     `_lost` marks a connection that has ended or is ending.
     `_reopen_contract` is the tool contract a reopened connection must still have. It is None
     once the connection was closed on purpose or refused: then only connect() opens it again.
+    `_reading_contract` keeps it while the connection of a lost placement closes; the next read may reopen after that.
     `_not_found_since` belongs to the server, so all connections share it: a resumed session makes a new one at every try.
     """
 
@@ -122,13 +129,13 @@ class RobinhoodTransport:
 
     def allow_reopen(self, allowed: bool) -> None:
         if not allowed:
-            self._reopen_contract = None
+            self._reopen_contract = self._reading_contract = None
         elif self._session_open and not self._lost:
             self._reopen_contract = self.tool_contract_snapshot()["sha256"]
 
     def _forget_tools(self) -> None:
         self._tool_contracts.clear()
-        if self._reopen_contract is None:
+        if self._reopen_contract is None and self._reading_contract is None:
             self._tools.clear()  # Callers check these schemas before the read that would reopen.
 
     @property
@@ -474,12 +481,12 @@ class RobinhoodTransport:
         )
         try:
             result = await future
-        except (asyncio.CancelledError, BrokerError):
-            if name in PLACEMENT_TOOLS:
+        except (asyncio.CancelledError, BrokerError) as failure:
+            if name in PLACEMENT_TOOLS and not isinstance(failure, PlacementUnanswered):  # That one was answered.
                 # The request may still wait inside the transport for a token or a connection.
                 # Close it before returning, so the order cannot be sent afterwards. It may also
-                # have been sent already: the outcome stays unknown, and only connect() reopens.
-                self.allow_reopen(False)
+                # have been sent already: the outcome stays unknown until a read finds the order.
+                self._reading_contract, self._reopen_contract = self._reopen_contract, None
                 self._lost = True
                 worker.cancel()
                 closing = asyncio.ensure_future(asyncio.wait({worker}, timeout=DISCONNECT_CANCEL_SECONDS))
@@ -489,8 +496,11 @@ class RobinhoodTransport:
                         await asyncio.shield(closing)
                     except asyncio.CancelledError as exc:
                         repeated = exc  # Report it, but only once the connection has closed.
+                contract, self._reading_contract = self._reading_contract, None
                 if repeated is not None:
                     raise repeated from None
+                if worker.done() and not isinstance(failure, asyncio.CancelledError):
+                    self._reopen_contract = contract  # Nothing of the order is left here, so a read may open a new connection.
             raise
         if getattr(result, "isError", False):
             message = "Robinhood tool error"
@@ -498,9 +508,6 @@ class RobinhoodTransport:
                 if getattr(item, "type", "") == "text":
                     message = item.text
                     break
-            if name in PLACEMENT_TOOLS:
-                raise LocalBrokerError("Robinhood answered the order with an error; its app may show the reason. "
-                                       "The next start checks whether the order exists")
             raise _harmless(name, message) or BrokerError(message)
         payload = getattr(result, "structuredContent", None)
         if not payload:

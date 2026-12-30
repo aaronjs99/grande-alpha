@@ -42,6 +42,11 @@ def lacks(minutes, *names, cause="QUOTE_NOT_EXECUTABLE") -> dict:
     return {name: [(NOW - timedelta(minutes=minutes)).isoformat(), cause if name in HELD else ""] for name in names}
 
 
+def failed(count, kind="buying_power") -> dict:
+    """So many orders in a row that Robinhood did not take, and when the next purchase may go out."""
+    return {"count": count, "kind": kind, "at": NOW.isoformat(), "again": {"buy": (NOW + timedelta(minutes=5)).isoformat()}, "said": "PRIVATE"}
+
+
 def paper(phase="Waiting", cycle=48, *, source="demo", points=2, stage="Idle", **more) -> dict:
     active = phase in {"Starting", "Working", "Waiting"}
     history = [{"at": (NOW + timedelta(seconds=30 * index)).isoformat(), "equity": str(1000 + index)} for index in range(points)]
@@ -64,7 +69,7 @@ TABLE = (
     ("ready", {**READY, "connected": False}, {}, "GRANDE Alpha", "Ready", OPEN, ""),
     ("sign-in", {**READY, "connected": False}, {"moment": "connecting"}, "GRANDE Alpha", "Sign in", "in your browser", ""),
     ("sign-in beside an order", {**READY, "connected": False, "order_unresolved": True}, {"moment": "connecting"}, "One order has no answer", "Sign in",
-     "in your browser", "order"),
+     "in your browser", "unsettled"),
     ("connected", READY, {}, "GRANDE Alpha", "Connected", "Not trading", ""),
     ("stopped", {**READY, "phase": "Stopped"}, {}, "GRANDE Alpha", "Stopped", "Not trading", ""),
     ("failed action", READY, {"error": "Could not connect"}, "GRANDE Alpha", "Connected", "Could not connect", ""),
@@ -91,7 +96,7 @@ TABLE = (
     ("paper silent after live", PAPER_SILENT, {"last": {**paper(), "account": "4821", "account_masked": "•••4821"}}, "Account 4821",
      "STOP not confirmed", "No contact", "saved lost"),
     ("paper beside a holding", {**paper(), **LEFT}, {}, "Demo", "$999.57", "Nobody manages 0.3282 TQQQ", "left"),
-    ("paper beside an order", {**paper(), "order_unresolved": True}, {}, "Demo", "$999.57", "One order has no answer", "order"),
+    ("paper beside an order", {**paper(), "order_unresolved": True}, {}, "Demo", "$999.57", "One order has no answer", "unsettled"),
     ("paper, stop failed", paper(), {"stop_failed": True}, "GRANDE Alpha", "STOP failed", "Press it again", "stop"),
     ("paper over beside a holding", {**paper("Demo complete", 60), **LEFT}, {}, "GRANDE Alpha", "Nobody is watching", "0.3282 TQQQ still held", "left"),
     # Real money.
@@ -152,6 +157,27 @@ TABLE = (
      f"Opens tomorrow {MORNING}. 0.3282 TQQQ held", ""),
     ("wants a yes", live("WAITING_ON_ORDER", "TQQQ buy is pending_approval"), {}, "Live 4821", "Order needs your yes",
      "Approve or cancel it in the Robinhood app", "approve"),
+    # An order whose answer did not say what became of it, and orders that Robinhood does not take.
+    ("last order looked for", live("SETTLING", "TQQQ buy"), {}, "Live 4821", "Checking the last order", "Nothing else is sent meanwhile", ""),
+    ("last order looked for, held", live("SETTLING", "TQQQ sell", held=HELD), {"day": DAY}, "Live 4821", "Checking the last order", "0.3282 TQQQ held", ""),
+    ("last order looked for at night", live("SETTLING", "TQQQ buy"), {"now": NOW.replace(hour=23)}, "Live 4821", "Checking the last order",
+     "Nothing else is sent meanwhile", ""),
+    ("last order looked for beside a loss stop", live("SETTLING", "TQQQ sell", held=HELD), {"day": {**DAY, "loss": {"today": True}}}, "Live 4821",
+     "Loss stop reached", "No more buys today. 0.3282 TQQQ held", "loss"),
+    ("Robinhood waits for a yes", live("WAITING_FOR_YES", "TQQQ buy") | {"approvals_required": True}, {}, "Live 4821", "Robinhood wants your yes",
+     "Approve or decline the order in the Robinhood app", "approve"),
+    ("Robinhood asks about each order", live() | {"approvals_required": True}, {}, "Live 4821", "Robinhood asks you", "about each order", "approvals"),
+    ("Robinhood asks before the approval", {**READY, "approvals_required": True}, {}, "GRANDE Alpha", "Robinhood asks you", "about each order", "approvals"),
+    ("one order failed", live("WAITING_TO_RETRY", "not enough buying power", failed=failed(1)), {}, "Live 4821", "Watching",
+     f"Order failed. Next try {clock(NOW + timedelta(minutes=5))}", ""),
+    ("one sale failed", live("WAITING_TO_RETRY", "not tradable now", held=HELD, failed=failed(1)), {"day": DAY}, "Live 4821", "$20.00",
+     f"put into 0.3282 TQQQ. Order failed. Next try {clock(NOW + timedelta(minutes=5))}", ""),
+    ("two orders failed", live(failed=failed(2)), {}, "Live 4821", "Watching", "Nothing held", ""),
+    ("three orders failed", live("WAITING_TO_RETRY", "x", failed=failed(3)), {}, "Live 4821", "Robinhood takes no orders", "Not enough buying power", "failing"),
+    ("three orders failed for a yes", live("WAITING_TO_RETRY", "x", held=HELD, failed=failed(3, "approval")), {}, "Live 4821", "Robinhood takes no orders",
+     "It needs your approval. 0.3282 TQQQ held", "failing"),
+    ("three orders failed, closed", live("WAITING_TO_RETRY", "x", failed=failed(3), phase="Waiting for market"), {"now": NOW.replace(hour=22)}, "Live 4821",
+     "Market closed", f"Opens tomorrow {MORNING}", ""),
     ("loss stop", live("RISK_BLOCKED", "DAILY_LOSS_STOP", held=HELD), {}, "Live 4821", "Loss stop reached",
      "No more buys today, sales still run. 0.3282 TQQQ held", "loss"),
     ("loss stop, quiet", live(), {"day": {**DAY, "loss": {"today": True}, "held": [], "orders": []}}, "Live 4821", "Loss stop reached",
@@ -192,6 +218,10 @@ TABLE = (
     ("ended with a holding", {**READY, **LEFT, "phase": "Error", "error": "x", "account_masked": "•••4821"}, {}, "Account 4821", "Ended by itself",
      "Nobody manages 0.3282 TQQQ", "ended"),
     ("order left", {**READY, **LEFT, "order_unresolved": True}, {}, "GRANDE Alpha", "One order has no answer",
+     "Nobody manages 0.3282 TQQQ", "unsettled left"),
+    ("order left, nothing held", {**READY, "order_unresolved": True}, {}, "GRANDE Alpha", "One order has no answer",
+     "GRANDE looks for it when it runs again", "unsettled"),
+    ("order that only the owner knows", {**READY, **LEFT, "order_unresolved": True, "order_unclear": True}, {}, "GRANDE Alpha", "One order has no answer",
      "Nobody manages 0.3282 TQQQ", "order left"),
     ("order left open", {**READY, **LEFT, "order_unresolved": True, "order_open": True}, {}, "GRANDE Alpha", "One order was left open",
      "Nobody manages 0.3282 TQQQ", "remains left"),
@@ -204,8 +234,8 @@ TABLE = (
     ("silent, holdings like the time", {**AWAY, "held": ["12.000000 PM", "2.000000 M"]}, {"last": LAST, "seen": SEEN.astimezone().replace(hour=12, minute=5)},
      "Live 4821", "May still trade", "No answer since 12:05 PM. 12 PM and 2 M held", "silent"),
     ("silent, order open", {**AWAY, **LEFT, "order_unresolved": True}, {"last": LAST}, "Live 4821", "May still trade",
-     "One order has no answer. 0.3282 TQQQ held", "silent order"),
-    ("order left, worker ended", {**STOPPED, "idle": False, "order_unresolved": True}, {}, "GRANDE Alpha", "One order has no answer", "Look for it in the Robinhood app", "order"),
+     "One order has no answer. 0.3282 TQQQ held", "silent unsettled"),
+    ("order left, worker ended", {**STOPPED, "idle": False, "order_unresolved": True, "order_unclear": True}, {}, "GRANDE Alpha", "One order has no answer", "Look for it in the Robinhood app", "order"),
     ("records", {**AWAY, "control_record": "unavailable", "recorded_running": None}, {}, "GRANDE Alpha", "May still trade", "Its records cannot be read", "records"),
     ("stop saved", {**STOPPED, **LEFT}, {"stop_requested": True}, "GRANDE Alpha", "STOP not confirmed", "Nobody manages 0.3282 TQQQ", "saved left"),
     ("stop failed", live(held=HELD), {"stop_failed": True, "error": "x"}, "Live 4821", "STOP failed",
@@ -217,7 +247,7 @@ TABLE = (
 
 
 # The sky is an eclipse in these alone: something is held or an order is open, and nobody watches it. Fog says that nobody knows.
-ECLIPSED = {"sign-in beside an order", "paper beside an order", "paper beside a holding", "paper over beside a holding", "ended with a holding", "order left", "order left, worker ended", "order left open", "only an order left open", "crash", "not continued", "sold by the owner",
+ECLIPSED = {"sign-in beside an order", "paper beside an order", "paper beside a holding", "paper over beside a holding", "ended with a holding", "order left", "order left, nothing held", "order that only the owner knows", "order left, worker ended", "order left open", "only an order left open", "crash", "not continued", "sold by the owner",
             "left in another account"}
 
 

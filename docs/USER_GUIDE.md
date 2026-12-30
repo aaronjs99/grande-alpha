@@ -215,14 +215,23 @@ holding in the Robinhood app.
 After the daily loss stop GRANDE buys nothing for the rest of the day, but can still sell. With **when I clear it**, as in the
 example, it buys again only after `session recovery-ack`, otherwise after the time you set, but never on the same day.
 
-After a crash or restart only `session resume`, or **Resume** on the phone, continues the session. It checks the records first and
-never repeats an uncertain order. While Robinhood cannot be reached it waits, until **STOP** or the end of the approved time.
+After a crash or restart only `session resume`, or **Resume** on the phone, continues the session. It first finds out what became of
+an order that was on its way, and never repeats an uncertain one. While Robinhood cannot be reached it waits, until **STOP** or
+the end of the approved time.
 
 ### An order without an answer
 
-If GRANDE cannot know whether Robinhood received an order, it blocks trading on the account and closes the connection, so that the
-order cannot be sent later. Connect again: GRANDE can go on once Robinhood's records show the order. If Robinhood's own order
-history shows that it never arrived:
+If GRANDE cannot know whether Robinhood took an order, it says **Checking the last order**, sends nothing else and looks for it
+itself, as a rule for two to three minutes. If Robinhood lists the order, GRANDE goes on with it. If two looks a minute apart show
+no trace of it and the holdings agree, GRANDE records that it never arrived and goes on. **STOP** works all the time. If the session
+ends meanwhile, approve again or resume, and GRANDE goes on looking.
+
+An order that never arrived is not repeated at once: GRANDE waits 5, 15, then 60 minutes before the next purchase, and 1, 2, then 5
+minutes before the next sale. After three in a row it says **Robinhood takes no orders** and why. **Details** also show what
+Robinhood said, on this device only.
+
+Only if the signs stay unclear for ten minutes does the session end with **One order has no answer**. Look for the order in the
+Robinhood app. If it is there, approve again. If it never arrived:
 
 1. Press **STOP** and connect.
 2. `.\grande.ps1 cli session resolve-order` lists the order. This needs the worker that `session connect` starts.
@@ -303,7 +312,7 @@ stocks, Robinhood's CSV files, strategy comparison, news and AI exist only on th
   exit** before you install one.
 - **Keep the phone on its charger.** A session goes on while the screen is off, and keeps the phone awake.
 - **Buttons instead of commands.** In the **Details** of **Live**, **Withdraw the approval** stands for `session revoke` and
-  **Order without an answer** for `session resolve-order`; **Today** offers **Resolve the order** while one waits. **Clear pause**
+  **Order without an answer** for `session resolve-order`; **Today** offers **Resolve the order** if only you can tell. **Clear pause**
   stands for `session recovery-ack`. In the settings, the symbol at the top right, **Sign out** stands for `broker forget`, and
   **Exit** has **Stop and exit**.
 - **Remove the app only while GRANDE holds nothing.** This deletes the setup, the approval, all records and the sign-in, which is
@@ -389,6 +398,8 @@ The old attended ETF and live-shadow routes are gone.
 | Robinhood says **Use your desktop web browser** | Open the link of the phone app [on a PC](#on-an-android-phone). |
 | Account or buying power looks wrong | Compare the Agentic account in the Robinhood app. |
 | Quotes are missing | The clock of the PC or phone: if it is more than two seconds slow, or fast by more than **Oldest price**, no quote can be used, not even to sell. In Windows Settings open Time & language, Date & time and choose Sync now. What GRANDE does meanwhile: [missing prices](#missing-prices-and-lost-connections). |
+| **Robinhood wants your yes** or **Robinhood asks you about each order** | Robinhood lets you approve each order of an agent. For GRANDE to trade alone, open the Robinhood app, your agent, **Safety Controls**, and turn **Trade approvals** off. GRANDE never changes this and never approves anything there. Robinhood may still ask about single orders: approve or decline them in its app. GRANDE sends nothing else meanwhile. |
+| **Robinhood takes no orders** | The reason stands below it, and what Robinhood said in **Details**. GRANDE keeps trying, at most once an hour to buy and every five minutes to sell. If you hold something, you can sell it in the Robinhood app after **STOP**. |
 | A stock is never bought | [Single stocks](#single-stocks): the estimate must be saved before the report. |
 | The rule stays idle | **Details**, like `last_cycle` in `session status`, names what it waits for. This is often normal. If reading the account takes longer than **Oldest price**, nothing can be sold either; a higher value in a new approval also accepts older quotes. |
 | STOP leaves a holding | STOP does not sell. Sell it in the Robinhood app, and see [an account for GRANDE alone](#an-account-for-grande-alone). |

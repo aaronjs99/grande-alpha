@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.30.3 - 2026-12-30
+
+**An order without a clear answer no longer ends the session.** GRANDE looks for it at Robinhood by itself, sends nothing else
+meanwhile, and goes on ([how](docs/USER_GUIDE.md#an-order-without-an-answer)). Tested with a stand-in, not yet with Robinhood.
+
+- As Robinhood describes its tools, an order that went through an approval gets a reference of Robinhood's own, also if Robinhood
+  approves it by itself. GRANDE took such an answer for a wrong one and stopped. Now it knows the order.
+- If an order was left without an answer, approve again or resume. **Resolve the order** is only for what GRANDE cannot tell.
+- If Robinhood asks you to approve each order, GRANDE says so before you start and waits while an order needs your yes. For GRANDE
+  to trade alone, turn **Trade approvals** off: Robinhood app, your agent, **Safety Controls**.
+- An order that Robinhood does not take is not repeated at once. After three in a row GRANDE tells you why.
+- A purchase that Robinhood lists in the middle of its fill, without its fee, or with times a moment apart no longer ends a session.
+- A long order list, which Robinhood sends in several parts, no longer ends a session.
+
 ## 0.30.2 - 2026-12-29
 
 - Robinhood refuses its sign-in page on phones. The Android app now sends the link to your PC. Sign in there, bring the address of

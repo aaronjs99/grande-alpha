@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from numbers import Real
 from typing import Any
 
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.execution_profile import execution_profile
 from grande_alpha.domain.market_models import Quote
+
+# The broker's own systems and this device do not share one clock to the second.
+CLOCKS_DIFFER = timedelta(minutes=1)
 
 
 @dataclass(frozen=True)
@@ -154,10 +157,10 @@ class BrokerOrder:
         if self.created_at is not None:
             if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
                 raise ValueError("Broker order creation timestamp must be timezone-aware")
-            if any(execution.timestamp < self.created_at for execution in self.executions):
+            if any(execution.timestamp < self.created_at - CLOCKS_DIFFER for execution in self.executions):
                 raise ValueError("Broker execution predates order creation")
         if self.last_transaction_at is not None and self.executions:
-            if self.last_transaction_at < max(item.timestamp for item in self.executions):
+            if self.last_transaction_at < max(item.timestamp for item in self.executions) - CLOCKS_DIFFER:
                 raise ValueError("Broker last-transaction timestamp predates an execution")
         # Future-skew requires an exact observation boundary. The provider adapter
         # supplies it when parsing a response; durable/offline validation cannot
@@ -165,7 +168,7 @@ class BrokerOrder:
         if observed_at is not None:
             if observed_at.tzinfo is None or observed_at.utcoffset() is None:
                 raise ValueError("Broker observation timestamp must be timezone-aware")
-            latest_allowed = observed_at.astimezone(UTC).timestamp() + 5.0
+            latest_allowed = (observed_at.astimezone(UTC) + CLOCKS_DIFFER).timestamp()
             if any(
                 item.timestamp.astimezone(UTC).timestamp() > latest_allowed
                 for item in self.executions

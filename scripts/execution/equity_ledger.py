@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import math
 import sqlite3
@@ -43,6 +44,11 @@ EQUITY_SCHEMA = """
             CREATE TABLE IF NOT EXISTS equity_v1_blind_holds (
                 account TEXT NOT NULL, symbol TEXT NOT NULL, seconds REAL NOT NULL CHECK(seconds >= 0),
                 PRIMARY KEY(account,symbol)
+            );
+            CREATE TABLE IF NOT EXISTS equity_v1_unanswered (
+                ref TEXT PRIMARY KEY REFERENCES equity_v1_intents(ref),
+                approval_id TEXT NOT NULL DEFAULT '', refused INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT '',
+                unclear INTEGER NOT NULL DEFAULT 0, absent_at TEXT
             );
         """
 
@@ -218,6 +224,16 @@ class EquityLedger:
             quantities[symbol] = max(0, after)
         return opened
 
+    def note_unanswered(self, ref: str, **found) -> None:
+        """Keep what is known of an order whose answer did not say what became of it: the id of Robinhood's `approval_id`,
+        whether it `refused` the order, the `kind` of reason, and whether the looking ended `unclear`, for the owner."""
+        with self.transaction():
+            self._db.execute("INSERT OR IGNORE INTO equity_v1_unanswered(ref) VALUES(?)", (ref,))
+            for name, value in found.items():
+                if name not in {"approval_id", "refused", "kind", "unclear"}:
+                    raise ValueError("Unknown note on an unanswered order")
+                self._db.execute(f"UPDATE equity_v1_unanswered SET {name}=? WHERE ref=?", (value, ref))
+
     def mark_unknown(self, ref: str):
         with self.transaction():
             cursor = self._db.execute(
@@ -235,11 +251,12 @@ class EquityLedger:
             if cursor.rowcount != 1:
                 raise ValueError("Attempted orders cannot be abandoned or reset")
 
-    def resolve_absent(self, account: str, ref: str):
-        """Record a user's finding that the broker has no trace of an attempted order.
+    def resolve_absent(self, account: str, ref: str, *, failed_at: datetime | None = None):
+        """Record the finding that the broker has no trace of an attempted order.
 
         The state stays distinct from 'abandoned' so the attempt keeps counting
-        toward the daily limits. Only the audited resolution path may call this.
+        toward the daily limits. Only the audited resolution paths may call this. With
+        `failed_at` the engine found it itself, and waits before it sends another one.
         """
         with self.transaction():
             cursor = self._db.execute(
@@ -249,6 +266,28 @@ class EquityLedger:
             )
             if cursor.rowcount != 1:
                 raise ValueError("Only an attempted order without a known end can be resolved as absent")
+            if failed_at is not None:
+                self.note_unanswered(ref)
+                self._db.execute("UPDATE equity_v1_unanswered SET absent_at=? WHERE ref=?", (failed_at.astimezone(UTC).isoformat(), ref))
+
+    def reopen_absent(self, account: str, ref: str) -> None:
+        """An order that proved absent shows signs of life after all, so it is looked for again."""
+        with self.transaction():
+            cursor = self._db.execute("UPDATE equity_v1_intents SET state='unknown' WHERE ref=? AND account=? "
+                                      "AND state='resolved_absent'", (ref, account))
+            if cursor.rowcount != 1:
+                raise ValueError("Only an order recorded as absent can be looked for again")
+
+    def failures(self, account: str, since: datetime) -> list[dict]:
+        """The orders sent since then that proved absent, the newest first, back to the last one that Robinhood took."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT i.state,i.payload,u.kind,u.absent_at FROM equity_v1_intents i JOIN equity_v1_dispatch d ON d.ref=i.ref "
+                "LEFT JOIN equity_v1_unanswered u ON u.ref=i.ref WHERE i.account=? AND d.submitted_at>=? "
+                "ORDER BY d.submitted_at DESC,i.rowid DESC", (account, since.astimezone(UTC).isoformat())).fetchall()
+        taken = itertools.takewhile(lambda row: row["state"] not in {"open", "terminal"}, rows)
+        return [{"side": json.loads(row["payload"])["side"], "kind": row["kind"], "at": datetime.fromisoformat(row["absent_at"])}
+                for row in taken if row["state"] == "resolved_absent" and row["absent_at"]]
 
     def unresolved(self, account: str) -> list[dict]:
         with self._lock:
@@ -259,19 +298,29 @@ class EquityLedger:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def unresolved_tickets(self, account: str) -> list[dict]:
-        """Describe unresolved intents for a person deciding what happened to them."""
+    def unresolved_tickets(self, account: str, states: tuple[str, ...] = ("reserved", "submitting", "unknown", "open")) -> list[dict]:
+        """Describe unresolved intents for whoever decides what happened to them, or those in other states."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT i.ref,i.state,i.order_id,i.payload,d.submitted_at FROM equity_v1_intents i "
-                "LEFT JOIN equity_v1_dispatch d ON i.ref=d.ref WHERE i.account=? "
-                "AND i.state IN ('reserved','submitting','unknown','open') ORDER BY i.ref",
-                (account,),
+                "SELECT i.ref,i.state,i.order_id,i.payload,d.submitted_at,COALESCE(u.approval_id,'') AS approval_id,"
+                "COALESCE(u.refused,0) AS refused FROM equity_v1_intents i LEFT JOIN equity_v1_dispatch d ON i.ref=d.ref "
+                f"LEFT JOIN equity_v1_unanswered u ON i.ref=u.ref WHERE i.account=? AND i.state IN ({','.join('?' * len(states))}) "
+                "ORDER BY i.ref",
+                (account, *states),
             ).fetchall()
-        return [{key: row[key] for key in ("ref", "state", "order_id", "submitted_at")}
+        return [{key: row[key] for key in ("ref", "state", "order_id", "submitted_at", "approval_id", "refused")}
                 | {key: json.loads(row["payload"])[key]
-                   for key in ("symbol", "side", "dollar_amount", "quantity", "created_at")}
+                   for key in ("symbol", "side", "order_type", "dollar_amount", "quantity", "created_at")}
                 for row in rows]
+
+    def references(self, account: str) -> dict[str, str]:
+        """Every reference under which the broker may list one of our orders, with the ticket that it belongs to."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT i.ref,u.approval_id FROM equity_v1_intents i LEFT JOIN equity_v1_unanswered u ON i.ref=u.ref WHERE i.account=?",
+                (account,)).fetchall()
+        # Our own reference counts before an id that an answer named: that answer may have been about another order.
+        return {row["approval_id"]: row["ref"] for row in rows if row["approval_id"]} | {row["ref"]: row["ref"] for row in rows}
 
     def bound_order_ids(self, account: str) -> set[str]:
         with self._lock:
@@ -311,9 +360,11 @@ class EquityLedger:
             rows = self._db.execute("SELECT symbol,seconds FROM equity_v1_blind_holds WHERE account=?", (account,)).fetchall()
         return {row["symbol"]: row["seconds"] / 60 for row in rows if held.get(row["symbol"])}
 
-    def observe(self, account: str, ref: str, order: BrokerOrder, *, observed_at: datetime) -> bool:
+    def observe(self, account: str, ref: str, order: BrokerOrder, *, observed_at: datetime, ours: bool = False) -> bool:
         """Record a broker order identified by our exact reference or its already bound id.
 
+        Once an id is bound, only that id identifies the order: Robinhood lists it under a reference of its own if it
+        went through an approval. `ours` says that execution/settling.py has recognised an order without our reference.
         Creation times never decide identity: the two clocks may differ. Returns True when a
         newly bound order is dated before its ticket, which means this computer's clock is ahead.
         """
@@ -331,29 +382,28 @@ class EquityLedger:
             intent = json.loads(row["payload"])
             if order.created_at is None:
                 raise ValueError("Provider order has no creation time")
-            if row["order_id"] is None and order.raw.get("ref_id") != ref:
+            if row["order_id"] is None and order.raw.get("ref_id") != ref and not ours:
                 raise ValueError(
                     "Unbound order requires exact provider reference; similarity is not identity"
                 )
             if row["order_id"] is not None and row["order_id"] != order.order_id:
                 raise ValueError("Provider order identity changed")
-            if (order.raw.get("ref_id") or ref) != ref or (order.symbol, order.side) != (
-                intent["symbol"],
-                intent["side"],
-            ):
+            if (order.symbol, order.side) != (intent["symbol"], intent["side"]):
                 raise ValueError("Provider order does not match the recorded ticket")
             for raw_key, intent_key in (
                 ("type", "order_type"),
                 ("time_in_force", "time_in_force"),
                 ("market_hours", "market_hours"),
             ):
-                if order.raw.get(raw_key) != intent[intent_key]:
+                # Known to be ours, it counts whatever the list calls its route: refusing it would only hide what is held.
+                if row["order_id"] is None and not ours and (
+                        str(order.raw.get(raw_key)).strip().lower() != str(intent[intent_key]).lower()):
                     raise ValueError("Provider route does not match the recorded ticket")
             for name in ("quantity", "dollar_amount"):
                 expected = intent[name]
                 actual = getattr(order, name)
                 if expected is not None and (
-                    actual is None or not math.isclose(expected, actual, rel_tol=1e-9, abs_tol=1e-8)
+                    row["order_id"] is None and not ours if actual is None else not math.isclose(expected, actual, rel_tol=1e-9, abs_tol=1e-8)
                 ):
                     raise ValueError("Provider amount does not match recorded ticket")
             existing = self._db.execute(
@@ -380,8 +430,11 @@ class EquityLedger:
                     (account, execution.execution_id),
                 ).fetchone()
                 if previous is not None:
-                    if tuple(previous) != values:
+                    if tuple(previous)[:7] != values[:7]:
                         raise ValueError("Provider changed an immutable execution identity")
+                    # The fee may follow later, and the answer to an order may time a fill less exactly than the list.
+                    self._db.execute("UPDATE equity_v1_fills SET fee=?,executed_at=? WHERE account=? AND execution_id=?",
+                                     (*values[7:], account, execution.execution_id))
                 else:
                     self._db.execute("INSERT INTO equity_v1_fills VALUES(?,?,?,?,?,?,?,?,?)", values)
             terminal = order_is_terminal(order)

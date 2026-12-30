@@ -108,6 +108,7 @@ class StartApprovalDialog(PictureWindow):
                       self._fact(f"loss stop\n{usd(limits.get('max_daily_loss_usd'))}"),
                       self._fact(f"{most} daily\n{orders} order{'' if orders == 1 else 's'}")]
         self._risks = (*(("Replaces your earlier approval.",) if review.get("replaces_approval") else ()),
+                       *(("Robinhood asks you about each order.",) if review.get("approvals_required") else ()),
                        "You can lose all of it.", "No proven edge.", "STOP does not sell.", "One device only.")
         self.risk = self._fact("")
         self.column, column = scrolled("What you approve")

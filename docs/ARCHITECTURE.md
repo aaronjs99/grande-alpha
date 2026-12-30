@@ -123,7 +123,8 @@ research and stock earnings paths do not become selectable intraday signals.
 5. Review and submit only through the connected broker's supported contract.
 6. Reconcile order and fill truth. A placement never waits for a browser sign-in. If one is
    interrupted, times out or is cancelled, the broker connection closes so that it cannot be sent
-   later. An uncertain placement remains unresolved; it is never blindly retried. Repeated fills are
+   later. Only a read may open it again. An uncertain placement stays `unknown` and is settled before
+   anything else is sent (see below); it is never blindly retried. Repeated fills are
    deduplicated by broker identity. A fill that the broker lists only after it ended the order is recorded
    if it explains the broker's quantity. An exact order reference, the reply to the placement
    itself or an already recorded order ID identifies an order whatever its timestamps say. An order
@@ -210,7 +211,17 @@ permit. A process restart must reacquire the lease and reconcile unresolved orde
 act. A lease that lapsed while the computer slept is taken back unless another engine holds it: a
 check it interrupted sends nothing, and an order being sent at that moment stays `unknown`.
 A ticket recorded but never sent is released once the new session holds the lease. An order
-left `unknown` or `submitting`, or one that the broker accepted but does not list, blocks the account
+left `unknown` or `submitting`, in this session or an earlier one, is settled by
+`execution/settling.py` before anything else is sent, at any hour. Robinhood places an order under
+the id of its approval, so the order is found by our reference, by that id, or as the only one that an
+agent made at that moment for the same symbol, side and amount and that no other ticket claims.
+A request that waits for the owner's yes is waited for. Two complete looks at least a minute apart
+(15 seconds after an explicit refusal) without a sign of it, and matching holdings, record it as
+`resolved_absent`. If it is listed later after all, it is taken over and not sent twice. Anything
+unclear for ten minutes ends the session. An order whose listed fills contradict each other counts as
+not read, and the next check reads it again.
+
+An order that stays unclear, or one that the broker accepted but does not list, blocks the account
 until broker records identify it or a user resolves it with `session resolve-order`. That needs
 stopped trading, a typed phrase and fresh broker orders and positions, and is refused if any of them
 could be the order. Without our reference, that means any unfinished order for the same symbol and

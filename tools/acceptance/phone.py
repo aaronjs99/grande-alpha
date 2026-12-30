@@ -43,7 +43,7 @@ from grande_alpha.strategy.registry import OUTDATED, STRATEGIES, strategy_profil
 from grande_alpha.strategy.stream import QuoteStream
 
 from .common import PAPER, rejected, require
-from .desk import HELD, NOW, TABLE, lacks, live, paper
+from .desk import HELD, NOW, TABLE, failed, lacks, live, paper
 from .engine import _EngineFixture
 
 
@@ -157,7 +157,11 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
                 # This session began and ended between two looks. Its end is told once.
                 (1503.1, status(1503, running=False, phase="Error", error="Fixture"), ["Ended by itself"], "Ended by itself |"), (1503.2, status(1503, running=False, phase="Error", error="Fixture"), [], "Ended by itself |"),
                 (1504, status(1504, running=False) | {"held": ["0.328200 TQQQ", "2.000000 SQQQ"]}, [], "Nobody is watching | 0.3282 TQQQ and 2 SQQQ still held"),
-                (1505, status(1505, running=False) | {"order_unresolved": True}, [], "One order has no answer | Look for it in the Robinhood app")):
+                (1505, status(1505, running=False) | {"order_unresolved": True}, [], "One order has no answer | GRANDE looks for it when it runs again"),
+                (1506, status(1506, running=False) | {"order_unresolved": True, "order_unclear": True}, [], "One order has no answer | Look for it in the Robinhood app"),
+                (1507, status(1507, status="SETTLING"), [], "Live | Last check"), (1508, status(1508, status="WAITING_FOR_YES"), ["Robinhood wants your yes"], "Robinhood wants your yes |"),
+                (1509, status(1509, status="WAITING_TO_RETRY", failed=failed(2)), [], "Live |"),
+                (1510, status(1510, status="WAITING_TO_RETRY", failed=failed(3)), ["Robinhood takes no orders"], "takes no orders |")):
             answer.side_effect = [answered]
             shell.alerts.clear()
             watch.look()
@@ -783,7 +787,7 @@ def check_phone(directory: Path) -> None:
             _check_loss_stop(app, shell, now)
             refused("research_paper_start", "End it with STOP, or resume it on the Today page", **PAPER)
             saved = ask("app_now")["told"]
-            require([trouble["key"] for trouble in saved["troubles"]] == ["order", "interrupted"] and not saved["live"] and not saved["free"], f"The ended session is told as {saved}")
+            require([trouble["key"] for trouble in saved["troubles"]] == ["unsettled", "interrupted"] and not saved["live"] and not saved["free"], f"The ended session is told as {saved}")
             refused("app_setup_save", "press STOP first", document=document, poll_seconds=7)
             shell.hindered = "Notifications are off"
             refused("app_resume", "Notifications are off")

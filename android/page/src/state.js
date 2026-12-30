@@ -51,6 +51,8 @@ const again = () => !paperOn() && [link("live", "Approve again", "slip")], nothi
 const ACTS = {
   stop: nothing, stopping: nothing, silent: nothing, saved: nothing, records: nothing, differs: nothing,
   order: () => !stuck() && [button("lookUp", "Resolve the order", { kind: "slip" })],
+  unsettled: () => !stuck() && again(),
+  approvals: () => !live() && ACTS.connected(),
   interrupted: () => setup?.ready && !over() && [link("today/resume", "Resume", "slip warm")],  // Else the engine would refuse.
   ended: again, left: again,
   loss: () => day?.loss?.paused && !day.loss.today && [clearPause()],

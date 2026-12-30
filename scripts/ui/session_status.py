@@ -223,6 +223,7 @@ class SessionStatus:
             f"Prices read {read}." if read else "No prices read yet.",
             f"GRANDE recorded these holdings: {held or 'none'}." if "holdings" in cycle else "",
             f"Last order: {cycle['order']['text']}." if cycle.get("order") else "",
+            f"Robinhood said: {said_there}" if (said_there := (cycle.get("failed") or {}).get("said")) else "",
             "Robinhood's answer does not confirm a fill." if cycle.get("submitted") is True else "This check sent no order." if label else ""))))
 
     @staticmethod
@@ -337,7 +338,7 @@ class SessionStatus:
         active = told.key == "paper"
         self._due = ("" if told.key in {"unchecked", "connecting", "stopping", "closing", "stop"} else
                      "order" if "order" in keys and not active else
-                     "approve" if keys & UNATTENDED and "differs" not in keys and not active else
+                     "approve" if keys & (UNATTENDED | {"unsettled"}) and "differs" not in keys and not active else
                      "ask" if told.trouble and self._status.get("worker_reachable") is False and self._status.get("absent") is not True else
                      "" if live or active or told.trouble and not told.paper else "start")
         desk.action.setText({"order": "Resolve the order", "approve": "Approve again", "ask": "Try again"}.get(
