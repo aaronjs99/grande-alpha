@@ -5,18 +5,22 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from contextlib import suppress
-from datetime import datetime
+from datetime import datetime, timedelta
+from functools import partial
 from html import escape
 from pathlib import Path
 from time import monotonic
 from typing import Any
 
+from PySide6.QtCore import Qt
+
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.execution.check_words import said
-from grande_alpha.execution.day_records import read_day
+from grande_alpha.execution.day_records import blank_day, read_day
 from grande_alpha.execution.equity_execution import CASH_FUND_YIELD
 from grande_alpha.execution.situation import (
-    UNATTENDED,
+    UNJUDGED,
+    Bar,
     Situation,
     can_connect,
     clock,
@@ -25,11 +29,16 @@ from grande_alpha.execution.situation import (
     idle,
     instant,
     may_trade,
+    night_note,
+    play_money,
     rule_waits,
     sentence,
+    share_prices,
     shares,
     situation,
     span,
+    trades_night,
+    when,
 )
 from grande_alpha.execution.worker_ipc import WorkerNotRunning
 from grande_alpha.execution.worker_status import (
@@ -38,9 +47,13 @@ from grande_alpha.execution.worker_status import (
     refused_order,
     session_end,
 )
+from grande_alpha.interfaces.phone_view import view
 from grande_alpha.ui.candidate_editor import LIMITS
 from grande_alpha.ui.file_window import close_files
-from grande_alpha.ui.research_desk import live_view, moments, paper_view
+from grande_alpha.ui.home import QUIET, REMEDIES
+from grande_alpha.ui.page import button, side_by_side
+from grande_alpha.ui.picture_window import bring_up, quiet
+from grande_alpha.ui.research_desk import moments, paper_view
 from grande_alpha.ui.session_components import limit_text, usd
 from grande_alpha.ui.themes import COLORS, current_theme, stylesheet
 
@@ -52,7 +65,13 @@ OVERCOME = {"Live did not start": "running", "No answer to the start": "running"
 CALLS = {"approve", "failing"}  # The owner hears of these also while the window is closed, once each time they begin.
 PAPER_FAILURES = {"Write it without a comma", "Play money did not start", "Play money did not stop"}
 RESEARCH_OFF = "The MCP connection for other AI programs is off. It cannot place orders and needs a connected account."
-BROKEN = Situation("broken", "GRANDE Alpha", "Picture failed", "Look at your account in the Robinhood app")
+BROKEN = Situation("broken", "GRANDE Alpha", "Picture failed", "Look at your account in the Robinhood app", bar=Bar("question", "May still trade", "Picture failed"))
+
+
+def with_checks(day: dict[str, Any]) -> dict[str, Any]:
+    """The day with the times of its checks, which are those at which GRANDE read a price."""
+    times = [(instant(day["starts_at"]) + timedelta(seconds=seconds)).isoformat() for seconds, _price in day.get("prices") or ()]
+    return day | {"checks": [{"from": at, "to": at} for at in times]}
 
 
 class SessionStatus:
@@ -74,20 +93,21 @@ class SessionStatus:
         await self._refresh_day()
 
     async def _refresh_day(self) -> None:
-        """Read today's records for the picture of real money: after a new check, else once a minute."""
-        if not (may_trade(self._status, self._last_worker_status) or self._status.get("held")):
-            self._day = {}
-            return
+        """Read today's records: after a new check, else once a minute."""
         check, now = (self._status.get("last_cycle") or {}).get("at"), monotonic()
-        if self._day_in_flight or self._day and check == self._day_check and now - self._day_read < 60:
+        if self._day_in_flight or (self._day or self._unread) and check == self._day_check and now - self._day_read < 60:
             return
         self._day_in_flight, self._day_check, self._day_read = True, check, now
+        scope = self._status.get("scope_digest")
         try:
-            before, self._day = self._day, await asyncio.to_thread(read_day, self.data_dir)
+            day = with_checks(await asyncio.to_thread(read_day, self.data_dir, trades_night(self._status, None)))
+            if scope != self._status.get("scope_digest"):  # Meanwhile it changed; the next look reads the day of the new terms.
+                return
+            before, self._day, self._unread = self._day, day, ""
             if self._trades_dialog is not None and any(before.get(key) != self._day.get(key) for key in ("last_order_at", "held")):
                 self._trades_dialog.read_own()
-        except (OSError, sqlite3.Error, ValueError):
-            pass  # The last picture stays; what is wrong with the records is told by the status.
+        except (OSError, sqlite3.Error, ValueError) as error:
+            self._day, self._unread = {}, str(error) or type(error).__name__
         finally:
             self._day_in_flight = False
         self._refresh_controls()
@@ -151,6 +171,7 @@ class SessionStatus:
         same = (status.get("last_cycle") or {}).get("at") == (self._status.get("last_cycle") or {}).get("at")
         if not (same and was_running and status.get("phase") == "Running"):
             self._checked_at = monotonic()
+        other = status.get("scope_digest") not in (None, self._last_worker_status.get("scope_digest"))
         self._status = {**status, "worker_reachable": True}
         self._last_worker_status = dict(status)
         self._last_status_at = utc_now().isoformat()
@@ -166,17 +187,19 @@ class SessionStatus:
                     self._approval_dialog.reject()
             elif not same_scope or self._review_result.get("generation") != incoming_generation:
                 self._invalidate_review("Worker scope or control generation changed; review again")
+        if other:  # What was read of the day belongs to other terms, perhaps to another account.
+            self._day = {}
+        if other or running is not was_running:  # The last order may be newer than what was read.
+            self._day_check, self._day_read = None, 0.0
+            self._spawn(self._refresh_day())
         if running:
             if shown != status.get("scope_digest"):  # A session that was started elsewhere.
-                self._day = {}
                 self._tell_terms("", "")
             self._tell_approved("A session is running under the terms you approved. STOP blocks new orders.")
         else:
             self._stop_failed = self._stop_failed and paper
             if was_running:
                 self._invalidate_review("Session ended")
-                self._day_check = None  # Its last order may be newer than what was read of today.
-                self._spawn(self._refresh_day())
         phase = str(status.get("phase") or ("Running" if running else "Stopped"))
         account = status.get("account_masked") or ""
         if connected:
@@ -204,7 +227,7 @@ class SessionStatus:
                 self._show_error(f"Worker reported: {error}")
         refused = refused_order(status)
         day = str(status["last_cycle"].get("at"))[:10] if refused else ""
-        if refused and day != self._refusal_day:  # Once a trading day; the desk goes on saying it.
+        if refused and day != self._refusal_day:  # Once a trading day; Home goes on saying it.
             self._log("warning", f"Robinhood refused an order that is due. {refused}. GRANDE asks again at every check; "
                                  "if this lasts, look at the account in the Robinhood app.")
         self._refusal_day = day or (self._refusal_day if running else "")
@@ -271,9 +294,7 @@ class SessionStatus:
         running = self._status.get("running") is True
         transition_busy = self._busy or self._stop_in_flight or self._exit_in_flight or self._paper_busy
         again = self._busy == "connect" and not (self._launch_in_progress or self._stop_in_flight or self._exit_in_flight)
-        for part in (self.connect_button, self._connect_action):
-            part.setEnabled((again or not transition_busy) and self._can_connect())
-        self._refresh_action.setEnabled(not self._exit_in_flight)  # Not during a check: it would flicker.
+        self.connect_button.setEnabled((again or not transition_busy) and self._can_connect())
         self.connect_button.setText(
             "Sign in again" if again else "Connecting…" if self._busy == "connect" else "Try again" if self._failure == "Could not connect" else "Connect")
         if self._busy == "connect" and not running:
@@ -298,65 +319,100 @@ class SessionStatus:
         self.paper_strategy.setEnabled(not paper_active and not self._paper_busy)
         self.paper_start_button.setEnabled(self._can_start_paper())
         self.paper_stop_button.setEnabled(paper_active and not self._paper_busy and not transition_busy)
-        # Stop remains visible and actionable even when status probing failed. It never starts a worker.
-        self.stop_button.setEnabled(not self._stop_in_flight)
         self._show_situation()
 
     def _show_situation(self) -> None:
-        """Draw what is true now. A picture that fails must never hold up STOP or the next look at the worker."""
+        """Draw what is true now. A page that fails must never hold up STOP or the next look at the worker."""
         try:
             self._draw()
             self._undrawn = ""
         except Exception as error:
-            self.desk.action.hide()
+            self.situation = BROKEN
+            self.frame.bar.tell(BROKEN.bar)
             with suppress(Exception):
-                self.desk.tell(BROKEN, {"light": "unknown"})
-            if self._undrawn != (told := f"The picture could not be drawn ({type(error).__name__}: {error})"):
+                self.frame.say(f"{BROKEN.words}. {BROKEN.line}")
+            if self._undrawn != (told := f"The window could not be drawn ({type(error).__name__}: {error})"):
                 self._undrawn = told
                 self._log("error", told)
 
     def _draw(self) -> None:
-        """Say on the desk what is true now, paint it, and tell the rest in Details."""
+        """Judge what is true now, and tell it to the bar first, then to every page and to Details."""
         status, last, now = self._status, self._last_worker_status, utc_now()
-        told = situation(
-            status, last, self._day, now=now, seen=instant(self._last_status_at), error=self._failure, stop_failed=self._stop_failed,
-            stop_requested=self._stop_requested, unchecked=int(monotonic() - self._checked_at),
-            moment="closing" if self._exit_in_flight else "stopping" if self._stop_in_flight else "connecting" if self._busy == "connect" else "")
-        source = last if status.get("worker_reachable") is False else status
-        research, live, held = source.get("research") or {}, may_trade(status, last), holdings(status, last, self._day)
-        team, check = research.get("desk") or {}, (status.get("last_cycle") or {}).get("at")
-        self._offer(told, live)
+        begins = "starting" if self._busy == "start" else "playing" if self._paper_busy == "start" else ""  # A STOP lasts until that has seen it.
+        doing = {"now": now, "seen": instant(self._last_status_at), "stop_failed": self._stop_failed, "unchecked": int(monotonic() - self._checked_at), "begins": begins,
+                 "moment": "closing" if self._exit_in_flight else "stopping" if self._stop_in_flight or self._stop_requested and begins else
+                 "connecting" if self._busy == "connect" else begins}
+        told = self.situation = situation(status, last, self._day, error=self._failure, stop_requested=self._stop_requested, unread=self._unread, **doing)
+        self.frame.bar.tell(told.bar, stopping=self._stop_in_flight or told.key in ("stopping", "closing"))
+        self.frame.say(self._failure, more=bool(self.banner.text()))
+        research = (last if status.get("worker_reachable") is False else status).get("research") or {}
+        team, live = research.get("desk") or {}, may_trade(status, last)
+        play = play_money(status, last, starting=self._paper_busy == "start")
+        desk = self.practice.desk
+        desk.action.setText("Start again" if research.get("paper") else "Start")
+        desk.action.setVisible(play.key != "paper")
+        desk.action.setEnabled(not (live or self._stop_failed or self._busy or self._paper_busy) and self._can_connect())
+        desk.tell(play, paper_view(research, trouble=play.trouble), team=True)
+        desk.follow(team.get("team_events") or [], team.get("team_status") or {}, working=play.key == "paper")
         if status.get("worker_reachable") is not False:  # One missed answer ends no trouble.
             for trouble in told.troubles:
                 if trouble.key in CALLS - self._called:
                     self._log("warning", sentence(trouble.words, trouble.line))
             self._called = {trouble.key for trouble in told.troubles}
-        self.desk.tell(told, paper_view(research, trouble=told.key in {"paper-error", "paper-lost", "lost"}) if told.paper else live_view(
-            self._day, held, now, running=status.get("running") is True, light=told.light),
-            team=told.paper or not told.trouble and not live, checked=check if live else None)
-        self.desk.follow(team.get("team_events") or [], team.get("team_status") or {}, working=told.key == "paper")
-        self._tell_details(told, research, live, held)
+        self._tell_pages(doing, live)
+        self._tell_details(told, research, live, holdings(status, last, self._day))
         self.setup_dialog.refresh()
 
-    def _offer(self, told: Situation, live: bool) -> None:
-        """The slip is the one thing that is due, and never touches real money. The links go to the other places."""
-        # That Robinhood asks about each order hinders no play money.
-        keys, desk = {trouble.key for trouble in told.troubles} - {"approvals"}, self.desk
-        active = told.key == "paper"
-        self._due = ("" if told.key in {"unchecked", "connecting", "stopping", "closing", "stop"} else
-                     "order" if "order" in keys and not active else
-                     "approve" if keys & (UNATTENDED | {"unsettled"}) and "differs" not in keys and not active else
-                     "ask" if keys and self._status.get("worker_reachable") is False and self._status.get("absent") is not True else
-                     "" if live or active or keys and not told.paper else "start")
-        desk.action.setText({"order": "Resolve the order", "approve": "Approve again", "ask": "Try again"}.get(
-            self._due, "Again" if told.paper else "Try play money"))
-        desk.action.setVisible(bool(self._due))
-        desk.action.setEnabled(self._due != "start" or not (self._busy or self._paper_busy) and self._can_connect())
-        desk.end.setText(f"End {told.mark.lower()}")
-        desk.end.setVisible(active)
-        desk.end.setEnabled(self.paper_stop_button.isEnabled())
-        desk.trades.setText("Real trades" if told.paper else "Trades")
-        desk.live.setText("Approve again" if active and keys & UNATTENDED and "differs" not in keys else "Limits" if live else "Go live")
+    def _tell_pages(self, doing: dict[str, Any], live: bool) -> None:
+        """Real money: today by the same view as on the phone, the limits, and the account."""
+        status, now, seen = self._status, doing["now"], None
+        if (self._day or self._unread) and status.get("control_record") != "unchecked":
+            seen = view(status, self._last_worker_status, blank_day() | self._day | {"unread": self._unread}, {}, stopped=self._stop_requested, **doing)
+        self.home.tell(seen, now, remedies={trouble.key: self._remedy(trouble.key) for trouble in self.situation.troubles}, ready=self._candidate_ready)
+        self.watch_window.tell(seen and seen["told"], now)
+        self.today.tell(seen, now)
+        words = ("Approved", "", None) if status.get("running") is True else ("Resume or STOP first.", "", None) if live else self.setup_dialog.next_step()[1:]
+        terms = (self._candidate_document or {}).get("scope") or {}
+        limits, used = (self._day.get("limits") or {}, seen and seen["told"]["meters"]) if live else (terms, None)
+        approval = self._day.get("approval") or {}
+        ends = instant((approval if live else terms).get("expires_at"))
+        self.limits.tell(words, limits, used, ("At night", "Yes" if (approval if live else terms).get("night") is True else "No"),
+                         ("Ends", when(ends, now) if ends else "When I press STOP"), rule=self.strategy_words(), can_change=self.edit_candidate_button.isEnabled())
+        self._follow_strategy()
+        account = str(status.get("account_masked") or "").strip("•")
+        self.settings.tell(f"Account {account}" if account else "Connected" if status.get("connected") is True else "Signing in" if self._busy == "connect" else "Not connected",
+                           can_connect=self.connect_button.isEnabled(), connected=status.get("connected") is True)
+        if seen:
+            self._tell_recovery(seen, now)
+
+    def night_note(self, symbols, per_order: float | None) -> str:
+        return night_note(share_prices(self._status, self._last_worker_status), symbols, per_order, utc_now())
+
+    def _remedy(self, key: str) -> str:
+        """Which button this trouble gets, at Home and in Details. It leads there; nothing begins by itself."""
+        if key == "interrupted":  # Only what is known to be approved still can go on.
+            approval = self._day.get("approval") or {}
+            lasts = "expires_at" in approval and ((ends := instant(approval["expires_at"])) is None or ends > utc_now())
+            return "resume" if lasts and self._candidate_document and not self._unready() else "limits"
+        if key == "loss":
+            loss = self._day.get("loss") or {}
+            return "pause" if loss.get("paused") and not loss.get("today") else ""
+        found = {"stop": "stop", "saved": "stop", "left": "limits", "ended": "limits", "unsettled": "limits", "order": "resolve"}.get(key, "")
+        silent = self._status.get("worker_reachable") is False and self._status.get("absent") is not True and key not in QUIET
+        return found or ("look" if silent else "")
+
+    def _make_troubles(self, *troubles: tuple[str, str]):
+        """Each trouble in full with its button; for STOP there is the seal of the window."""
+        for text, remedy in troubles:
+            told = quiet(text, "")
+            told.setTextFormat(Qt.TextFormat.RichText)
+            yield told
+            if remedy not in ("", "stop"):
+                yield side_by_side(button(REMEDIES[remedy], partial(self._mend, remedy)))
+
+    def _mend(self, remedy: str) -> None:
+        bring_up(self)
+        self._does[remedy]()
 
     def _tell_details(self, told: Situation, research: dict[str, Any], live: bool, held: dict[str, float] | None) -> None:
         """All troubles and the facts of this kind of money; the engine's own words are in the log."""
@@ -367,10 +423,10 @@ class SessionStatus:
         paper, team, status = research.get("paper") or {}, research.get("desk") or {}, self._status
         real = not self._paper_only_worker() and (live or bool(status.get("last_cycle") or status.get("account") or told.trouble))
         self.details_mark.setText(told.mark)
-        self.trouble_list.setText("".join(
-            f"<p style='margin: 0 0 8px 0'><b>{escape(trouble.words)}</b>{escape(sentence(trouble.words, trouble.line)[len(trouble.words):])} {escape(trouble.text)}</p>"
+        self.trouble_list.tell(*(
+            (f"<b>{escape(trouble.words)}</b>{escape(sentence(trouble.words, trouble.line)[len(trouble.words):])} {escape(trouble.text)}", self._remedy(trouble.key))
             for trouble in told.troubles))
-        waits = "" if any(trouble.key in {"prices", "judging"} for trouble in told.troubles) else rule_waits(status, held, utc_now(), self._day)[2]
+        waits = "" if any(trouble.key in UNJUDGED for trouble in told.troubles) else rule_waits(status, held, utc_now(), self._day)[2]
         self.facts.show_lines([*(self._live_facts(held, waits) if real else ()), *(() if live else self._paper_facts(paper))])
         self.chart.show_points([] if live else moments(paper.get("equity_history")), demo=paper.get("source") == "demo")
         self.team.show_team({name for name, stage in (team.get("team_status") or {}).items() if told.key == "paper" and stage != "Off"})
@@ -384,7 +440,7 @@ class SessionStatus:
             ("Signal", str(coverage.get("signal") or "")), ("Stock events", str(coverage.get("stock_events", ""))), ("Missing data", ", ".join(map(str, coverage.get("missing") or ()))),
             *((name, limit_text(key, limits[key])) for key, name in LIMITS.items() if key in limits and key not in FIRST_LIMITS)])
         self.monitor_note.setVisible(real)
-        for text in (self.trouble_list, self.monitor_summary, self.monitor_cycle, self.monitor_records, self.team_events):
+        for text in (self.monitor_summary, self.monitor_cycle, self.monitor_records, self.team_events):
             text.setVisible(bool(text.text()))
         self.details_empty.setHidden(any(not part.isHidden() for part in (
             self.trouble_list, self.banner, self.monitor_summary, self.facts, self.chart, self.team, self.monitor_cycle)))
@@ -397,7 +453,7 @@ class SessionStatus:
         bought = {item["symbol"]: item["quantity"] for item in day.get("held") or ()}
         paid = f", {dollars(sum(item['cost'] for item in day['held']))}" if held and shares(bought) == shares(held) else ""
         lines = [("Held", "Not known, look at the Robinhood app" if held is None else f"{shares(held)}{paid}" if held else "Nothing"),
-                 ("ETF rule", str(coverage.get("strategy") or "") if coverage.get("rule_state") else ""), ("Signal", waits),
+                 ("Strategy", str(coverage.get("strategy") or "") if coverage.get("rule_state") else ""), ("Signal", waits),
                  ("Approved until", f"{ends.astimezone():%b} {ends.astimezone().day}, {clock(ends)}" if ends else "")]
         for key, name in LIMITS.items():
             if used and limits.get(key) and key in USED:
@@ -414,7 +470,7 @@ class SessionStatus:
             return []
         count = paper.get("position_count", 0)
         return [
-            ("Rule", paper.get("strategy_label") or ""), ("Result", dollars(paper.get("total_pnl"), signed=True)), ("Trades", str(paper.get("fill_count", 0))),
+            ("Strategy", paper.get("strategy_label") or ""), ("Result", dollars(paper.get("total_pnl"), signed=True)), ("Trades", str(paper.get("fill_count", 0))),
             ("Closed with a gain", f"{float(paper['win_rate']):.0f} %" if dollars(paper.get("win_rate")) else "None closed yet"),
             ("Held", f"{count} holding{'' if count == 1 else 's'}" if count else "Nothing"),
             ("Prices", {"demo": "Made up", "broker_quotes": "Real"}.get(paper.get("source"), "")
@@ -474,7 +530,7 @@ class SessionStatus:
         return self._failure if (self._failure in PAPER_FAILURES) is (page == "paper") else ""
 
     def _show_error(self, message: str, phrase: str = "") -> None:
-        """Tell the whole message where there is room for it, and `phrase`, what did not work, on the desk."""
+        """Tell the whole message where there is room for it, and `phrase`, what did not work, above the bar."""
         self._failure_page = "" if not phrase else "paper" if phrase in PAPER_FAILURES else "broker"
         self._failure = phrase or self._failure  # A report of the worker does not take back what the owner's last action could not do.
         for banner in (self.banner, self.setup_banner):

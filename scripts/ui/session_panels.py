@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from grande_alpha.ui.details_parts import Facts, PaperChart, Team
+from grande_alpha.ui.page import Part
 from grande_alpha.ui.picture_window import quiet, scrolled, stop_seal
 
 
@@ -21,11 +22,10 @@ class SessionPanelBuilder:
     def _build_details(self) -> QDialog:
         """What the picture leaves out: every trouble, the facts and the exact chart. The engine's own words are in the log."""
         dialog = QDialog(self)
-        dialog.setWindowTitle("GRANDE Details")
+        dialog.setWindowTitle("Details")
         dialog.setMinimumSize(340, 430)
         self.details_mark = quiet(name="mark")
-        self.trouble_list, self.banner, self.monitor_summary = quiet(name=""), quiet(name=""), quiet()
-        self.trouble_list.setTextFormat(Qt.TextFormat.RichText)
+        self.trouble_list, self.banner, self.monitor_summary = Part(self._make_troubles), quiet(name=""), quiet()
         self.banner.hide()
         self.facts, self.chart, self.team = Facts(), PaperChart(), Team()
         self.monitor_cycle = quiet(name="")

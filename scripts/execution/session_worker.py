@@ -8,8 +8,13 @@ import sqlite3
 from typing import Any
 
 from grande_alpha import __version__
+from grande_alpha.domain.clock import utc_now
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerState
 from grande_alpha.execution.worker_ipc import failure_text
+
+STOP_ANSWER_SECONDS = 5.0  # A client waits a few seconds longer than this for the answer to STOP.
+# So long a client waits for the answer to an exit. Before it a hanging check gets 5 seconds, a night order 20 and the report 6.
+EXIT_ANSWER_SECONDS = 40.0
 
 
 class SessionWorker:
@@ -26,6 +31,7 @@ class SessionWorker:
         self._phase = "Idle"
         self._last_error = ""
         self._stopping = 0
+        self._stopped_at: str | None = None  # When a session is known to have ended after a STOP.
         self._shutting_down = False
         self.shutdown_requested = asyncio.Event()
 
@@ -46,10 +52,16 @@ class SessionWorker:
             "data_coverage": getattr(self.runtime, "coverage", {}),
             "last_data_at": getattr(self.runtime, "last_data_at", None),
             "last_cycle": dict(getattr(self.runtime, "last_cycle", {}) or {}),
+            "money": getattr(self.runtime, "money", {}),
+            "market": getattr(self.runtime, "market", {}),
             "research": self.runtime.research_status() if hasattr(self.runtime, "research_status") else {},
             "error": self._last_error,
             "generation": state.generation,
-            **({"order_unresolved": False, "held": []} if running else self.control.left_behind()),
+            **self.control.left_behind(besides=state.account if running else ""),  # What the running session holds is in its last check.
+            "ending_order": getattr(self.runtime, "ending_order", False),
+            "stopping": not running and self._task is not None and not self._task.done(),  # Until then an order may still go out or fill.
+            "stopped_at": self._stopped_at,
+            "orders_cancelled": not running and getattr(self.runtime, "orders_cancelled", False),
         }
 
     async def handle(self, operation: str, payload: dict) -> dict:
@@ -104,7 +116,7 @@ class SessionWorker:
             if set(payload) != {"scope_digest", "expected_generation"}:
                 raise ValueError("Start requires the reviewed scope and control generation")
             if self._task is not None and not self._task.done():
-                raise RuntimeError("Wait for the previous runner to stop before starting again")
+                raise RuntimeError("The last session is still ending, so nothing was started. Try again in a minute")
             state = self.control.current()
             if payload["scope_digest"] != state.scope_digest:
                 raise RuntimeError("Start scope differs from the reviewed scope")
@@ -131,7 +143,7 @@ class SessionWorker:
                 raise RuntimeError("Exact-account revocation was declined")
             await self.stop()
             self.runtime.revoke(state)
-            return {"revoked": True, "orders_cancelled": False}
+            return {"revoked": True, "orders_cancelled": getattr(self.runtime, "orders_cancelled", False)}
         if operation == "recovery_ack":
             if payload:
                 raise ValueError("Recovery acknowledgement does not accept extra fields")
@@ -174,7 +186,7 @@ class SessionWorker:
                 raise ValueError("Shutdown does not accept extra fields")
             self._shutting_down = True
             try:
-                await self.stop()
+                await self.stop(leaving=True)
                 try:
                     report = await self.runtime.cleanup_report(self.control.current())
                 except Exception:
@@ -208,6 +220,8 @@ class SessionWorker:
             return
         self._task = None
         told = failure_text("live session", error) if error is not None else ""  # It also writes worker.log.
+        if not state.running and not ended_itself:  # Also after a second STOP.
+            self._stopped_at = utc_now().isoformat()
         if state.running or state.generation != generation + 1:
             # Stop or a newer review/start already superseded this runner.
             return
@@ -227,37 +241,53 @@ class SessionWorker:
         if self._stopping or self._shutting_down:
             return
         state = self.control.current()
-        if not state.running:
-            return
-        try:
-            state.require_supported_interval()
-            if self.runtime.permit(state) is not True:
-                raise RuntimeError("Recovered user permit was not verified")
-            self._launch(state, recover=True)
-        except Exception as error:
-            self.control.stop()
-            self._phase = "Recovery blocked"
-            self._last_error = failure_text("recovery", error)
+        if state.running:
+            try:
+                state.require_supported_interval()
+                if self.runtime.permit(state) is not True:
+                    raise RuntimeError("Recovered user permit was not verified")
+                self._launch(state, recover=True)
+                return
+            except Exception as error:
+                self.control.stop()
+                self._phase = "Recovery blocked"
+                self._last_error = failure_text("recovery", error)
+        self._look_after_orders()  # An earlier process may have left one, and no session looks after it.
 
-    async def stop(self) -> dict:
+    def _look_after_orders(self) -> None:
+        if hasattr(self.runtime, "look_after_orders"):
+            self.runtime.look_after_orders()
+
+    async def stop(self, *, leaving: bool = False) -> dict:
+        """End the session. The answer does not wait for the end of a night order, but `leaving` does: nobody is there after it."""
         self._stopping += 1
         try:
             self.control.stop()
             if hasattr(self.runtime, "allow_reopen"):
                 self.runtime.allow_reopen(False)
             task = self._task
-            if task is not None and not task.done():
+            if task is not None and not task.done() and not getattr(self.runtime, "ending_order", False):
                 task.cancel()  # First, so a waiting order cannot go out while research stops.
             with contextlib.suppress(Exception):
                 await self.runtime.stop_research()
             self._phase = "Stopped"
             if task is not None and not task.done():
-                with contextlib.suppress(asyncio.CancelledError, Exception):  # How it ended is told by _finished.
-                    await asyncio.wait_for(task, timeout=5)
+                try:
+                    await asyncio.wait({task}, timeout=STOP_ANSWER_SECONDS)  # How it ended is told by _finished.
+                finally:  # Also when nobody waits for this answer any more.
+                    hangs = not task.done() and not getattr(self.runtime, "ending_order", False)
+                    if hangs:
+                        task.cancel()  # A night order that is being cancelled ends by itself within seconds.
+                if hangs or leaving:
+                    await asyncio.wait({task})
+            if task is None or task.done():
+                self._look_after_orders()  # A failure may have ended the look after an order, and whoever presses STOP means it, too.
+            while leaving and getattr(self.runtime, "ending_order", False):  # Of an earlier session.
+                await asyncio.sleep(.05)
             return self.status()
         finally:
             self._stopping -= 1
 
     async def close(self) -> None:
-        await self.stop()
+        await self.stop(leaving=True)
         await self.runtime.close()

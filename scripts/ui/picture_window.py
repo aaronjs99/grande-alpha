@@ -283,10 +283,10 @@ class PictureWindow(QDialog):
         self.scene.setGeometry(self.rect())
         foot = self._place_actions()
         land = self._land(foot)
-        self.scene.set_view(self._view | {"wide": self._arched, "dark": current_theme() == "dark",
-                                          "head": self._head, "top": self._place_words(land), "land": land})
-        hidden = land // 3 if height < 560 else 0  # In a low window the fields rise over the foot of the picture.
-        top = land - 12 - hidden if self._page else HEAD - 12 if self._night else 0
+        words = self._place_words(land)
+        self.scene.set_view(self._view | {"wide": self._arched, "dark": current_theme() == "dark", "head": self._head, "top": words, "land": land})
+        hidden = land // 3 if height < 560 else 0  # In a low window the fields rise over the foot of the picture, but not over its words.
+        top = max(land - 12 - hidden, words - 36) if self._page else HEAD - 12 if self._night else 0
         self.sheet.setGeometry(0, top, width, height - top)
         self.sheet.frame.setContentsMargins(edge, 30 if self._night or self._page else HEAD, edge, foot)
         for part in (self.sheet, *self._actions, self.stop_button, self.mark):

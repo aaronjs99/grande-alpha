@@ -31,7 +31,7 @@ class TypedWord(QLineEdit):
     def __init__(self, word: str) -> None:
         super().__init__()
         self._word = word
-        self.setAccessibleName(f"Type {word} to approve")
+        self.setAccessibleName(f"Type {word}")
         self.setValidator(_NextLetter(word, self))
         self.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
 
@@ -86,7 +86,8 @@ class StartApprovalDialog(PictureWindow):
     the column scrolls; what can happen, the word to type, the buttons and STOP always stand below it.
     """
 
-    def __init__(self, owner, review: dict[str, Any]) -> None:
+    def __init__(self, owner, review: dict[str, Any], note: str = "") -> None:
+        """`note` says which fund costs too much for one order at night."""
         super().__init__(owner, "Approve real money", night=True)
         self.review, self.phrase = review, "AUTHORIZE"
         self.setMinimumSize(340, 440)
@@ -105,12 +106,16 @@ class StartApprovalDialog(PictureWindow):
         self.start = f"from {_when(starts, now)}\n" if starts and starts > now else ""
         self.term = self._fact("")
         self.facts = [self._fact(_symbols(review.get("allowed_symbols") or ())), self.term,
-                      self._fact(f"loss stop\n{usd(limits.get('max_daily_loss_usd'))}"),
+                      self._fact(f"loss limit\n{usd(limits.get('max_daily_loss_usd'))}"),
                       self._fact(f"{most} daily\n{orders} order{'' if orders == 1 else 's'}")]
         self._risks = (*(("Replaces your earlier approval.",) if review.get("replaces_approval") else ()),
                        *(("Robinhood asks you about each order.",) if review.get("approvals_required") else ()),
-                       "You can lose all of it.", "No proven edge.", "STOP does not sell.", "One device only.")
-        self.risk = self._fact("")
+                       "You can lose all of it.", "No proven edge.", "STOP does not sell.", "The loss limit only stops buying.",
+                       "Day and night." if review.get("night") else "Only in the day.", "One device only.")
+        self.risk, self.nightly = self._fact(""), self._fact("" if not review.get("night") else " ".join(filter(None, (
+            "At night whole shares at a fixed price; past prices showed no extra gain.",
+            "If GRANDE is cut off, a night order can stay open until 8 PM New York.", note))))
+        self.nightly.setVisible(bool(self.nightly.text()))
         self.column, column = scrolled("What you approve")
         self.column.setParent(self)
         self.head, self.grid, self._columns = QBoxLayout(QBoxLayout.Direction.TopToBottom), QGridLayout(), 0
@@ -123,6 +128,8 @@ class StartApprovalDialog(PictureWindow):
         column.addWidget(self.line)
         column.addStretch(1)
         column.addLayout(self.grid)
+        column.addSpacing(16)
+        column.addWidget(self.nightly)
         self.prompt = words(self, "line")
         self.prompt.setText("Type")
         self.entry = TypedWord(self.phrase)
@@ -214,12 +221,25 @@ class StartApprovalDialog(PictureWindow):
         y = self.height() - foot - self.entry.height() + 6
         self.entry.move(edge + beside, y)
         self.prompt.move(edge, y + (self.entry.height() - self.prompt.height()) // 2 - 2)
-        high = self._fit_risk(room, y - self._head - 170)
-        y -= high + 6
-        self.risk.setGeometry(edge, y, room, high)
-        self.column.setGeometry(edge, self._head, room + 8, y - 14 - self._head)  # Its bar takes 8 pixels, never of the words.
-        self._fit(room, low=self.column.height() < 440 * scale)
-        columns = next(count for count, least in ((4, 440), (2, 250), (1, 0)) if room >= least * scale and (count == 1 or room >= sum(
+        content = self.column.widget()
+        for size in range(round(18 * scale), 13, -1):  # In a low window all of it becomes smaller, and then what can happen alone, so that the limits keep room.
+            for label in (*self.facts, self.nightly, self.risk):
+                label.setStyleSheet(f"color: {ON_PICTURE}; font-size: {size if label is self.risk else max(size, round(14 * scale))}px;")
+                label.ensurePolished()
+            high = self._write_risk(room)
+            self.column.setGeometry(edge, self._head, room + 8, y - high - 20 - self._head)  # Its bar takes 8 pixels, never of the words.
+            self._fit(room, low=self.column.height() < 440 * scale)
+            self._set_columns(room)
+            content.layout().activate()
+            if (needed := content.layout().heightForWidth(room)) <= self.column.height() or size <= 14 * scale and self.column.height() >= 170:
+                break
+        self.risk.setGeometry(edge, y - high - 6, room, high)
+        content.resize(room + 8 * (needed <= self.column.height()), max(needed, self.column.height()))  # Before it is shown its viewport has no size.
+        content.layout().activate()
+        return self._head + self.facts[0].y() - 16
+
+    def _set_columns(self, room: int) -> None:
+        columns = next(count for count, least in ((4, 440), (2, 250), (1, 0)) if room >= least * text_scale() and (count == 1 or room >= sum(
             max(fact.minimumSizeHint().width() for fact in self.facts[at::count]) + 16 for at in range(count)) - 16))
         if columns != self._columns:
             self._columns = columns
@@ -227,26 +247,16 @@ class StartApprovalDialog(PictureWindow):
                 self.grid.setColumnStretch(column, (5, 6, 4, 5)[column] if columns == 4 else column < columns)
             for index, fact in enumerate(self.facts):
                 self.grid.addWidget(fact, index // columns, index % columns)
-        content = self.column.widget()
-        content.layout().activate()
-        content.resize(self.column.viewport().width(), max(content.minimumSizeHint().height(), self.column.viewport().height()))
-        content.layout().activate()
-        return self._head + self.facts[0].y() - 16
 
-    def _fit_risk(self, room: int, most: int) -> int:
-        """What can happen is always seen whole; in a low window it becomes smaller, so that the limits keep room. Returns its height."""
-        for size in range(round(18 * text_scale()), 13, -1):
-            self.risk.setStyleSheet(f"color: {ON_PICTURE}; font-size: {size}px;")
-            self.risk.ensurePolished()
-            high = {}
-            if max(map(self.risk.fontMetrics().horizontalAdvance, self._risks)) <= room:  # No sentence is torn apart, unless that saves a line.
-                self.risk.setText(whole := " ".join(risk.replace(" ", "\u00a0") for risk in self._risks))
-                high[whole] = self.risk.heightForWidth(room)
-            self.risk.setText(text := " ".join(self._risks))
-            high[text] = self.risk.heightForWidth(room)
-            self.risk.setText(min(high, key=high.get))
-            if min(high.values()) <= most:
-                break
+    def _write_risk(self, room: int) -> int:
+        """What can happen is always seen whole. No sentence is torn apart, unless that saves a line. Returns its height."""
+        high = {}
+        if max(map(self.risk.fontMetrics().horizontalAdvance, self._risks)) <= room:
+            self.risk.setText(whole := " ".join(risk.replace(" ", "\u00a0") for risk in self._risks))
+            high[whole] = self.risk.heightForWidth(room)
+        self.risk.setText(text := " ".join(self._risks))
+        high[text] = self.risk.heightForWidth(room)
+        self.risk.setText(min(high, key=high.get))
         return min(high.values())
 
     def _fit(self, room: int, *, low: bool) -> None:

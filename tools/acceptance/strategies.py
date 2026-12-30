@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack
+import io
+import json
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from itertools import groupby, pairwise
 from pathlib import Path
 from unittest.mock import patch
 
+from grande_alpha.cli import main
 from grande_alpha.data.earnings import LIMITS
 from grande_alpha.domain.market_models import Bar, Quote
 from grande_alpha.domain.policy import EASTERN, DecisionPolicy, PolicyConfig, PolicyPosition
@@ -49,7 +52,7 @@ from grande_alpha.strategy.registry import (
 )
 from grande_alpha.strategy.stream import FUNDS, QuoteStream, market_direction, previous_close, start_session
 
-from .common import rejected, require
+from .common import before_the_night, rejected, require
 from .engine import _EngineFixture
 
 OPEN = datetime(2026, 11, 4, 14, 30, tzinfo=UTC)
@@ -65,8 +68,8 @@ def refusal(action) -> str:
 
 def _real_money():
     """Which rules may trade real money, what the owner reads about them, and a draft whose rule is out of date."""
-    draft, live = candidate_template(), {name for name, rule in STRATEGIES.items() if rule.live}
-    require(live == {"cash", "qqq_momentum", "opening_breakout", "close_momentum", "first_half_hour_momentum"}
+    draft, live = before_the_night(candidate_template()), {name for name, rule in STRATEGIES.items() if rule.live}
+    require(live == {"cash", "qqq_momentum", "day", "opening_breakout", "close_momentum", "first_half_hour_momentum"}
             and live == {row["profile"]["name"] for row in strategy_catalog() if row["live"]}, f"Other rules are offered for real money: {live}")
     for name, rule in STRATEGIES.items():
         for seconds in rule.intervals:
@@ -86,7 +89,7 @@ def _real_money():
 
 
 def _profiles(directory):
-    draft = candidate_template()
+    draft = before_the_night(candidate_template())
     del draft["strategy"]
     rejected(lambda: check_candidate_shape(draft))
     draft["schema_version"] = 1
@@ -104,10 +107,16 @@ def _profiles(directory):
     for name, changes in (("ema_momentum", {"fast_ema": 21}), ("multi_horizon_trend", {"trend_medium_bars": 3}),
                           ("conservative_ensemble", {"ensemble_min_votes": 5}), ("opening_breakout", {"opening_range_minutes": 4})):
         said = refusal(lambda name=name, changes=changes: strategy_profile(name, **changes))
-        require(said.startswith(SETTINGS[next(iter(changes))] + ": enter "), f"The refusal names no field: {said}")
+        require(said.startswith(SETTINGS[next(iter(changes))].label + ": enter "), f"The refusal names no field: {said}")
     for row in strategy_catalog():
         require(0 < len(row["what"]) < 60 and row["settings"].keys() == row["profile"]["parameters"].keys(),
                 f"{row['label']}: say in under 60 characters what the rule does, and name its settings")
+        for label, meaning in row["settings"].values():
+            require("0.01" not in label and 0 < len(meaning) < 60 and not meaning.endswith("."), f"{label}: say in under 60 characters and in plain units what it means")
+    # Files keep steps of 0.01%, and people read and type percent. No number may change on its way there and back.
+    percent = SETTINGS["entry_bps"]
+    require(percent.shown(30.0) == .3 and percent.kept(.3) == 30 and SETTINGS["fast_ema"].shown(8) == 8
+            and all(percent.kept(percent.shown(steps / 100)) == steps / 100 for steps in range(1, 100_001)), "A percentage changes when it is shown")
     rejected(lambda: strategy_profile("opening_breakout", interval_seconds=300, opening_range_minutes=7))
     rejected(lambda: SandboxConfig().with_profile(ema, "5m"))
     for profile, most in ((ema, 30), (strategy_profile("close_momentum", interval_seconds=300), 150)):
@@ -123,6 +132,18 @@ def _profiles(directory):
     for text in ('{"name":"cash","name":"cash","version":1,"parameters":{},"interval_seconds":60}', ' ' * 8193):
         file.write_text(text, encoding="utf-8")
         rejected(lambda: load_strategy(file))
+    # The template of the command line has the rule of the file, and the night only with a rule that can trade it.
+    for rule, night in ((DEFAULT_LIVE_STRATEGY, True), (strategy_profile("opening_breakout", interval_seconds=300), False)):
+        file.write_text(json.dumps(rule.as_dict()), encoding="utf-8")
+        with redirect_stdout(io.StringIO()) as out:
+            main(["session", "candidate-template", "--strategy-file", str(file)])
+        document = json.loads(out.getvalue())
+        check_candidate_shape(document)
+        require(candidate_strategy(document) == rule and document["schema_version"] == 3 and document["scope"]["night"] is night, f"The template for {rule.label} is {document}")
+    file.write_text(json.dumps(ema.as_dict()), encoding="utf-8")
+    with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as why:
+        code = main(["session", "candidate-template", "--strategy-file", str(file)])
+    require(code == 2 and not out.getvalue() and "for paper and comparison only" in why.getvalue(), f"A template with a rule for paper only: {out.getvalue()} {why.getvalue()}")
     require(ema.fingerprint != strategy_profile(ema.name).fingerprint, "Settings were absent from the identity")
     stream = QuoteStream(ema)
     stream.observe(OPEN, 500)
@@ -221,6 +242,18 @@ TAPES = (
     ("conservative_ensemble", VOTES, "100x6 101 - 102x5", ".x5 0 .x4 0"),
     ("conservative_ensemble", VOTES, "100x6 | - 102x9", ".x5 | .x3 0x5"),  # The breakout missed its range, so two averages of the new day suffice.
     ("cash", {}, "100 101x4", "0x4"),
+    # 0.75 % above the average of 100.25 is five times the smallest distance, and 0.2 % below that of 100.2 is 1.33 times.
+    ("day", {}, "100x3 101 100 100", "0x3 +100 -80"),
+    ("day", {"average_bps": 100}, "100x3 101 100 100", "0x3 +w -w"),
+    ("day", {}, "100 -x15 100 100", ". 0"),
+    ("day", {}, "100 -x16 100 100", ".x2"),
+    # A line through ten closes. A hole of one minute starts it again.
+    ("speed", {"slope_minutes": 10}, "100x10 101 101", ".x9 0 +100"),
+    ("speed", {"slope_minutes": 10}, "100x6 - 100x12", ".x15 0x2"),
+    # A jump at the end bends the line upwards. Once it lies in the middle, the line is steep but no longer bent.
+    ("bend", {"slope_minutes": 10}, "100x10 101x6", ".x9 0 +100x4 0"),
+    # The last of ten closes is 3 deviations below their average of 99.9, with a spread of 0.3. Then it is 1.1 below it, and at last above it.
+    ("band", {"band_minutes": 10}, "100x10 99 99.5 100 100", ".x9 0 +90 +w -w"),
 )
 
 
@@ -423,8 +456,12 @@ async def _parity(directory, clock, profile):
         direction = market_direction(signal)
         require(direction == (context["regime"], context["confidence"]), f"{profile.label} paper drift at {at}")
     require(woke - OPEN == timedelta(minutes=profile.warmup_minutes), f"{profile.label} woke up at {woke}, not after {profile.warmup_minutes} minutes")
-    expected = "neutral" if profile.name == "cash" else "bull" if slope > 0 else "bear"
+    expected = "neutral" if profile.name == "cash" else "bull" if (slope > 0) is (profile.name != "band") else "bear"  # Back to average buys against the move.
     require(direction[0] == expected, f"{profile.label} never ready")
+    if not profile.rule.live:  # The engine itself refuses it, whatever let the setup through.
+        require("is for paper and comparison only: " in refusal(lambda: _EngineFixture(directory / f"{profile.name}-{profile.interval_seconds}", clock, strategy=profile)),
+                f"{profile.label} got an engine that can order")
+        return
     desk = _EngineFixture(directory / f"{profile.name}-{profile.interval_seconds}", clock, strategy=profile)
     try:
         desk.advance(seconds=(at - clock[0]).total_seconds())
@@ -456,6 +493,7 @@ DAYS = {
     ("opening_breakout", 60): "",
     ("close_momentum", 60): "Mon 15:31 buy SQQQ",
     ("first_half_hour_momentum", 60): "Mon 15:31 buy SQQQ",
+    ("day", 60): "Mon 10:00 buy SQQQ, Mon 10:23 sell SQQQ MOVE_TURNED_AROUND",  # At 10:23 the price of 503.825 is above the average of 503.802.
     ("qqq_momentum", 0): "Mon 10:00 buy SQQQ, Mon 11:43 sell SQQQ MOVE_TURNED_AROUND",
 }
 
@@ -578,12 +616,12 @@ async def _rule_notes(directory, clock):
 
 
 async def _taken_over(directory, clock):
-    """A fund bought by a rule that is now for paper only: a session with another rule keeps it while QQQ rises, then sells it."""
-    desk = _EngineFixture(directory / "taken-over", clock, strategy=strategy_profile("ema_momentum"))
+    """A fund bought by another rule: a session with a new one keeps it while QQQ rises, then sells it."""
+    desk = _EngineFixture(directory / "taken-over", clock, strategy=strategy_profile("day"))
     try:
-        desk.trend(.03)
-        await desk.cycle("RESPONSE_RECORDED", "The averages did not buy")
-        await desk.cycle("NO_TICKET", "The averages did not keep the fund")
+        desk.trend(.03, minutes=90)  # From the opening on: the rule needs its average.
+        await desk.cycle("RESPONSE_RECORDED", "The old rule did not buy")
+        await desk.cycle("NO_TICKET", "The old rule did not keep the fund")
         desk.engine.stop()
         desk.source.close()
         desk.start(strategy_profile("qqq_momentum"))
@@ -653,7 +691,7 @@ async def check_strategies(directory: Path):
     await _paper_quotes(directory)
     clock = [OPEN]
     with ExitStack() as stack:
-        for module in ("data.live_data", "execution.mixed_engine", "execution.session_runtime", "persistence.store"):
+        for module in ("data.live_data", "execution.mixed_engine", "execution.order_watch", "execution.session_runtime", "persistence.store"):
             stack.enter_context(patch(f"grande_alpha.{module}.utc_now", new=lambda: clock[0]))
         for name, rule in STRATEGIES.items():
             for seconds in rule.intervals:

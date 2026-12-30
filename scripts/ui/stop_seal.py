@@ -13,7 +13,7 @@ class StopSeal(QPushButton):
     def __init__(self, parent=None) -> None:
         super().__init__("STOP", parent)
         self.setObjectName("stopAgent")
-        self.setAccessibleName("Stop trading and paper research")
+        self.setAccessibleName("Stop trading and play money")
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
     def paintEvent(self, event) -> None:

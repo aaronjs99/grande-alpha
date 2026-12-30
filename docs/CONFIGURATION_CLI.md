@@ -193,7 +193,9 @@ there is no manually refreshed research-file argument. `--poll-seconds` sets the
 strategy checks. The default is 5 seconds and the maximum is 360 seconds. A rule that reads bars needs two
 checks in each bar: at most 30 seconds with 1-minute bars and 150 with 5-minute bars.
 Version 2 setup files include `strategy`, one of the [rules for real money](RESEARCH.md#strategy-comparison). Version 1
-always means the default rule, Recent move.
+always means the default rule, Recent move. Version 3 adds `night` to `scope`: true lets the setup trade
+[at night](USER_GUIDE.md#at-night) too. Versions 1 and 2 trade in the day only. `session candidate-template` prints version 3
+with the night on.
 Approvals from earlier rule revisions need a fresh review. First authorization displays the exact
 account, universe and limits and requires a typed phrase in an interactive terminal. It may be
 approved before the market opens. The command starts a user-owned hidden worker. Closing the
@@ -202,7 +204,8 @@ installed Windows or provider-observed readiness. Do not deploy it unattended un
 acceptance items in the [capability matrix](USER_GUIDE.md#implemented-behavior-and-remaining-work)
 are complete.
 
-Use `session stop` to fence new submissions without claiming to cancel broker orders.
+Use `session stop` to fence new submissions. It has an open night order cancelled, and no other;
+`orders_cancelled` is true only once Robinhood's order list has shown it.
 `session status` reports JSON: exit `0` means a worker response was received, and exit `1`
 means the worker was unreachable. The latter reads the existing control database in read-only
 mode and reports `running: null`, `connected: null`, `recorded_running`, `local_stop_recorded`, and recovery guidance.
@@ -220,7 +223,8 @@ manual recovery pause; it does not reset that trading day's loss.
 session settles such an order itself, so you need this only if it ended because the signs stayed unclear. With
 a reference, it looks at broker orders and holdings afresh while trading is stopped. It shows the one
 order that fits, which you take over by typing `TAKE <ref>`, or records that the broker has none after
-`RESOLVE <ref>`. Both need an interactive terminal.
+`RESOLVE <ref>`. Both need an interactive terminal. It records none before the order is one minute old, a
+night order 15 minutes, and one that Robinhood accepted a day.
 Exit `1` means the broker evidence did not allow it; the reasons are printed and nothing changes.
 
 `session connect`, `session review` and `session run` never continue a live session left running by

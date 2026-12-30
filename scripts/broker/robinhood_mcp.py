@@ -22,6 +22,7 @@ from grande_alpha.broker.robinhood_contract import (
     _approval_id,
     _datetime,
     _next_cursor,
+    _night_tradable,
     _number,
     _require_placement_echo,
     _require_review_echo,
@@ -191,6 +192,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             item = EquityTradability(
                 symbol=str(row.get("symbol", "")).upper(),
                 tradeable=_required_bool(row.get("tradeable"), field="tradeable"),
+                night=_night_tradable(row, utc_now()),
             )
             results[item.symbol] = item
         return results
@@ -443,3 +445,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         except BrokerError as exc:
             raise PlacementUnanswered(str(exc) if isinstance(exc, LocalBrokerError) else "Robinhood's answer to the order is not readable",
                                       approval_id=approval_id or str(row.get("ref_id") or "")) from exc
+
+    async def cancel_order(self, account_number: str, order_id: str) -> bool:
+        data = await self._call("cancel_equity_order", {"account_number": account_number, "order_id": order_id})
+        return _required_bool(data.get("accepted"), field="cancel acceptance")

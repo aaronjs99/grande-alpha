@@ -63,7 +63,7 @@ class EngineService : Service() {
     }
 
     private fun stop(startId: Int) {
-        show(this, line.copy(title = "Stopping", text = ""))
+        show(this, line.copy(title = "Stopping", text = if (line.live) "Orders can still fill" else ""))
         stopping = true
         thread(name = "stop") {
             try {
@@ -156,14 +156,15 @@ class EngineService : Service() {
             context.notifications.notify(SESSION, session(context))
         }
 
-        /** A separate notification that makes itself heard. */
-        fun alert(context: Context, title: String, text: String) {
+        /** A separate notification that makes itself heard, unless it is `quiet`: then it only waits to be read. */
+        fun alert(context: Context, title: String, text: String, quiet: Boolean = false) {
             val alert = notification(context, Channel.Alerts)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setPublicVersion(notification(context, Channel.Alerts).setContentTitle(title).build()) // No symbol, no amount.
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
+                .setSilent(quiet)
                 .build()
             // Android silently drops new ones when too many wait unread.
             context.notifications.activeNotifications.filter { it.id != SESSION }.sortedBy { it.postTime }.dropLast(20)
@@ -180,6 +181,7 @@ class EngineService : Service() {
                 .setOngoing(true)
                 .setShowWhen(false)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .setContentIntent(opening(context, home = true))
                 .addAction(0, STOP, stop)
                 // As on the page: real money is the sky, play money is paper.
                 .apply { if (line.live) setColorized(true).setColor(context.getColor(R.color.live)) }
@@ -199,13 +201,16 @@ class EngineService : Service() {
             return notifications.getNotificationChannel(id)
         }
 
-        private fun notification(context: Context, channel: Channel): NotificationCompat.Builder {
-            // The icon's own intent: it brings the app back as the owner left it.
-            val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
-            return NotificationCompat.Builder(context, context.channel(channel).id)
-                .setSmallIcon(R.drawable.mark)
-                .setColor(context.getColor(R.color.sky))
-                .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
+        private fun notification(context: Context, channel: Channel) = NotificationCompat.Builder(context, context.channel(channel).id)
+            .setSmallIcon(R.drawable.mark)
+            .setColor(context.getColor(R.color.sky))
+            .setContentIntent(opening(context, home = false))
+
+        /** The icon's own intent: it brings the app back as the owner left it, also with a mail on top of it. With `home` the page
+            then goes Home. Android tells two such intents apart by the number, not by what they carry. */
+        private fun opening(context: Context, home: Boolean): PendingIntent {
+            val open = context.packageManager.getLaunchIntentForPackage(context.packageName)!!.putExtra(HOME, home)
+            return PendingIntent.getActivity(context, if (home) 1 else 0, open, PendingIntent.FLAG_IMMUTABLE)
         }
 
         private val Context.notifications get() = getSystemService(NotificationManager::class.java)

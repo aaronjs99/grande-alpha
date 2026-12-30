@@ -15,7 +15,7 @@ from grande_alpha.execution.session_worker import SessionWorker
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission
 from grande_alpha.persistence.store import AuditStore
 
-from .common import rejected, require
+from .common import before_the_night, rejected, require
 
 
 class _EngineBroker:
@@ -106,12 +106,15 @@ class _EngineBroker:
 class _EngineFixture:
     """The real ledger, engine and quote service driven by a synthetic broker and clock."""
 
+    Broker = _EngineBroker
+    confidence = .6  # The least confidence that buys.
+
     def __init__(self, directory: Path, clock: list, *, symbols=("TQQQ", "SQQQ"), events=(), strategy=None, broker=None, **limits) -> None:
         from grande_alpha.execution.equity_execution import EquityScope
         from grande_alpha.execution.equity_ledger import EquityLedger
 
         directory.mkdir()
-        self.directory, self.clock, self.broker = directory, clock, broker or _EngineBroker(clock)
+        self.directory, self.clock, self.broker = directory, clock, broker or self.Broker(clock)
         clock[0] = datetime(2026, 11, 4, 16, 0, tzinfo=UTC)  # Wednesday, 11:00 Eastern
         self.scope = EquityScope(**{
             "account_number": "FIXTURE-1234", "allowed_symbols": symbols, "starts_at": clock[0] - timedelta(days=9),
@@ -130,11 +133,11 @@ class _EngineFixture:
         from grande_alpha.execution.mixed_engine import MixedExecutionEngine
         from grande_alpha.strategy.mixed_portfolio import AllocationPolicy
 
-        scope, thresholds = self.scope, dict.fromkeys(LIMITS, 10)
+        scope, thresholds, policy = self.scope, dict.fromkeys(LIMITS, 10), AllocationPolicy(min_regime_confidence=self.confidence)
         options = {"strategy": strategy} if strategy else {}
-        self.source = LiveDataService(self.directory / "market.db", self.broker, self.earnings, scope, AllocationPolicy(), thresholds,
+        self.source = LiveDataService(self.directory / "market.db", self.broker, self.earnings, scope, policy, thresholds,
                                       blind_minutes=lambda: self.ledger.blind_minutes(scope.account_number), **options)
-        self.engine = MixedExecutionEngine(self.broker, self.ledger, self.audit, scope, AllocationPolicy(), thresholds,
+        self.engine = MixedExecutionEngine(self.broker, self.ledger, self.audit, scope, policy, thresholds,
                                            eligibility=self.broker.eligibility, authorization_gate=lambda _digest: True, **options)
         self.engine.arm()
 
@@ -142,14 +145,14 @@ class _EngineFixture:
         self.source.close()
         self.audit.close()
 
-    def trend(self, change: float, symbol: str = "QQQ") -> None:
-        """Replace recent history with one sample a minute ending at the current price."""
+    def trend(self, change: float, symbol: str = "QQQ", minutes: int = 60) -> None:
+        """Replace recent history with one sample a minute ending at the current price. The change is that of an hour."""
         mid = sum(self.broker.prices[symbol]) / 2
         with self.source.db:
             self.source.db.execute("DELETE FROM quote_samples WHERE symbol=?", (symbol,))
             self.source.db.executemany("INSERT INTO quote_samples VALUES(?,?,?,1)", [
                 (symbol, (self.clock[0] - timedelta(minutes=minute)).isoformat(), mid / (1 + change * minute / 60))
-                for minute in range(60, 0, -1)])
+                for minute in range(minutes, 0, -1)])
 
     def advance(self, **delta) -> None:
         self.clock[0] += timedelta(**delta)
@@ -236,7 +239,7 @@ async def _engine_position(directory: Path, clock: list) -> None:
         await desk.cycle("RESPONSE_RECORDED", "A capped order did not build toward the target")
         await desk.cycle("NO_TICKET", "The position did not settle at its target")
         require(199 < broker.positions["TQQQ"] * 80 < 200.01, "Build-up missed the policy target")
-        require(desk.ledger.holding_open_times("FIXTURE-1234")["TQQQ"] == broker.orders[0].executions[0].timestamp.isoformat(),
+        require(desk.ledger.holdings_opened("FIXTURE-1234")["TQQQ"] == (broker.orders[0].executions[0].timestamp.isoformat(), False),
                 "An addition restarted the holding limit")
         broker.prices["TQQQ"] = (86.99, 87.01)
         drifted = await desk.engine._snapshot()
@@ -468,7 +471,7 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
             desk.broker.orders = []
         await desk.cycle("SETTLING", "An order that the broker does not list yet ended the session")
         desk.advance(minutes=10)
-        require("resolve-order" in await desk.stops("An order that the broker never listed was waited for"), "The way out is not named")
+        require("Resolve the order" in await desk.stops("An order that the broker never listed was waited for"), "The way out is not named")
         # Only an order that is still missing a day later can be recorded as absent, and then trading goes on.
         control = WorkerControlStore(directory / "foreign" / "grande_alpha.db")
         control.review(account="FIXTURE-1234", scope_digest="fixture", candidate_path="fixture", authorization_path="fixture",
@@ -1154,7 +1157,7 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
             running.last_order = "buy TQQQ, still unanswered"  # STOP came before Robinhood's reply, so no check reports it.
 
         runtime = BrokerSessionRuntime(directory, control=control)
-        draft = example_candidate()
+        draft = before_the_night(example_candidate())
         draft["scope"].update(account_number="FIXTURE-1234", allowed_symbols=["TQQQ"],
                               starts_at=clock[0].isoformat(), expires_at=None)
         draft["strategy"] = strategy_profile("opening_breakout", breakout_buffer_bps=4).as_dict()
@@ -1164,7 +1167,7 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         control.review(account="FIXTURE-1234", candidate_path=str(candidate), scope_digest=digest, poll_seconds=5,
                        authorization_path=str(directory / "unused.json"), earnings_database=str(directory / "unused.db"))
         engine, service = SimpleNamespace(spare_cash=None, last_order=None, order_told=lambda: engine.last_order, failures=lambda: {"count": 3}, said="Not now", arm=lambda: None,
-                                          authorization_gate=None), MagicMock()
+                                          authorization_gate=None, watch=SimpleNamespace(strays={}), night=False), MagicMock()
         with patch.multiple("grande_alpha.execution.session_runtime", run_cycles=one_check, LiveDataService=service,
                             EquityLedger=MagicMock(return_value=SimpleNamespace(inventory=lambda _account: {"TQQQ": 1.5}, close=lambda: None,
                                                                                 blind_minutes=lambda _account: {"TQQQ": 12})),
@@ -1185,8 +1188,8 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
 def set_clock(clock: list):
     """One synthetic time for every module that asks for it."""
     with contextlib.ExitStack() as patches:
-        for name in ("broker.robinhood_mcp", "data.live_data", "execution.mixed_engine", "execution.session_runtime",
-                     "execution.settling", "persistence.store"):
+        for name in ("broker.robinhood_mcp", "data.live_data", "execution.mixed_engine", "execution.order_watch",
+                     "execution.session_runtime", "execution.settling", "persistence.store"):
             patches.enter_context(patch(f"grande_alpha.{name}.utc_now", new=lambda: clock[0]))
         yield patches
 

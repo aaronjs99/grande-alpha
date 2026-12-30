@@ -1,30 +1,19 @@
-"""The desk: one picture that fills the window, a few words on it, and the controls below."""
+"""The page of the play money: one print that fills it, a few words on it, and what can be done below."""
 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from datetime import datetime
-from itertools import pairwise
 
-from PySide6.QtCore import QPointF, Qt, QTimer
-from PySide6.QtGui import QPainter, QPen
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QLabel
 
-from grande_alpha.domain.policy import session_bounds
-from grande_alpha.execution.situation import (
-    CHECK_GAP,
-    DEMO_CYCLES,
-    DEMO_DAYS,
-    DEMO_MINUTES,
-    daylight,
-    held_times,
-    instant,
-    stretches,
-)
+from grande_alpha.execution.situation import DEMO_CYCLES, DEMO_DAYS, DEMO_MINUTES
 from grande_alpha.ui import scene
+from grande_alpha.ui.page import button
 from grande_alpha.ui.scene_view import SceneView, less_movement
-from grande_alpha.ui.stop_seal import StopSeal
-from grande_alpha.ui.themes import FACES, current_theme, ink_below, large_font, stylesheet, text_scale
+from grande_alpha.ui.themes import FACES, current_theme, grown, ink_below, large_font
 
 TEAM = {"NOVA": "stocks", "ORIN": "crypto", "VELA": "analysis", "KADE": "data checks", "RUNE": "paper fills", "ZARA": "portfolio"}
 QUOTES_SPAN = 6.5 * 3600  # Seconds. A paper run with real prices has no end; its light takes a trading day to cross.
@@ -70,70 +59,22 @@ def paper_view(research: dict, *, trouble: bool = False) -> dict:
     return {"kind": "print", "light": "veiled" if trouble else "point", "at": at, "curve": curve, "start": start[0][1] if start else None}
 
 
-def live_view(day: dict | None, held: dict | None, now: datetime, *, running: bool, light: str = "") -> dict:
-    """The sky: today's hours, what QQQ cost whenever GRANDE read it, and when something was held.
-
-    `running` says that a worker answers and trades, `light` what a trouble does to the light (situation.Situation.light).
-    """
-    opens, closes = session_bounds(now, "regular_hours")
-    length = (closes - opens).total_seconds()
-    if not length:
-        return {"kind": "live", "light": light or "none", "at": None}
-    if day and instant(day.get("opens_at")) != opens:
-        day = None  # Records of another day.
-    at = min(1.6, max(-.5, round((now - opens).total_seconds() / 60) * 60 / length))  # The light moves once a minute.
-    prices = (day or {}).get("prices") or []
-    looked = stretches(((seconds, seconds) for seconds, _price in prices), CHECK_GAP)
-    if looked and running and at * length - looked[-1][1] <= CHECK_GAP:
-        looked[-1][1] = min(1, at) * length
-    return {"kind": "live", "at": at,
-            "light": daylight(light, running and 0 <= at <= 1, held),
-            "seen": [(first / length, last / length) for first, last in looked],
-            "curve": [(seconds / length, price) for seconds, price in prices],
-            "held": [((began - opens).total_seconds() / length if began else 0, (end - opens).total_seconds() / length if end else at)
-                     for began, end in held_times(day, held)] if day else []}
-
-
 def _halves(text):
     """The text in one line, and in two at every place where it can break."""
     words = text.split(" ")
     return [text, *(" ".join(words[:at]) + "\n" + " ".join(words[at:]) for at in range(1, len(words)))]
 
 
-class MenuSymbol(QPushButton):
-    """Two sliders: everything that is not needed every day."""
-
-    def __init__(self, parent) -> None:
-        super().__init__(parent)
-        self.setObjectName("symbol")
-        self.setAccessibleName("Menu")
-        self.setToolTip("Menu (F10)")
-        self.setShortcut("F10")
-        self.setFixedSize(48, 48)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(self.palette().buttonText().color(), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        for y, knob in ((19, 28), (29, 20)):
-            for first, last in pairwise((14, knob - 3.6, None, knob + 3.6, 34)):
-                if first is not None and last is not None:
-                    painter.drawLine(QPointF(first, y), QPointF(last, y))
-            painter.drawEllipse(QPointF(knob, y), 3.6, 3.6)
-
-
 class ResearchDesk(SceneView):
-    """Shows a situation. It decides nothing and holds no numbers of its own."""
+    """Shows a situation of the play money. It decides nothing and holds no numbers of its own."""
 
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.situation, self._wanted, self._frame, self._team, self._name_size = None, {}, {}, False, 14
-        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # A reader hears the situation first; Tab goes on to the buttons.
-        self.action, self.details, self.end = (QPushButton(text, self) for text in ("Try play money", "Details", "End demo"))
-        self.trades, self.live = QPushButton("Trades", self), QPushButton("Go live", self)
-        self.stop, self.menu = StopSeal(self), MenuSymbol(self)
-        self.action.setObjectName("primary")
+    def __init__(self, start: Callable[[], object], set_up: Callable[[], object], strategy: Callable[[], object]) -> None:
+        super().__init__()
+        self.situation, self._wanted, self._frame, self._team = None, {}, {}, False
+        self.action, self.set_up = button("Start", start, "filled"), button("Set up", set_up, "outlined")
+        self.strategy = button("Strategy", strategy, "outlined")
+        for part in (self.action, self.set_up, self.strategy):
+            part.setParent(self)
         self.mark, self.large, self.line, self.first = (QLabel(self) for _ in range(4))
         self.names = {name: QLabel(name, self) for name in TEAM}
         self.mark.setObjectName("mark")
@@ -144,30 +85,13 @@ class ResearchDesk(SceneView):
         self._awake, self._steps_left, self._last_event = None, [], 0
         self._relay = QTimer(self, interval=400)
         self._relay.timeout.connect(self._pass_on)
-        self._check = None
 
     # ---------- What it shows ----------
-    def tell(self, situation, view: dict, *, team: bool = False, checked: str | None = None) -> None:
-        """Show these words over this picture; `team` with the six helpers, `checked` with a ring when it is a new check."""
-        self.situation, self._wanted = situation, scene.VIEW | view
-        if checked != self._check:
-            if checked and self._check:
-                self.ring()
-            self._check = checked
+    def tell(self, situation, view: dict, *, team: bool = False) -> None:
+        """Show these words over this picture; `team` with the six helpers."""
+        self.situation, self._wanted, self._team = situation, scene.VIEW | view, team
         self.mark.setText(situation.mark)
-        self.mark.setProperty("attention", situation.paper and situation.trouble)
         self.setAccessibleName(situation.spoken)
-        self._team = team
-        self.apply_theme()
-
-    def apply_theme(self) -> None:
-        """Paper follows the theme, but over real money it is always night."""
-        if self.situation is None:
-            return
-        style = "" if self.situation.paper else stylesheet("night")
-        if self.styleSheet() != style:
-            self.setStyleSheet(style)
-        self.mark.style().polish(self.mark)
         self.arrange()
 
     def follow(self, events: list[dict], stages: dict, *, working: bool) -> None:
@@ -199,7 +123,7 @@ class ResearchDesk(SceneView):
         lamps = [{"on": name == self._awake} for name in TEAM] if self._lanterns() else []
         self.set_view(self._wanted | self._frame | {"lamps": lamps})
         for name, label in self.names.items():
-            self._write(label, "bold" if name == self._awake else "medium", self._name_size)
+            self._write(label, "bold" if name == self._awake else "medium", grown(16))
 
     def _lanterns(self):
         return self._team and self._frame["wide"]
@@ -221,75 +145,49 @@ class ResearchDesk(SceneView):
         """Wide, the words stand under the arc and the lake lies below; tall, they stand above it as on the phone."""
         width, height = self.width(), self.height()
         wide = width >= 700 and height >= 500 and width > height * 1.1
-        margin, top = (36 if wide else 18), (64 if height >= 640 else 52)
-        land = self._name_mountain(height - self._place_controls(width, height, margin), wide)
-        for size in range(round(18 * text_scale()), 13, -1):  # As large as it fits beside the menu.
-            self.mark.setStyleSheet(f"font-size: {size}px;")
-            self.mark.adjustSize()
-            if self.mark.width() <= width - 2 * margin - 56:
-                break
+        margin, top = (36 if wide else 18), 16 if not self.situation.mark else 64 if height >= 640 else 52
+        land = height - self._place_controls(width, height, margin)
+        self._name_mountain()
+        self.mark.setStyleSheet(f"font-size: {grown(16)}px;")
+        self.mark.adjustSize()
         self.mark.move(margin + 2, (top - self.mark.height()) // 2)
-        self.menu.move(width - margin - 48 + 13, (top - 48) // 2)
         self._frame = {"wide": wide, "top": top, "land": land, "name": self.first.width(), "dark": current_theme() == "dark"}
         if wide:
             self._words_below_arc()
         else:
             self._words_above_arc(top, land)
-        self._name_size = round(max(14, 17 * min(width / 1440, (land - top) / 724)) * text_scale())
         self._light_up()
         place = self.place()
-        if wide or self._wanted["kind"] == "print":
-            x, y = place["start"]
-            self.first.move(round(x) if self._wanted["kind"] == "print" else self.first.x(), round(y))
-        end = land if self._wanted["kind"] == "print" else self.details.y()  # White words need the picture.
+        self.first.move(*map(round, place["start"]))
+        self.first.setVisible(not self.first.isHidden() and self.first.geometry().bottom() < place["shore"])  # Above the water, or not at all.
         for label, foot in zip(self.names.values(), place["lamps"] or [None] * len(TEAM), strict=True):
             if foot is not None:
                 label.adjustSize()
                 label.move(round(foot[0] - label.width() / 2), round(place["names"] + (land - place["shore"]) * .025))
-            label.setVisible(foot is not None and label.geometry().bottom() < end)
+            label.setVisible(foot is not None and label.geometry().bottom() < land)
 
-    def _name_mountain(self, land, wide) -> int:
-        """What the mountain is made of: the start amount at its line, or QQQ on the dark lake or land. The land rises for it."""
-        curve, printed = self._wanted["curve"], self._wanted["kind"] == "print"
-        ends = next((at for (at, _), (after, _) in pairwise(curve) if after - at > CHECK_GAP / QUOTES_SPAN), curve[-1][0]) if curve else 0
-        self.first.setVisible(len(curve) > 1 and self._wanted["light"] in ("point", "warm") and (
-            self._wanted["start"] is not None if printed else (ends - curve[0][0]) * self.width() > 90))
-        self.first.setText(f"${self._wanted['start'] or 0:,.0f}" if printed else "QQQ")
-        self._write(self.first, "bold", round(14 * text_scale()))
+    def _name_mountain(self) -> None:
+        """The amount with which the run began, at its line."""
+        self.first.setVisible(len(self._wanted["curve"]) > 1 and self._wanted["light"] == "point" and self._wanted["start"] is not None)
+        self.first.setText(f"${self._wanted['start'] or 0:,.0f}")
+        self._write(self.first, "bold", grown(16))
         self.first.adjustSize()
-        self.first.move(self.details.x() + 6, self.details.y() - self.first.height() - 4)
-        return land if printed or wide else min(land, self.first.y() - 8)
 
     def _places(self):
         return scene.place(self._wanted | self._frame, self.width(), self.height())
 
     def _place_controls(self, width, height, margin) -> int:
-        """Set the row of controls, or two rows where one is too narrow. Returns the height of the land that they need."""
-        shown = [word for word in (self.action, self.details, self.end, self.trades, self.live) if not word.isHidden()]
-        for word in shown:
-            word.adjustSize()
-        room, between = width - 2 * margin - self.stop.minimumSizeHint().width() - 28, sum(word.width() for word in shown)
-        gap = 30 if between + 30 * len(shown) + 20 <= room else 16
-        strip = 112 if height >= 640 else 96
-        self.stop.adjustSize()
-        middle = height - strip // 2
-        self.stop.move(width - margin - self.stop.width(), middle - self.stop.height() // 2)
-
-        def row(words, x, y):
-            x -= 6 if words and words[0] is not self.action else 0  # A word stands 6 pixels inside its button.
-            for word in words:
-                word.move(round(x), round(y - word.height() / 2))
-                x += word.width() + gap
-
-        left, right = [word for word in shown if word not in (self.trades, self.live)], [self.trades, self.live]
-        if between + gap * len(shown) <= room:
-            row(left, margin, middle)
-            row(right, width - margin - self.stop.width() - gap - 4 - sum(word.width() for word in right) - gap, middle)
-            return strip
-        upper = max(self.action.height(), 50)
-        row(left, margin, height - strip - upper / 2 + 12)
-        row(right, margin, middle + 10)
-        return strip + upper
+        """Set the row of buttons. Returns the height that it needs."""
+        x, strip = margin, grown(72)
+        for part in (self.action, self.set_up):
+            if not part.isHidden():
+                part.adjustSize()
+                part.move(x, height - (strip + part.height()) // 2)
+                x += part.width() + 12
+        self.strategy.adjustSize()
+        self.strategy.move(x, height - (strip + self.strategy.height()) // 2)
+        self.strategy.setVisible(x + self.strategy.width() <= width)  # Without room for it, Set up leads to the same page.
+        return strip
 
     @staticmethod
     def _largest(text, width, height, *, lines=1):
@@ -315,14 +213,14 @@ class ResearchDesk(SceneView):
             self.line.ensurePolished()
             widths = [self.line.fontMetrics().horizontalAdvance(part) for part in (text, *text.split(". "))]
             height = self._set(self.line, text if widths[0] < width else text.replace(". ", ".\n"), "medium", size, x, width, side)
-            if size <= 14 or height <= room and (max(widths[1:]) < width - 4 or size <= least):
+            if size <= 15 or height <= room and (max(widths[1:]) < width - 4 or size <= least):
                 return height
             size -= 1
 
     def _words_below_arc(self) -> None:
         x, y, width, height = self._places()["words"]
         side = Qt.AlignmentFlag.AlignHCenter
-        below = self._set_line(round(max(15, height * .153) * text_scale()), x, width, side, height * .45)
+        below = self._set_line(grown(max(15, height * .153)), x, width, side, height * .45)
         full = min(height * .73, (height - below) / 1.03)
         size, text = self._largest(self.situation.words, width, full)
         tall = self._set(self.large, text, "light", size, x, width, side)
@@ -331,15 +229,15 @@ class ResearchDesk(SceneView):
         self.line.move(self.line.x(), self.large.y() + drop)
 
     def _words_above_arc(self, head, land) -> None:
-        printed, side = self._wanted["kind"] == "print", Qt.AlignmentFlag.AlignLeft
-        x, room = 38 if printed else 20, (land - head) * .46
-        width = self.width() - 2 * x
-        below = self._set_line(round(min(20, max(15, room * .13)) * text_scale()), x, width, side, room * .75)
+        side, x, room = Qt.AlignmentFlag.AlignLeft, 38, (land - head) * .46
+        width = (self.width() - 2 * x) * (1 if land - head > 220 else .72)  # In a low picture the mountain stands beside them.
+        below = self._set_line(grown(min(20, max(15, room * .13))), x, width, side, room * .75)
         room = max(room, min(below + 74, (land - head) * .66))
+        room = max(below + 42, min(room, land - head - 100))  # The least that the arc and its mountain need.
         size, text = self._largest(self.situation.words, width, min(104, room - below - 14), lines=2)
         tall = self._set(self.large, text, "light", size, x, width, side)
-        y = head + (10 if printed else 4)
+        y = head + 10
         self.large.move(x - size // 24, y)  # The light letters stand a little inside their own width.
         y += tall + size // 14
         self.line.move(x, y)
-        self._frame |= {"head": head, "top": y + below + 8}
+        self._frame |= {"head": head, "top": y + below + 16}

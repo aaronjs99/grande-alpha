@@ -42,4 +42,4 @@ function brief(text) {
 const ROBINHOOD = "Look at your orders and holdings in the Robinhood app.";
 const EDGE = "No proven edge. Ten years of prices showed no clear advantage of its default rule, and no other rule has shown one.";
 const RISK = "TQQQ and SQQQ can lose all the money you put in. The loss stop only blocks buying, so a loss can grow past it.";
-const ONE_DEVICE = "Only one device may trade an account, and GRANDE cannot check this. Stop your PC first.", LOSE = "You can lose all of it.", KEEPS = "It cancels no order and does not sell.";
+const LOSE = "You can lose all of it.", STOPS = "Nothing is sold. An open night order is cancelled.", ENDS_PLAY = "This ends the play money run.";

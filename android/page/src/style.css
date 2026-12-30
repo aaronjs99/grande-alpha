@@ -1,203 +1,559 @@
-/* The sky fills the screen. Words stand on it above, controls on the dark land below, and a sheet is the land rising.
-   Text is in rem, gaps in px: large text must not blow up the gaps. The shell sets --top, --bot, --left and --right (covered by the system),
-   the scripts the size of 1 rem, --high (the window) and the classes of the root: print, up (a sheet is open), over and below (more lies beyond that edge). */
-@font-face{font-family:Office;src:url({{font}}) format("woff2");font-weight:270 700}
-:root{--ink:#fff;--soft:#ffffffd9;--rule:#ffffff29;--edge:#ffffff59;--land:#070f21;--slip:#f0f1ee;--on-slip:#15264a;--gold:#ffe9bf;--gut:24px;--top:0px;--bot:0px;--left:0px;--right:0px;color-scheme:dark}
-.print{--in:36px;--gut:clamp(10px,4.6vmin,36px);--ink:#eceff4;--soft:#b9c3d6;--land:#1c2437}
-.print[data-theme=light]{--ink:#15264a;--soft:#3a4865;--rule:#15264a33;--edge:#15264a73;--land:#f0f1ee;--slip:#15264a;--on-slip:#f0f1ee;--gold:#15264a;color-scheme:light}
-*{box-sizing:border-box;margin:0}
-html{background:#040817;-webkit-text-size-adjust:none;scroll-padding:calc(var(--top) + 110px) 0 calc(var(--bot) + 190px)}
-html:is(.up,.print){background:var(--land)}
-body{position:relative;isolation:isolate;min-height:var(--high,100vh);display:grid;grid-template-rows:auto 1fr auto;grid-template-columns:minmax(0,1fr);color:var(--ink);
-font:500 1.125rem/1.35 Office,system-ui,sans-serif;font-feature-settings:"lnum";overflow-wrap:break-word;padding:0 var(--right) 0 var(--left)}
-canvas{position:absolute;z-index:-1;left:0;top:0;width:100%}
-#sky,.first :is(h1,.say p,.foot){animation:dawn 1.8s ease-out}
-.first :is(h1,.say p,.foot){animation:dawn .5s 1.2s both}
-.first .say p{animation-delay:1.5s}
-.first .foot{animation-delay:1.8s}
-@keyframes dawn{from{opacity:0}}
-ul{list-style:none;padding:0}
-p{text-wrap:pretty}
-b{font-weight:700}
+/* Night is real money, paper is play money. Gold: what is held and the one next step. Red: only STOP. The oldest browser is Chromium 83; build.py refuses what it lacks. */
+@font-face{font-family:Office;src:url({{font}});font-weight:270 700}
+:root,.night{
+  --bg:#070f21;--c1:#0d1830;--c2:#111f3a;--c3:#1a2b4b;--c4:#23385e;--ink:#eef2f8;--soft:#b6c3d8;--line:#263a5e;--edge:#7689a9;
+  --primary:#ffdf9e;--on-primary:#15264a;--tonal:#29416b;--on-tonal:#e8effb;--up:#8fe0cb;--down:#f0b49a;--stop:#d93a43;--shade:#070f21;color-scheme:dark}
+:root{
+  --top:0px;--right:0px;--bot:0px;--left:0px;  /* What the phone's own bars cover; the app sets it. */
+  --side:24px;--l:calc(var(--side) + var(--left));--r:calc(var(--side) + var(--right));--head:64px;--room:100vw;
+  --under:0px;  /* The part of --bot that the page itself must leave free, because nothing stands below it. */
+  height:100%;background:var(--bg);-webkit-text-size-adjust:none}
+.paper{
+  --bg:#f0f1ee;--c1:#e8ebe8;--c2:#e2e6e5;--c3:#d8dfe3;--c4:#cbd5dd;--ink:#15264a;--soft:#46546f;--line:#c5ccd3;--edge:#6f7c94;
+  --primary:#15264a;--on-primary:#f0f1ee;--tonal:#c8d6e6;--on-tonal:#15264a;--up:#11705c;--down:#9a4a2b;--shade:#c5ccd3;color-scheme:light}
+
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+body{position:fixed;top:0;right:0;bottom:0;left:0;display:grid;grid-template:minmax(0,1fr) auto auto/minmax(0,1fr);overflow:hidden;background:var(--bg);color:var(--ink);
+  font:500 1.125rem/1.35 Office,system-ui,sans-serif;font-variant-numeric:lining-nums tabular-nums;overflow-wrap:break-word}
+button,input,select{font:inherit;color:inherit;background:none;border:0;padding:0;border-radius:0}
+button,summary,.tick{cursor:pointer}
+a{color:inherit;text-decoration:none}
+i{font-style:normal}
+small,.small{display:block;font-size:1rem;color:var(--soft)}
+h1,h2{font-size:1.25rem;font-weight:600;line-height:1.2}
+[tabindex="-1"]:focus{outline:none}
+:focus{outline:3px solid var(--primary);outline-offset:2px}
+:focus:not(:focus-visible){outline:none}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-:focus-visible{outline:2px solid;outline-offset:3px}
-h1:focus,h2:focus{outline:none}
-button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
-a{color:inherit}
+.ic{flex:none;width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.s,[aria-current] .f{fill:currentColor}
+.ring{flex:none;display:inline-block;width:20px;height:20px;margin:2px;border:2.5px solid;border-right-color:transparent;border-radius:50%;animation:turn 1s linear infinite}
+.plus{color:var(--up)}
+.minus{color:var(--down)}
+.way{width:11px;height:10px;margin-right:6px;fill:currentColor}
 
-/* What kind of moment this is, and STOP: always in sight */
-#top{grid-row:1;position:sticky;top:0;z-index:3;padding-top:var(--top)}
-header{display:flex;align-items:center;justify-content:space-between;min-height:62px;padding:8px 14px 0 var(--gut)}
-#strip{font-size:min(1.1875rem,27px);line-height:1.15;text-wrap:balance}
-#strip.warn{font-weight:700}
-.gear{flex:none;position:relative;display:grid;place-items:center;width:48px;height:48px}
-.gear svg{width:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
-#message:not(:empty){display:flex;align-items:start;justify-content:space-between;gap:12px;padding:0 14px 6px var(--gut);font-weight:600}
-#message :is(p,summary){padding:11px 0}
-#message details{flex:1}
-#message details p{padding-top:0;font-weight:500}
-.close{flex:none;position:relative;width:48px;height:48px}
-.close::before{content:"×";font-size:1.75rem;font-weight:300;line-height:1}
-.dock{grid-row:3;position:sticky;bottom:0;z-index:4;display:flex;align-items:end;justify-content:space-between;gap:8px;padding:10px 20px calc(var(--bot) + 20px) 14px}
-.tabs{flex:1;max-width:30rem;display:flex;justify-content:space-between}
-.tabs a{flex:1 1 auto;display:grid;place-items:end center;position:relative;min-width:44px;height:58px;padding-bottom:10px;font-size:min(1.0625rem,5.3vw,21px);line-height:1.2;color:var(--soft);text-decoration:none}
-.tabs [aria-current]{color:var(--ink);font-weight:700}
-:is(.tabs a,.gear)[aria-current]::before{content:"";position:absolute;top:8px;left:calc(50% - 3.5px);width:7px;height:7px;border-radius:50%;background:var(--ink)}
-header .gear[aria-current]::before{top:38px}
-html:not(.print) [aria-current]::before{box-shadow:0 0 10px 3px #ffffff59}
-#stop{flex:none;position:relative;width:82px;height:82px;border-radius:9px 11px 8px 12px;background:#b01e28;color:#fff;font-size:22px;font-weight:700;letter-spacing:.02em;padding-bottom:2px}
-#stop::before{content:"";position:absolute;inset:5px;border:1.5px solid #ffffffd9;border-radius:6px 8px 5px 7px}
-/* What lies beyond an edge fades out there, and only then. */
-#top::before,.dock::before{content:"";position:absolute;z-index:-1;inset:0 0 -14px;background:linear-gradient(#0b1838 70%,transparent);opacity:0;transition:opacity .2s;pointer-events:none}
-.print #top::before{background:linear-gradient(var(--land) 70%,transparent)}
-.dock::before{inset:-52px 0 0;background:linear-gradient(transparent,var(--land) 60px)}
-.over #top::before,.below .dock::before{opacity:1}
+/* What stands in one line. */
+.top,.group,.row,.facts>div,.tick,.field>div,.late,.bars>b,.seg span,.chips span,.more>summary,#words button,#snack p{display:flex;align-items:center}
+/* What fills its box from top to bottom. */
+#page>section,#sheet>section{position:relative;flex:1;min-width:0;display:flex;flex-direction:column}
+.tonal,.tick :checked~span:not(.mid):not(.dot),#nav [aria-current] i{background:var(--tonal);color:var(--on-tonal)}
 
-/* One screen */
-main,#sheet{grid-row:2;grid-column:1;min-width:0}
-main section{height:100%;display:flex;flex-direction:column;padding:0 var(--gut)}
-.up main{display:none}
-.say{padding-top:22px;margin-bottom:min(110px,12vh);color:#fff}
-.print .say{padding:22px 18px 0}
-h1{font-weight:280;font-size:min(var(--size),(100vw - var(--left) - var(--right) - 2*var(--gut) - var(--in,0px))/(var(--n)*1.02));line-height:1.02;letter-spacing:-.026em;margin:0 0 15px -.03em;text-wrap:balance}
-/* Without a letter that goes below the line, that room is empty already. */
-.flat{margin-bottom:calc(23px - .2em)}
-h1 small{display:block;font-size:1.375rem;font-weight:500;letter-spacing:0;line-height:1.3;margin-left:1px;color:inherit}
-.say p{font-size:min(1.375rem,36px);line-height:1.28;text-wrap:balance}
-.say p+p{margin-top:.1rem}
-.say :is(p,small),#labels span{text-shadow:0 0 12px #15264ab3}
-.say .link{font-weight:500;margin:-8px 0;text-underline-offset:6px}
-.say i{font-style:normal;color:#9ccbf0}
-.foot{margin-top:auto;padding-top:14px}
-.print .foot{padding-top:18px}
-.foot>p{margin-bottom:12px}
-.scale{display:flex;justify-content:space-between;gap:12px;font-size:min(1rem,22px);line-height:1.15;color:var(--soft);margin-bottom:18px;text-align:center}
-.acts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px;font-size:min(1.25rem,33px)}
-.slip{display:inline-flex;align-items:center;justify-content:center;min-height:56px;padding:5px 22px 7px;border:1.5px solid transparent;border-radius:2px;background:var(--slip);color:var(--on-slip);font-size:min(1.25rem,33px);font-weight:650;line-height:1.1;text-decoration:none;transition:background-color .2s,color .2s}
-.warm{background:linear-gradient(#ffe9c2,#f6cf96)}
-.link{display:inline-flex;align-items:center;min-width:48px;min-height:48px;font-weight:600}
-.link,.pick button{text-decoration:underline 1px;text-underline-offset:7px}
-.slip:disabled{background:none;border-color:var(--edge);color:var(--soft)}
-.link:is(:disabled,[aria-disabled]){opacity:.5}
-:is(.slip,.link):not(:disabled):active{opacity:.7}
-#labels span{position:absolute;color:#fff;font-size:1rem;font-weight:600;line-height:1.2}
+/* ---------- The page ---------- */
+#view{grid-area:1/1;overflow-y:auto;overscroll-behavior:contain}
+#view::-webkit-scrollbar{display:none}
+#page{min-height:100%;display:flex}
 
-/* The land has risen */
-#sheet section{margin-top:clamp(0px,(var(--high,100vh) - 420px)*.55,230px);padding:20px var(--gut) 28px;max-width:44rem}
-#sheet :is([data-k="today/resume"],[data-k="today/order"]){margin-top:clamp(0px,(var(--high,100vh) - 420px)*.3,230px)}
-.head{display:flex;justify-content:space-between;gap:20px}
-.head button{flex:none;align-self:start;justify-content:end}
-#sheet>section>*+*{margin-top:14px}
-h2{flex:1;text-wrap:balance;font-weight:290;font-size:min(2.5rem,12.8vw,56px);line-height:1.04;letter-spacing:-.02em}
-h3{font-size:1.125rem;font-weight:700;padding-top:12px}
-dl{font-size:min(1.125rem,9.8vw)}
-dl div,.rows a{display:flex;justify-content:space-between;gap:0 14px;padding:9px 0 10px;border-top:1px solid var(--rule)}
-dt,.rows span:not(:last-child){color:var(--soft)}
-dt{max-width:55%}
-dd{flex-shrink:9999}  /* The label gives way last. */
-dd,.rows b{margin-left:auto;text-wrap:balance;text-align:right;font-weight:650}
-.trouble{border-top:1px solid var(--rule);padding-top:12px}
-.trouble>*+*{margin-top:10px}
-details{border-top:1px solid var(--rule)}
-#message details{border:0}
-#sheet details+details{margin-top:0}
-summary{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:52px;font-weight:650;cursor:pointer}
-summary::after{content:"+";font-weight:300;font-size:1.75rem;line-height:1}
-[open]>summary::after{content:"−"}
-details>div{padding-bottom:16px}
-details>div>*+*{margin-top:10px}
-table{border-collapse:collapse;width:100%;font-size:min(1rem,24px)}
-th,td{padding:8px 0 8px 12px;border-bottom:1px solid var(--rule);text-align:right;vertical-align:top;font-weight:500}
-th:first-child{text-align:left;padding-left:0}
-td:nth-child(2):not(:last-child),th:nth-child(2):not(:last-child){text-align:left}
-.bars tr:last-child :is(td,th){font-weight:700;border:0}
-.bars :is(td,th):nth-child(2){text-align:right!important}
-thead th{color:var(--soft)}
-.pick{display:flex;flex-wrap:wrap;gap:0 24px}
-.pick button{min-height:48px;min-width:48px;color:var(--soft);text-align:left}
-.pick [aria-pressed=true]{color:var(--ink);font-weight:700;text-decoration:underline 3px var(--gold)}
-pre{white-space:pre-wrap;max-height:60vh;overflow:auto;font-size:.75rem}
-.code{font-family:monospace;font-size:1rem}
+.top{position:sticky;top:0;z-index:2;min-height:calc(var(--head) + var(--top));padding:var(--top) calc(4px + var(--right)) 0 var(--l);background:var(--bg)}
+.top.sub{padding-left:calc(4px + var(--left))}
+.top h1{flex:1;min-width:0;font-size:min(1.5rem,40px);font-weight:400}
+.sky .top{background:none}
+.over .sky .top{background:var(--bg)}
+.sky .top h1{font-size:min(1.25rem,34px);font-weight:600}
+.top>.ic{width:28px;height:28px;margin-right:10px;stroke-width:1.6}
+.top>.ic path+path{fill:currentColor;stroke:none}
+.body{flex:1 0 auto;display:flow-root;padding:0 var(--r) calc(24px + var(--under)) var(--l)}
+.body>:not(.cols),.foot>*{max-width:640px}
+.body>.row,.body>.sign{max-width:664px}  /* These reach 12 further on both sides. */
+p+p,.row+p,.sign+p,p+[role=radiogroup]{margin-top:8px}
+.apart{margin-top:16px}
+.foot{position:sticky;bottom:0;z-index:1;margin-top:auto;padding:16px var(--r) calc(16px + var(--under)) var(--l);background:var(--bg)}
+.foot.loose{position:static}
+.foot .btn{display:flex;width:100%}
+.foot .btn+.btn{margin-top:8px}
+.tabs{position:sticky;top:calc(var(--head) + var(--top));z-index:1;display:flex;margin-bottom:16px;padding:0 var(--r) 0 calc(var(--l) - 12px);border-bottom:1px solid var(--line);background:var(--bg)}
+.tabs a{min-width:96px;min-height:48px;padding:12px;text-align:center;font-weight:600;line-height:24px;color:var(--soft)}
+.tabs [aria-current]{color:var(--ink);box-shadow:inset 0 -3px var(--primary)}
+.step{margin:0 var(--r) 16px var(--l);padding-bottom:12px;max-width:640px;font-size:1rem;color:var(--soft)}
+/* How much is done or used, as a line of 4 at the foot of its box. */
+.step,.meter{background:linear-gradient(var(--used,var(--ink)) 0 0) 0 100%/calc(100%*var(--part)) 4px no-repeat,linear-gradient(var(--line) 0 0) 0 100%/100% 4px no-repeat}
+.step{--used:var(--primary)}
+.value{font-size:min(3.5rem,calc((var(--room) - 48px)/4.7),92px);font-weight:290;line-height:1.05;letter-spacing:-.02em}
+.hero{font-size:min(2.375rem,60px);font-weight:300;line-height:1.1;letter-spacing:-.01em}
+.result{display:flex;flex-wrap:wrap;align-items:baseline;font-size:1.1875rem;font-weight:600}
+.result>*{margin-right:.4em}
 
-/* Fields */
-.f{border:0;padding:0;min-width:0}
-.f label:not(.tick){display:block;font-weight:600;text-wrap:balance}
-input,select{width:100%;min-height:48px;padding:6px 0 8px;border:0;border-bottom:1px solid var(--soft);border-radius:0;background:none;color:var(--ink);font:inherit;font-weight:500;font-size:1.375rem}
-[type=datetime-local]{font-size:min(1.375rem,6.4vw)}
-option{color:#15264a;background:#f0f1ee}
-small{display:block;font-size:1rem;color:var(--soft);margin-top:5px;text-wrap:balance}
-[aria-invalid=true],:is(input:not([type=checkbox]),select):focus-visible{border-bottom:3px solid var(--gold);padding-bottom:6px;outline:none}
-.fault{font-weight:700;margin-top:6px;color:var(--gold)}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:16px 24px}
-.two .f{display:grid;grid-row:span 4;grid-template-rows:subgrid;align-content:start;gap:0}
-.two label{align-self:end}
-.tick{display:flex;gap:14px;align-items:center;min-height:56px}
-.tick small{margin-top:1px}
-.tick input{appearance:none;flex:none;display:grid;place-items:center;width:28px;min-height:0;height:28px;padding:0;border:1.5px solid;border-radius:2px}
-.tick :checked{background:var(--gold);border-color:var(--gold)}
-.tick :checked::before{content:"";width:14px;height:7px;margin-top:-5px;border:solid var(--on-slip);border-width:0 0 2.5px 2.5px;rotate:-45deg}
-/* The chosen rule is the one with the light */
-.tick [type=radio]{border-radius:50%}
-.tick [type=radio]::before{content:none}
-[data-k*=rule-]{padding:9px 0;line-height:1.25}
-[data-k*=rule-] b{color:var(--ink);font-size:1.375rem;font-weight:500}
-[data-k*=rule-]+details{margin:4px 0 12px 42px}
+/* ---------- Buttons ---------- */
+.btn,#stop{display:inline-flex;align-items:center;justify-content:center}
+.btn{min-height:48px;min-width:48px;padding:6px 24px 8px;border-radius:28px;font-size:1.1875rem;font-weight:650;line-height:1.15;text-align:center}
+.btn>.ring,.late>.ring{margin-right:10px}
+.filled{min-height:56px}
+.outlined{border:1.5px solid var(--edge)}
+.text{padding:6px 12px 8px;color:var(--primary)}
+.btn.stop{background:var(--stop);color:#fff}
+.gear{padding:0;color:var(--ink)}
+.btn:active{opacity:.8}
+.btn[aria-disabled]{cursor:default;opacity:1;color:var(--soft)}
+.filled[aria-disabled]{background:var(--c3)}
+.acts{display:flex;flex-wrap:wrap;align-items:center;margin:12px -4px -4px}
+.acts>*{margin:4px}
+.acts .filled{min-height:48px}
+.acts>.text:first-child{margin-left:-8px}  /* Its word, not its edge, stands in line with the text. */
 
-/* The word stands there pale and fills with light */
-.sign{max-width:30rem;display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;font-size:1.25rem;font-weight:600}
-.sign .slip{padding-inline:18px;min-height:52px}
-.word{position:relative;flex:1 1 8rem}
-.word :is(i,input){display:block;width:100%;min-height:52px;padding:10px 0 8px!important;border:0;border-bottom:2px solid var(--gold);font:inherit;font-weight:650;letter-spacing:.05em;line-height:30px}
-.word i{position:absolute;inset:0;border-color:transparent;opacity:.5;font-style:normal;color:var(--gold);pointer-events:none}
-.word s{visibility:hidden}
-.word input{text-transform:uppercase}
-.lit input{color:var(--gold);text-shadow:0 0 14px #ffd995b3}
+/* ---------- Lists ---------- */
+.group{justify-content:space-between;min-height:40px;margin-top:16px}
+.body>.group:first-child,.cols>:first-child>.group:first-child{margin-top:0}
+.group h2{font-size:1rem;color:var(--soft)}
+.group .text{margin:-4px -12px;font-size:1rem}
+.row{position:relative;min-height:56px;margin:0 -12px;padding:8px 12px;border-radius:12px;line-height:1.3}
+.row.high{min-height:72px}
+a.row:active,label.row:active{background:var(--c4)}
+.row b{display:block;font-size:1.1875rem;font-weight:600}
+.row .mid{flex:1;min-width:0}
 
-/* The note */
-.facts{max-width:36rem;display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;font-size:1.1875rem;font-weight:600;line-height:1.2}
-.facts+p{margin:12px 0;font-size:1.1875rem;line-height:1.3;font-weight:550}
-.facts+p span{display:inline-block}
-.most{font-weight:700}
-.loss{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 16px;max-width:36rem;font-weight:700;margin-bottom:8px}
-.rows{margin-bottom:8px}
-.rows+.rows{margin-top:26px}
-.rows a{align-items:center;gap:12px;text-decoration:none;min-height:48px;font-size:min(1.1875rem,10.4vw)}
-.rows a::after{content:"";flex:none;width:8px;height:8px;margin:2px 3px 0 0;border:solid var(--soft);border-width:1.5px 1.5px 0 0;rotate:45deg}
-.rows span:last-child{flex:1}
-.rows :is(i,.open){font-style:normal;font-weight:500;color:var(--gold)}
-.loss span{flex:1 1 9rem}
+hr{margin:24px 0;border:0;border-top:1px solid var(--line)}
+.row .end{margin-left:12px;text-align:right}
+.row>.ic{margin:0 -4px 0 8px;width:20px;height:20px;color:var(--soft)}
+.dot{position:relative;flex:none;display:grid;place-items:center;width:40px;height:40px;margin-right:12px;border-radius:20px;background:var(--c3);font-size:min(1.1875rem,24px);font-weight:650}
+.dot .ic+.ic{position:absolute;right:-5px;bottom:-5px;width:20px;height:20px;padding:3px;border-radius:10px;background:var(--bg);stroke-width:2.4}
 
-@media (max-width:379px){.say p{font-size:min(1.25rem,36px)}dl{font-size:min(1.0625rem,9.8vw)}.acts{gap:4px 16px}.acts :is(.slip,.link){font-size:1.125rem}.slip{padding-inline:15px}}
-@media (max-width:300px){.dock{gap:2px;padding-inline:6px}.tabs a{min-width:0;font-size:5.6vw}}
-/* A low window: the picture gives way. A phone on its side: the picture stands beside the words. */
-@media (max-height:700px){
-header{min-height:52px;padding-top:4px}
-.say{padding-top:4px;margin-bottom:60px}
-:has(>.foot .rows)>.say{margin-bottom:26px}
-.foot:has(.rows){padding-top:4px}
-.rows a{padding-block:7px 8px}
-.print .say{padding-top:12px}
-h1{zoom:.8}
-.dock{padding:4px 20px calc(var(--bot) + 12px) 14px}
+.filled,.held,.next,[type=checkbox]:checked~.mark{background:var(--primary);color:var(--on-primary)}
+.later,.done,.wrong{background:none}
+.later{border:1.5px solid var(--edge);color:var(--soft)}
+.done{border:1.5px solid;color:var(--up)}
+.wrong{color:var(--primary)}
+.facts>div{justify-content:space-between;min-height:48px;padding:8px 0;line-height:1.25}
+.facts>div+div{border-top:1px solid var(--line)}
+.facts dt{flex:none;max-width:66%;margin-right:16px;color:var(--soft)}
+.facts dd{margin:0;font-weight:600;text-align:right}
+.facts>.meter{min-height:56px;border:0;padding-bottom:12px}
+.facts+.small,.acts+.row{margin-top:12px}
+
+.facts.two>div{display:block;padding:0 0 12px;border:0;line-height:1.2}
+.facts.two dt{font-size:1rem}
+.facts.two dd{text-align:left}
+table{width:100%;border-collapse:collapse;line-height:1.25;font-size:1rem}
+th,td{padding:10px 0 10px 12px;border-top:1px solid var(--line);text-align:right;font-weight:600}
+thead th{border:0;color:var(--soft)}
+tr>:first-child{padding-left:0;text-align:left;white-space:nowrap}
+pre{max-height:50vh;overflow:auto;white-space:pre-wrap;font-size:.9375rem}
+
+/* ---------- Trouble, notes, folds ---------- */
+.card,.note{display:flex}
+.card{margin-bottom:16px;padding:16px;border-radius:16px;background:var(--c2)}
+.card>.ic{margin-right:12px;color:var(--primary)}
+.card>div,.note>:last-child{flex:1;min-width:0}
+.card p{margin-top:4px}
+.card small{display:flex;margin-top:8px}
+.card small .ic{margin:2px 8px 0 3px}
+.card small .ic,.seg .ic,.chips .ic,.mark .ic{width:18px;height:18px}
+.card .text:only-child{margin:-8px 4px -12px -8px}
+.note{margin:12px 0;font-size:1rem;line-height:1.3}
+.note .ic,.fault .ic{width:20px;height:20px;margin-right:10px;color:var(--primary)}
+.note summary{padding-bottom:4px}
+.risks{margin-top:8px;padding:10px 14px;border:1.5px solid var(--primary);border-radius:16px;font-size:1rem;line-height:1.3}
+.risks p+p{margin-top:4px}
+.risks+.card{margin-top:16px}
+.risks p:first-child{font-weight:650}
+summary{list-style:none}
+summary::-webkit-details-marker{display:none}
+.more>summary{width:fit-content;min-height:48px;font-weight:650;color:var(--primary)}
+.more>summary .ic{width:20px;height:20px;margin-left:4px;transform:rotate(90deg)}
+.more[open]{padding-bottom:16px}
+.more[open]>summary .ic{transform:rotate(-90deg)}
+
+/* ---------- Fields and choices ---------- */
+.field{display:block;margin-top:20px;padding:6px 16px 5px;min-height:56px;border-radius:8px 8px 0 0;border-bottom:1.5px solid var(--edge);background:var(--c3);line-height:1.2;cursor:text}
+.field>span{display:block;font-size:1rem;color:var(--soft)}
+
+.field input,.field select{flex:1;width:0;min-width:0;height:1.35em;outline:none;-webkit-appearance:none;appearance:none}
+.field option{background:var(--c3)}
+.field:focus-within{padding-bottom:3.5px;border-bottom:3px solid var(--primary)}
+.field.word input{text-transform:uppercase;letter-spacing:.04em}
+.bad{border-color:var(--primary)}
+.field input+i{margin-left:8px;color:var(--soft)}
+.help{padding:4px 16px 0;font-size:1rem;line-height:1.3;color:var(--soft)}
+.fault{display:flex;color:var(--ink)}
+
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:0 12px}
+/* The button stands beside its field, or where that would be too narrow for the word, below it. */
+.sign{display:flex;flex-wrap:wrap;align-items:flex-start;margin:0 -12px}
+.sign>*{flex:1 0 auto;margin:20px 12px 0}
+.sign>div{flex:99 1 9.5rem;margin-top:0}
+.tick{position:relative}
+.tick input{position:absolute;top:0;left:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
+.tick input:focus~span{outline:3px solid var(--primary);outline-offset:2px}
+.tick input:focus:not(:focus-visible)~span{outline:none}
+.seg,.chips{display:flex;margin-top:8px}
+.seg .tick{flex:1 1 auto;min-height:48px;margin-left:-1.5px}
+.seg span,.chips span{justify-content:center;border:1.5px solid var(--edge);font-size:1rem;font-weight:600;line-height:1.15;text-align:center}
+.seg span{flex:1;min-height:40px;padding:4px 10px}
+.seg .tick:first-child span{border-radius:20px 0 0 20px}
+.seg .tick:last-child span{border-radius:0 20px 20px 0}
+.chips{flex-wrap:wrap;margin:8px -4px 0}
+.chips .tick{min-height:48px;margin:0 4px}
+.chips span{min-height:32px;padding:2px 14px;border-radius:10px}
+
+.seg .ic,.chips .ic{margin-right:4px;stroke-width:2.4}
+.tick [aria-disabled]~*{opacity:.55}
+.mark{flex:none;display:grid;place-items:center;width:24px;height:24px;margin-left:16px;border:2px solid var(--edge);border-radius:6px}
+.mark .ic{stroke-width:3;opacity:0}
+.mark:first-of-type:not(:last-child){margin:0 16px 0 0;border-radius:12px}
+[type=radio]:checked~.mark{border:7px solid var(--primary)}
+[type=checkbox]:checked~.mark{border-color:var(--primary)}
+:checked~.mark .ic{opacity:1}
+[role=switch]~.mark{display:block;width:52px;height:32px;border-radius:16px;background:var(--c3)}
+[role=switch]~.mark::before{content:"";display:block;width:16px;height:16px;margin:6px;border-radius:12px;background:var(--edge)}
+[role=switch]:checked~.mark::before{width:24px;height:24px;margin:2px 0 0 22px;background:var(--on-primary)}
+
+/* ---------- Navigation ---------- */
+#nav{grid-area:3/1;display:flex;padding:0 calc(4px + var(--right)) var(--bot) calc(4px + var(--left));background:var(--c1)}
+#nav a{flex:1;min-width:0;min-height:64px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:min(.9375rem,20px);font-weight:600;line-height:1.2;color:var(--soft)}
+#nav i{display:grid;place-items:center;width:56px;height:32px;border-radius:16px}
+#nav [aria-current]{color:var(--ink);font-weight:700}
+#nav [aria-current] .n{stroke:var(--tonal)}
+#nav .rail,.sub #nav{display:none}
+
+/* ---------- The session bar. It lies over everything. Its colours tell what runs, not where the owner is, and its ground is never lighter than --c3 of the
+   night, or white: else STOP stands out too little ---------- */
+#session{grid-area:2/1;z-index:7;display:none;align-items:center;min-height:64px;margin:0 calc(8px + var(--right)) 8px calc(8px + var(--left));padding:8px 8px 8px 12px;border-radius:16px;background:var(--c3);color:var(--ink)}
+.on #session{display:flex}
+#session.paper{border:1.5px solid var(--edge);background:#fff}
+#words{flex:1;min-width:0;margin-right:8px;font-size:min(1.125rem,24px);font-weight:650;line-height:1.2}
+#words button{width:100%;min-height:48px;text-align:left}
+#words .ic,#words .ring{margin-right:12px;color:var(--primary)}
+#words span{flex:1;min-width:0}
+#words b{display:block;font-weight:650}
+#words small{font-size:min(1rem,21px);font-weight:500}
+#stop{flex:none;width:100px;min-height:48px;border-radius:24px;background:var(--stop);color:#fff;font-size:min(1.125rem,26px);font-weight:700;letter-spacing:.04em}
+#stop[hidden]{display:none}
+#stop:active{background:#b52a33}
+#stop svg{width:20px;height:20px;margin-right:6px;fill:currentColor}
+#stop .ring,#stop.busy svg{display:none}
+#stop.busy .ring{display:block;width:16px;height:16px;margin:0 8px 0 0}
+
+/* ---------- Sheet, dialog, snackbar: they end above the session bar ---------- */
+#scrim,#cover{grid-area:1/1/-1/-1;display:none;background:rgba(2,6,16,.6)}
+#scrim{z-index:2}
+#cover{z-index:4}
+.up #scrim,.asks #cover{display:block}
+#sheet,#dialog,#snack{grid-area:1/1}
+#sheet:empty,#dialog:empty{display:none}
+#sheet{z-index:3;place-self:end center;display:flex;width:100%;max-width:640px;max-height:min(100%,50vh);border-radius:28px 28px 0 0;background:var(--c2)}
+:root:not(.on) #sheet{grid-row-end:-1;padding-bottom:var(--bot)}
+.tall #sheet,.big #sheet{max-height:calc(100% - 72px - var(--top))}
+#sheet>section{border-radius:inherit;background:inherit;animation:rise .25s cubic-bezier(.2,0,0,1)}
+/* A shade above Close says that the text goes on below it. The last lines bring a cover for it along. */
+#sheet>section>div{overflow-y:auto;padding:0 var(--r) 16px var(--l);background:linear-gradient(var(--c2) 0 0) 0 100%/100% 112px no-repeat local,linear-gradient(transparent,var(--shade)) 0 calc(100% - 76px)/100% 24px no-repeat}
+#sheet h2,#dialog h2{margin-bottom:8px}
+
+.grip{flex:none;height:32px;touch-action:none}
+.grip::before{content:"";display:block;width:32px;height:4px;margin:14px auto;border-radius:2px;background:var(--soft)}
+#dialog{z-index:5;place-self:center;width:calc(100% - 48px);max-width:400px;max-height:calc(100% - 16px);overflow-y:auto;padding:24px;border-radius:28px;background:var(--c2)}
+#dialog .acts{justify-content:flex-end}
+
+#snack{z-index:6;place-self:end center;width:100%;max-width:640px;padding:8px;pointer-events:none}
+#snack p{min-height:48px;padding:6px 16px;border-radius:8px;background:var(--ink);color:var(--bg);font-weight:600;line-height:1.3}
+
+/* ---------- Without the navigation nothing stands below the page or the bar ---------- */
+.sub.on #session{margin-bottom:calc(8px + var(--bot))}
+.sub:not(.on){--under:var(--bot)}
+.sub:not(.on) #snack{padding-bottom:calc(8px + var(--bot))}
+.keys .foot{display:none}
+
+/* ---------- Home ---------- */
+/* The picture lies behind the words from the top edge of the window down to its ground. Only strong colours are clear on it. */
+#page>.sky{z-index:0}
+#sky{position:absolute;top:0;left:0;z-index:-1;max-width:none}
+.sky .result small{color:inherit}
+.picture{height:max(150px,min(30vh,268px));max-height:33vh}
+.picture.low{height:120px}
+.scale{display:flex;flex-wrap:wrap;justify-content:space-between;min-height:24px;margin-top:4px;font-size:1rem}
+.scale>:nth-child(2):nth-last-child(2){font-weight:650}
+/* What it waits for: a line on which QQQ is a light, as in the picture, or a ring for the time. */
+.gauge{display:block}
+.said{position:relative;display:inline-block;max-width:100%;left:calc(var(--at)*1%);transform:translateX(calc(var(--at)*-1%));font-size:1rem}
+.gauge b{display:inline;font-size:1rem}
+.line,.ends{position:relative;display:flex;justify-content:space-between}
+.line{height:24px;margin-top:2px}
+.line::before,.line i{content:"";position:absolute;top:10px;height:4px;border-radius:2px;background:var(--line)}
+.line::before{width:100%}
+.line .gold{background:var(--primary)}
+.line .band{top:7px;height:10px;border-radius:5px;background:rgba(190,215,255,.28)}
+.line .edge{top:4px;width:4px!important;height:16px;margin-left:-2px;background:var(--primary)}
+.line .now{top:4px;width:16px;height:16px;margin-left:-8px;border-radius:8px;background:#fff;box-shadow:0 0 14px 5px rgba(190,215,255,.45)}
+.line .warm{background:#fff3d0;box-shadow:0 0 14px 5px rgba(255,214,130,.55)}
+.ends>*{max-width:50%}
+.ends>:last-child,.sells.SQQQ{text-align:right}
+.ends small,.sells{display:block}
+.ends b{display:block}
+.round{position:relative;flex:none;display:grid;place-content:center;width:min(5rem,120px);height:min(5rem,120px);margin-right:16px;text-align:center;line-height:1.1}
+.round svg{position:absolute;width:100%;height:100%;fill:none;stroke:var(--line);stroke-width:4;overflow:visible}
+.round circle+circle{stroke:#fff;stroke-dasharray:100;transform:rotate(-90deg);transform-origin:center}
+.round g{transform-origin:center}
+.round g circle{fill:#fff;stroke:rgba(190,215,255,.3);stroke-width:5}
+.round small{font-size:min(.9375rem,24px)}
+.round b{font-size:min(1.1875rem,30px)}
+.said,.line i,.round svg *{transition:left .8s,width .8s,transform .8s,stroke-dashoffset .8s}
+
+/* ---------- Practice ---------- */
+/* A print of Home's picture on paper. The curve stays where the sky is light enough for its dark line. */
+.print{position:relative;height:min(230px,25vh);margin-top:16px;border:1px solid var(--edge);background:linear-gradient(#0e3a73,#4687ac 18%,#9fc3c8 52%,#eee9d8);font-size:min(1rem,20px)}
+.print svg{display:block;width:100%;height:100%;fill:none;stroke:var(--ink);stroke-linejoin:round}
+.print path{stroke-width:2;vector-effect:non-scaling-stroke}
+.print path:first-child{fill:rgba(21,38,74,.3);stroke:none}
+.print path:nth-child(2){stroke-width:1;stroke-dasharray:4 4}
+.print i{position:absolute;width:12px;height:12px;margin:-6px;border:2px solid var(--ink);border-radius:6px;background:#fff}
+.print span{position:absolute;right:8px;padding:0 8px;line-height:1.3}
+.print .over{transform:translateY(-100%)}
+
+/* ---------- Activity ---------- */
+
+
+.cut{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.late{animation:late .2s}  /* What is read at once does not flicker. */
+[class^=mark-]{display:inline-block;width:14px;height:14px;margin-right:10px;border:2px solid #c58a2e;background:#c58a2e;vertical-align:-1px}
+.mark-QQQ{border-color:#5f9ed6;background:none}
+.bars{display:grid;grid-template-columns:auto 1fr auto;margin-top:8px;font-weight:600;line-height:1.5rem;text-align:right}
+.bars>*{padding:6px 0 6px 16px}
+.bars>b{padding:0 16px 0 0;font-weight:inherit}
+.bars>.track{display:grid;padding:6px 0;background:linear-gradient(var(--edge) 0 0) var(--zero) 0/1px 100% no-repeat}
+.bars i{height:.75rem;margin:.375rem 0}
+.bars>.sum{border-top:1px solid var(--line);font-weight:700}
+
+/* ---------- Limits ---------- */
+.under{margin-left:52px}
+.under>.text{margin-left:-12px}
+
+/* ---------- Strategy ---------- */
+.body>.strat{max-width:none;margin-bottom:-24px}
+[data-k$="/rule"]>.foot{padding-top:8px}
+[data-k$="/rule"]>.step,[data-k$="/rule"]>.foot>*{max-width:1040px}
+.picks{display:flex;overflow-x:auto;margin:0 calc(0px - var(--r)) 0 calc(0px - var(--l));padding:4px var(--r) 4px var(--l);scroll-padding:0 var(--l);scroll-snap-type:x proximity}
+.picks::-webkit-scrollbar{display:none}
+.pick{flex:none;width:9.25rem;margin-right:8px;scroll-snap-align:start}
+.pick:last-child{margin-right:0}
+.tick.pick>span{display:block;height:100%;padding:6px 12px 9px;border:2px solid transparent;border-radius:16px;background:var(--c2);color:var(--ink);line-height:1.2}
+.tick.pick>:checked~span{border-color:var(--primary);background:var(--c3);color:var(--ink)}
+.pick b,.pick small{display:block;white-space:nowrap}
+.pick b{margin-top:2px;font-weight:650}
+.badge{position:absolute;top:10px;right:10px;width:22px;height:22px;padding:3px;border-radius:11px;background:var(--primary);color:var(--on-primary)}
+.badge .ic{display:block;width:16px;height:16px;stroke-width:3}
+.badge.only{background:var(--c4);color:var(--ink)}
+.badge.only .ic{stroke-width:2}
+.pick small .ic{display:inline-block;width:16px;height:16px;margin-left:6px;vertical-align:-3px}
+.sketch{display:block;width:calc(100% - 16px);height:auto;fill:none;stroke:var(--soft);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.sketch .g{stroke:var(--primary)}
+.sketch .a{stroke:none;fill:var(--edge);opacity:.3}
+.buys{fill:var(--primary);stroke:none}
+.sells{fill:var(--bg);stroke:var(--ink);stroke-width:2}
+.pick .sells{fill:var(--c2)}
+
+/* The evidence stands right under the picture; the picture alone stays in sight while the sliders scroll, over the full width. */
+.see{display:contents}
+.look{margin:0 calc(0px - var(--r)) 0 calc(0px - var(--l));padding:0 var(--r) 0 var(--l);background:var(--bg)}
+.moment{display:flex;align-items:center;margin:2px -12px 0}
+.moment>.btn{flex:none;padding:0}
+.now{flex:1;min-width:0;text-align:center}
+.now b{display:block;font-size:1.1875rem;font-weight:650;line-height:1.2}
+.tri{width:16px;height:15px;margin-right:8px;overflow:visible}
+#sheet .sells{fill:var(--c2)}
+.moment .back .ic{transform:rotate(180deg)}
+.plot{position:relative;height:var(--tall,250px);margin-top:4px;touch-action:pan-y;cursor:pointer}
+.plot svg{position:absolute;top:0;left:0;display:block;overflow:hidden;fill:none;stroke-linejoin:round;stroke-linecap:round}
+.plot.old>svg{opacity:.45}
+.plot text{fill:var(--ink);stroke:none;font-weight:650}
+.plot .halo{stroke:var(--bg);stroke-width:4px;paint-order:stroke;fill:var(--soft)}
+.plot .name{fill:var(--bg)}
+.plot .early{fill:var(--c3)}
+.plot .edge{stroke:var(--edge);stroke-width:1}
+.plot .open{stroke:var(--soft);stroke-width:2;stroke-dasharray:2 5}
+.plot .pale{opacity:.38}
+.plot .band{fill:var(--c4);opacity:.75}
+.plot .price{stroke:var(--soft);stroke-width:1.6}
+.plot .own{stroke:var(--primary);stroke-width:2.6}
+.plot .rule{stroke:var(--edge);stroke-width:1.4}
+.plot .sees{stroke:var(--ink);stroke-width:2}
+.plot .level{stroke:var(--ink);stroke-width:1.6;stroke-dasharray:2 5}
+.plot .gap{stroke:var(--bg);stroke-width:5}
+.plot .fund-TQQQ{fill:var(--primary)}
+.plot .fund-SQQQ{fill:var(--bg);stroke:var(--primary);stroke-width:1.6}
+.plot .fund-TQQQ~text{fill:var(--on-primary)}
+
+.look .scale{font-size:.9375rem;line-height:1.3;color:var(--soft)}
+.scale>:nth-child(2):nth-last-child(2){color:var(--ink);font-weight:600}
+.cap{margin-top:4px;line-height:1.3;color:var(--ink)}
+.day{display:flex;align-items:center}
+.day>:first-child{flex:1;min-width:0}
+.day .chips{flex-wrap:nowrap;margin:0 -4px;overflow-x:auto}
+.day .tick{flex:none;min-width:48px}
+.day .tick>span{flex:1;padding:2px 12px}
+.day .chips::-webkit-scrollbar{display:none}
+.day>.btn{flex:none;margin:0 -12px 0 4px}
+.set{display:flex;align-items:center;min-height:48px;line-height:1.2}
+.set label{flex:1;font-weight:600}
+.set .btn{margin-right:-12px}
+.slide .key{flex:none;width:24px;height:21px;margin-right:10px;fill:none;stroke:var(--ink);stroke-width:2;stroke-linecap:round}
+.key .band{fill:var(--c4);stroke:none}
+.key .level{stroke-dasharray:2 5}
+.move{display:flex}
+.exact{flex:none;display:flex;align-items:center;justify-content:flex-end;width:6.25rem;min-height:48px;margin-left:16px;padding:0 10px 0 6px;border-radius:8px 8px 0 0;box-shadow:inset 0 -1.5px var(--edge);background:var(--c3)}
+.exact input{flex:1;width:0;min-width:0;height:48px;min-width:48px;text-align:right;font-weight:650;outline:none}
+.exact i{margin-left:5px;color:var(--soft)}
+.exact:focus-within{box-shadow:inset 0 -3px var(--primary)}
+.glide{position:relative;flex:1;height:48px}
+.glide i{position:absolute;top:50%;left:calc(14px + (100% - 28px)*var(--at));width:4px;height:4px;margin:-2px;border-radius:2px;background:var(--bg);pointer-events:none}
+.glide i.off{background:var(--edge)}
+.glide i.home{top:4px;width:2px;height:8px;margin:0 -1px;border-radius:1px;background:var(--ink)}
+.glide input{position:absolute;top:0;left:0;width:100%;height:48px;margin:0;opacity:0;pointer-events:none;-webkit-appearance:none;appearance:none}
+.glide,.knob{touch-action:pan-y;cursor:pointer}
+.knob{position:absolute;top:0;left:calc(14px + (100% - 28px)*var(--at));width:48px;height:48px;margin-left:-24px;cursor:grab}
+.knob::before{content:"";box-sizing:border-box;position:absolute;top:10px;left:10px;width:28px;height:28px;border:5px solid var(--bg);border-radius:14px;background:var(--primary);box-shadow:0 0 0 2px var(--primary)}
+.glide::before{content:"";position:absolute;top:21px;right:0;left:0;height:6px;border-radius:3px;background:linear-gradient(var(--primary) 0 0) 0 0/calc(14px + (100% - 28px)*var(--at)) 100% no-repeat,var(--c4)}
+.glide input:focus~.knob::before{box-shadow:0 0 0 2px var(--primary),0 0 0 6px var(--ink)}
+.glide input:focus:not(:focus-visible)~.knob::before{box-shadow:0 0 0 2px var(--primary)}
+.slide .help{margin:4px 0 0;padding:0}
+.acts.stay{position:sticky;bottom:-16px;margin:8px calc(-1*var(--r)) -16px calc(-1*var(--l));padding:4px calc(var(--r) - 4px) 16px calc(var(--l) - 4px);background:var(--c2)}
+/* What gets the focus is not hidden by the header or by the picture that stays. */
+.pick,.pick input{scroll-margin-top:calc(var(--head) + var(--top) + 8px)}
+.tune input,.tune .btn,.past,.try .foot .btn{scroll-margin:calc(var(--head) + var(--top) + var(--stuck,0px) + 8px) 0 16px}
+[data-k$="/rule"] .foot .note{margin:0 0 8px}
+.on [data-k$="/rule"] .foot .btn{min-height:48px}
+.past{display:flex;align-items:center;width:100%;min-height:48px;margin-top:0;text-align:left;font-size:1rem;line-height:1.3;color:var(--soft)}
+.past span{flex:1}
+.past b{font-weight:650;color:var(--ink)}
+.past .ic{width:20px;height:20px;margin-left:12px}
+
+/* ---------- Large text ---------- */
+.big .under{margin-left:0}
+.big .row,.big .facts>div{flex-wrap:wrap}
+.big .cut{white-space:normal}
+.big .row .mid{flex-basis:60%}
+.big .row .end{flex-basis:100%;margin-left:0;text-align:left}
+.big .dot~.end{margin-left:52px}
+.big .facts dd{flex-grow:1}
+.big tr{display:flex;flex-wrap:wrap;justify-content:space-between;border-top:1px solid var(--line)}
+.big thead tr,.big th,.big td{border:0;padding:4px 0}
+.big tr>:first-child{flex-basis:100%}
+.big .two{grid-template-columns:minmax(0,1fr)}
+.big .seg,.big .chips{flex-direction:column}
+.big .seg .tick{margin:-1.5px 0 0}
+.big .seg .tick:first-child span{border-radius:20px 20px 0 0}
+.big .seg .tick:last-child span{border-radius:0 0 20px 20px}
+
+.big .picture{height:104px}
+.big .scale{justify-content:center;text-align:center}
+.big .scale>:first-child:nth-last-child(3),.big .scale>:last-child:nth-child(3){display:none}
+.big .foot{position:static}
+.big #nav a{min-height:80px}
+.big #stop{width:112px}
+/* At most three lines: the second text goes first, into a column that nobody sees. Its words stay in the name of the button. */
+.big #words span{display:flex;flex-flow:column wrap;max-height:86px;overflow:hidden}
+.big #words b,.big #words small{width:100%}
+
+.big .pick{width:auto;max-width:78vw}
+.big .sketch{width:124px}
+.big .pick b,.big .pick small,.big .now b{line-height:1.1}
+.big .move,.big .moment{flex-wrap:wrap;justify-content:space-between}
+.big .now{flex:1 0 100%;order:-1}
+.big .day{flex-wrap:wrap}
+.big .day .chips{flex-direction:row}
+.big .day>:first-child{flex:1 0 100%}
+.big .glide{flex:1 0 100%}
+.big #sheet .facts dt{flex:1 0 100%;max-width:100%;margin:0}
+.big .exact{width:7rem;margin-left:auto}
+
+/* ---------- Narrow, low, wide ---------- */
+@media (max-width:359px){
+  :root{--side:16px}
+
+  .big #words .ic,.big #words .ring{display:none}
 }
-@media (max-height:380px){html{scroll-padding:0 0 110px}#top{position:relative}.say{margin-bottom:20px}}
-@media (orientation:landscape) and (max-height:560px) and (min-width:480px){
-canvas{position:fixed;left:44%;width:56%;-webkit-mask:linear-gradient(90deg,transparent,#000 30%)}
-.print canvas{-webkit-mask:linear-gradient(90deg,transparent,#000 15px)}
-#labels span{position:fixed}
-html{background:var(--land)}
-#top::before{right:50%;background:linear-gradient(var(--land) 70%,transparent)}
-main,#sheet{width:46%}
-main section{padding-right:0}
-h1{zoom:.7}
-.scale{position:fixed;left:calc(44% + 40px);right:calc(var(--right) + 24px);bottom:calc(var(--bot) + 102px);margin:0;color:#fff}
-.scale :nth-child(2){margin-right:auto}
-.acts{gap:4px 16px}
-.slip{padding-inline:18px}
-.say,.print .say{margin-bottom:12px;padding:0;color:var(--ink)}
-.print .say :is(p,small){text-shadow:none}
-#sheet section[data-k]{margin-top:0;padding-top:4px}
+@media (max-width:399px){.card .acts>.btn:not(.text){margin-left:-32px}}  /* So that both buttons fit side by side. */
+@media (max-height:699px){
+  :root{--head:56px}
+  #session{min-height:56px;margin:0!important;padding:4px calc(8px + var(--right)) 4px calc(12px + var(--left));border-radius:0}
+  #session.paper{border-width:1.5px 0 0}
+  .sub.on #session{padding-bottom:calc(4px + var(--bot))}
+  .foot .btn{min-height:48px}
+  .picture{height:150px}
+  .facts.two>div{min-height:40px;padding-bottom:4px}
+  /* The approval must fit, also with the note about the night. */
+  .row+.facts.two{margin-top:-12px}
+  .risks{padding:8px 12px;font-size:.9375rem;line-height:1.25}
+  .sign .field,.sign .btn{margin-top:12px}
 }
-@media (max-height:240px){h1{zoom:.5}}
+@media (max-height:699px) and (max-width:699px){.picture.less{height:104px}}  /* So that the price at which it sells is in sight. */
+@media (max-height:639px){.picture.first{height:120px}}
+@media (max-height:479px){
+  .top,.tabs,.foot{position:static}
+  #sheet{height:100%;max-height:none!important;max-width:none;padding-top:var(--top);border-radius:0}
+}
+@media (max-height:479px) and (max-width:599px){
+  #nav a{min-height:48px;font-size:0}
+}
+@media (max-height:239px){#nav,.print span{display:none!important}}
+@media (min-width:600px){
+  :root{--l:var(--side);--under:var(--bot)!important}
+  :root.on{--under:0px!important}
+  body{grid-template:minmax(0,1fr) auto/calc(96px + var(--left)) minmax(0,1fr)}
+  #view,#sheet,#dialog,#snack{grid-column:2}
+  #nav{grid-area:1/1/-1/1;display:flex!important;flex-direction:column;padding:calc(8px + var(--top)) 0 calc(8px + var(--bot)) var(--left);overflow-y:auto}
+  #nav a{flex:none;min-height:72px}
+  #nav .rail{display:flex;margin-top:auto}
+  .top:not(.sub) .gear{display:none}
+  #session{grid-area:2/2;justify-self:center;width:calc(100% - 16px - var(--right));max-width:640px;margin:0 0 calc(8px + var(--bot))!important;padding:8px 8px 8px 12px!important;border-radius:16px}
+  #session.paper{border-width:1.5px}
+}
+@media (min-width:600px) and (max-height:479px){
+  body{grid-template-columns:calc(80px + var(--left)) minmax(0,1fr)}
+  #nav a{min-height:60px}
+  .foot .btn:first-child:nth-last-child(2),.foot .btn+.btn{display:inline-flex;width:calc(50% - 6px)}
+  .foot .btn+.btn{margin:0 0 0 12px}
+}
+@media (min-width:700px){
+  :root{--room:calc(50vw - 72px)}
+  .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);grid-gap:0 24px}
+  #sky{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 96px),transparent)}
+  .cols .picture{max-height:none;margin-top:12px}
+  .cols .group:first-child{margin-top:0}
+  .cols>div>.foot{position:static;margin-top:16px;padding:0}
+  /* A sheet stands beside its list instead of over it. */
+  .aside .body{padding-right:calc(50% + 16px)}
+  .aside #scrim{display:none}
+  .aside #sheet{place-self:stretch end;width:calc(50% - 8px);height:auto;max-height:none;margin-top:calc(var(--head) + var(--top));border-radius:28px 0 0 0;padding-top:0}
+  .aside .grip{visibility:hidden}
+}
+@media (min-width:1000px){:root{--l:max(24px,calc((100vw - 1136px)/2));--r:var(--l);--room:568px}}
 
-@media (prefers-reduced-motion:reduce){*,::before,::after{animation:none!important}}
+/* The page Strategy: headline, picture and times stay in sight while the sliders scroll, with large text only the picture. */
+@media (max-width:399px){.pick{width:8.75rem}.day .tick>span{padding:2px 4px}.now b{font-size:1.0625rem}}
+@media (min-height:560px) and (max-width:999px){
+  :root:not(.big) .look{position:sticky;top:calc(var(--head) + var(--top));z-index:1}
+  :root:not(.big) .look::after{content:"";position:absolute;top:100%;right:0;left:0;height:6px;background:linear-gradient(var(--bg),transparent);pointer-events:none}
+}
+@media (min-height:480px) and (max-width:999px){
+  .big .look{display:contents}
+  .big .plot{position:sticky;top:calc(var(--head) + var(--top));z-index:1;background:var(--bg);box-shadow:-24px 0 var(--bg),24px 0 var(--bg)}
+}
+@media (min-width:700px){
+  .slides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:0 32px}
+}
+/* A phone on its side: what is seen at the left, what is set at the right. */
+@media (min-width:700px) and (max-height:479px){
+  .pick{width:auto;max-width:none}
+  .tick.pick>span{display:grid;grid-template-columns:72px auto;grid-gap:0 12px;align-content:center;padding:5px 36px 6px 12px}
+  .pick .sketch{grid-row:1/3;width:72px}
+  .try{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);grid-gap:0 32px;align-items:start}
+  .see{display:block}
+  .look{margin:0;padding:0}
+  .slides{display:block}
+  .tune>.foot{margin-top:8px;padding:0}
+  .day .tick>span{padding:2px 9px}
+}
+@media (min-width:1000px){
+  .strat{display:grid;grid-template-columns:minmax(0,19rem) minmax(0,1fr);grid-gap:0 40px;align-items:start}
+  .picks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:8px;overflow:visible;margin:0;padding:0}
+  .pick{width:auto;margin:0}
+  .strat>.try{position:sticky;top:calc(var(--head) + var(--top))}
+  .moment{margin-top:0}
+  .see{display:block}
+  .look{margin:0;padding:0}
+  .tune>.foot{position:static;margin-top:8px;padding:0}
+}
+
+@keyframes turn{to{transform:rotate(360deg)}}
+@keyframes rise{from{transform:translateY(100%)}}
+@keyframes late{from,to{opacity:0}}
+@keyframes come{from{transform:translateX(16px)}}
+.moved #page>section{animation:come .2s cubic-bezier(.2,0,0,1)}
+@media (prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important}}

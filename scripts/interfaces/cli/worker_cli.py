@@ -9,6 +9,7 @@ from pathlib import Path
 
 from grande_alpha.configuration.config import data_dir
 from grande_alpha.execution.candidate_profile import candidate_template, check_live_rule
+from grande_alpha.execution.session_worker import EXIT_ANSWER_SECONDS
 from grande_alpha.execution.situation import ALONE
 from grande_alpha.execution.worker_control import MAX_POLL_SECONDS, MIN_POLL_SECONDS
 from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError, WorkerNotRunning
@@ -20,7 +21,7 @@ from grande_alpha.execution.worker_status import (
     saved_live_session,
     stop_existing_worker,
 )
-from grande_alpha.strategy.registry import load_strategy
+from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, load_strategy
 
 POLL_HELP = f"Seconds between checks, {MIN_POLL_SECONDS} to {MAX_POLL_SECONDS} (default 5)"
 
@@ -140,12 +141,9 @@ def _show_status(status: dict) -> None:
 
 
 def command_candidate_template(args) -> int:
-    document = candidate_template()
-    if args.strategy_file:
-        strategy = load_strategy(args.strategy_file)
-        check_live_rule(strategy)
-        document["strategy"] = strategy.as_dict()
-    _show(document)
+    strategy = load_strategy(args.strategy_file) if args.strategy_file else DEFAULT_LIVE_STRATEGY
+    check_live_rule(strategy)
+    _show(candidate_template(strategy))
     return 0
 
 
@@ -256,9 +254,11 @@ def command_worker_control(args) -> int:
         _approval("Revoke the exact account authorization and stop the worker.", phrase)
         _show(client.request("revoke", {"phrase": phrase}))
         return 0
-    if operation in {"recovery-ack", "shutdown"}:
-        mapped = "recovery_ack" if operation == "recovery-ack" else "shutdown"
-        _show(_client(launch=False).request(mapped, {}))
+    if operation == "recovery-ack":
+        _show(_client(launch=False).request("recovery_ack", {}))
+        return 0
+    if operation == "shutdown":
+        _show(_client(launch=False).request("shutdown", {}, timeout_seconds=EXIT_ANSWER_SECONDS))
         return 0
     raise ValueError("Unsupported worker command")
 

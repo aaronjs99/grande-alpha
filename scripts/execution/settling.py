@@ -20,12 +20,16 @@ from grande_alpha.broker.base import (
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.order_models import BrokerOrder
 from grande_alpha.execution.equity_execution import without_cash_funds
+from grande_alpha.execution.equity_ledger import TicketDiffers, for_the_night, other_terms
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
 
 # The broker's order list may trail an attempt that did arrive.
 MINIMUM_AGE = timedelta(minutes=1)
 # "On error, the order was NOT placed", says Robinhood's own guide. The lists then only confirm it, and a due sale waits meanwhile.
 REFUSED_AGE = timedelta(seconds=15)
+# An order of the day fills at once, so the holdings show it, too. One of the night may rest for hours and is seen in the order
+# list alone. Taken for absent too early, it would rest there beside the next order, so the list gets longer to show it.
+NIGHT_AGE = timedelta(minutes=15)
 # An order the broker accepted may only be listed late; a day order can no longer fill after this.
 ACCEPTED_AGE = timedelta(days=1)
 # How far this computer's clock may run ahead of the broker's when a finished order
@@ -38,7 +42,7 @@ LATE_FILL = timedelta(hours=1)  # For so long, shares that appear may be those o
 # Minutes until the next order of that side, after the first, the second and every further failure in a row.
 FAILURE_WAITS = {"buy": (5, 15, 60), "sell": (1, 2, 5)}
 FAILURES_COUNT = timedelta(hours=12)  # A failure of an earlier session day says nothing about today.
-HINT = "; stop trading, then see 'session resolve-order'"
+HINT = ". Choose Resolve the order"
 # States of a request for the owner's yes that decide nothing. They hold an order back for a time, never for good.
 APPROVAL_DOUBTS = {
     "unreadable": "Robinhood's list of approvals could not be read",
@@ -65,32 +69,48 @@ def _same_amount(ticket: dict, dollars: float | None, quantity: float | None) ->
     return theirs is not None and math.isclose(ours, theirs, rel_tol=1e-9, abs_tol=1e-8)
 
 
-def _order_amount(ticket: dict, order: BrokerOrder) -> bool:
-    """A list that leaves the dollars out still tells what was paid. Shares are rounded, so that comes close and no more."""
+def _fits(ticket: dict, order: BrokerOrder) -> bool:
+    """Whether an order says what was sent, as far as the list tells it. A list that leaves the dollars out still tells what was
+    paid. Shares are rounded, so that comes close and no more."""
+    if (order.symbol, order.side) != (ticket["symbol"], ticket["side"]) or other_terms(ticket, order, known=True):
+        return False
     if ticket["dollar_amount"] is not None and order.dollar_amount is None and order.cumulative_quantity and order.average_price:
         return math.isclose(ticket["dollar_amount"], order.cumulative_quantity * order.average_price, rel_tol=1e-2)
     return _same_amount(ticket, order.dollar_amount, order.quantity)
 
 
+def listing_age(ticket: dict) -> timedelta:
+    """How long after its sending an order may still be missing in Robinhood's list although it arrived."""
+    return REFUSED_AGE if ticket["refused"] else NIGHT_AGE if for_the_night(ticket) else MINIMUM_AGE
+
+
+def named(ticket: dict, order: BrokerOrder, known: dict[str, str]) -> bool:
+    """Whether Robinhood lists an order under the number of this ticket, or under a reference that belongs to it."""
+    return order.order_id == ticket["order_id"] or known.get(str(order.raw.get("ref_id"))) == ticket["ref"]
+
+
 def own_order(ticket: dict, orders: list[BrokerOrder], ledger, account: str) -> BrokerOrder | None:
-    """The one order that is this ticket: by our reference, by the id of its approval, or as the only one of its kind.
+    """The one order that is this ticket: by its number once that is known, otherwise by our reference, by the id of its
+    approval, or as the only one of its kind.
 
     Robinhood places an order under the id of an approval, also of one that it gives itself, and a lost answer never told us
     that id. An order that an agent made at that moment, with the same amount to the cent, and that no other ticket of ours
     claims, is then the one that was sent. The owner's own order is none that an agent made.
     """
+    if ticket["order_id"] is not None:
+        return next((order for order in orders if order.order_id == ticket["order_id"]), None)
     known, bound, sent = ledger.references(account), ledger.bound_order_ids(account), datetime.fromisoformat(ticket["submitted_at"])
     free = [order for order in orders if order.order_id not in bound]
-    named = [order for order in free if known.get(str(order.raw.get("ref_id"))) == ticket["ref"]]
-    alike = named or [
-        order for order in free if str(order.raw.get("ref_id")) not in known
-        and (order.symbol, order.side) == (ticket["symbol"], ticket["side"])
-        and (order.raw.get("agent_initiated") is True or order.raw.get("placed_agent") == "agentic")
-        and order.created_at is not None and sent - CREATED_BEFORE <= order.created_at <= sent + CREATED_AFTER]
+    ours = [order for order in free if named(ticket, order, known)]
+    if ours and for_the_night(ticket):  # Whatever its terms and its number are, it has to be cancelled, so it is taken over.
+        ours = [order for order in ours if (order.symbol, order.side) == (ticket["symbol"], ticket["side"])]
+        return min(ours, key=order_is_terminal, default=None)
     # Named or not, an order over another amount is not the one that was sent.
-    fitting = [order for order in alike if (order.symbol, order.side) == (ticket["symbol"], ticket["side"])
-               and _order_amount(ticket, order)]
-    return fitting[0] if len(fitting) == 1 and len(named) <= 1 else None
+    fitting = [order for order in ours or free if _fits(ticket, order) and (ours or (
+        str(order.raw.get("ref_id")) not in known
+        and (order.raw.get("agent_initiated") is True or order.raw.get("placed_agent") == "agentic")
+        and order.created_at is not None and sent - CREATED_BEFORE <= order.created_at <= sent + CREATED_AFTER))]
+    return fitting[0] if len(fitting) == 1 and len(ours) <= 1 else None
 
 
 def offered_order(ticket: dict, orders: list[BrokerOrder], positions: list, ledger, account: str) -> BrokerOrder | None:
@@ -102,8 +122,7 @@ def offered_order(ticket: dict, orders: list[BrokerOrder], positions: list, ledg
     known, bound = ledger.references(account), ledger.bound_order_ids(account)
     since = datetime.fromisoformat(ticket["submitted_at"]) - CLOCK_SKEW
     fitting = [order for order in orders if order.order_id not in bound and known.get(str(order.raw.get("ref_id")), ticket["ref"]) == ticket["ref"]
-               and (order.symbol, order.side) == (ticket["symbol"], ticket["side"]) and _order_amount(ticket, order)
-               and order.created_at is not None and order.created_at >= since]
+               and _fits(ticket, order) and order.created_at is not None and order.created_at >= since]
     if len(fitting) != 1 or ticket["order_id"] is not None:
         return None
     filled = (fitting[0].cumulative_quantity or 0) * (1 if ticket["side"] == "buy" else -1)
@@ -237,17 +256,24 @@ class Settling:
             self.ledger.note_unanswered(ref, unclear=1)
             raise LocalBrokerError(f"Order to {ticket['side']} {ticket['symbol']}: {reasons[0]}{HINT}")
         self._unclear = None
-        pause = REFUSED_AGE if ticket["refused"] else MINIMUM_AGE
+        # Declined, it never went to the market, so no list can still be late with it.
+        age = MINIMUM_AGE if found.approval in {"declined", "expired"} else listing_age(ticket)
+        out_for = asked - self.out_since(ref, datetime.fromisoformat(ticket["submitted_at"]))
+        pause = min(age, MINIMUM_AGE)
         if self._absent is None:
-            if asked - (self._held or datetime.fromisoformat(ticket["submitted_at"])) >= pause:
+            if out_for >= pause:
                 self._absent = asked
-        elif asked - self._absent >= pause:
+        elif asked - self._absent >= pause and out_for >= age:
             with self.audit.transaction():
                 self.ledger.resolve_absent(self.account, ref, failed_at=utc_now())
                 self.audit.receipt("mixed_order_absent", "An order without an answer never reached Robinhood",
                                    {"ref": ref, "orders_checked": found.orders, "positions_checked": found.positions}, "warning")
             return None
         return self._told("SETTLING", ticket)
+
+    def out_since(self, ref: str, submitted_at: datetime) -> datetime:
+        """From when on an order could be at the market: since it was sent, or since it last waited for the owner's yes."""
+        return self._held if ref == self._ref and self._held else submitted_at
 
     def failures(self) -> dict | None:
         """How many orders in a row Robinhood did not take, why not the last one, and when the next may go out: "buy", or the symbol to sell.
@@ -266,12 +292,18 @@ class Settling:
         return {"status": status, "submitted": False, "reasons": [f"{ticket['symbol']} {ticket['side']}"]}
 
     def _bind(self, ref: str, order: BrokerOrder) -> bool:
+        differs = None
         try:
             with self.audit.transaction():
-                self.ledger.observe(self.account, ref, order, observed_at=utc_now(), ours=True)
+                try:
+                    self.ledger.observe(self.account, ref, order, observed_at=utc_now(), ours=True)
+                except TicketDiffers as error:  # Its number is recorded, and must stay so, for it to be cancelled.
+                    differs = error
                 self.audit.receipt("mixed_order_found", "An order without an answer was found at Robinhood", {"ref": ref}, "warning")
         except ValueError:  # Its executions contradict each other, or do not fit what was sent.
             return False
+        if differs is not None:
+            raise differs
         return True
 
     def take_back(self, orders: list[BrokerOrder], differing: dict[str, float]) -> bool:
@@ -281,8 +313,8 @@ class Settling:
         for ticket in self.ledger.unresolved_tickets(self.account, ("resolved_absent",)):
             age = now - datetime.fromisoformat(ticket["submitted_at"])
             more = differing.get(ticket["symbol"], 0) * (1 if ticket["side"] == "buy" else -1)
-            if age < ACCEPTED_AGE and own_order(ticket, orders, self.ledger, self.account) is not None or age < LATE_FILL and more > 0:
-                if not self.ledger.unresolved(self.account):  # Otherwise that one ends first: only one can be unsettled.
-                    self.ledger.reopen_absent(self.account, ticket["ref"])
+            late = ACCEPTED_AGE if for_the_night(ticket) else LATE_FILL  # One of the night may fill at any hour of its day.
+            if age < ACCEPTED_AGE and own_order(ticket, orders, self.ledger, self.account) is not None or age < late and more > 0:
+                self.ledger.reopen(ticket["ref"])  # Not while another one is unsettled: that one ends first.
                 return True
         return False

@@ -4,8 +4,8 @@ The Android shell passes each request of its page to `PhoneApp.answer`. Names th
 here: `app_now` with what the worker says and what that means, the others from this phone's files. Every other name goes to
 the worker unchanged, over the same local channel that the desktop uses. The shell itself answers what only Android knows,
 such as battery and notification settings. In return it offers `serve`, `show`, `alert` and `rest` for Android's visible
-service and its notifications, `hindrance` for a setting of Android that no live session may run under, and `read`, `write`
-and `remove` for the encrypted store.
+service and its notifications, of which an alert may also come without a sound, `hindrance` for a setting of Android that no live
+session may run under, and `read`, `write` and `remove` for the encrypted store.
 
 Robinhood refuses its sign-in page on a phone and asks for the browser of a PC. So the owner sends the link there, signs in, and
 brings back the address at which that browser ends. Only this phone can use it, once: the secret that belongs to it never leaves.
@@ -38,33 +38,47 @@ import keyring.errors
 
 from grande_alpha.broker.base import LocalBrokerError
 from grande_alpha.broker.oauth import CALLBACK_PORT, SIGN_IN_SECONDS, forget_sign_in
-from grande_alpha.configuration.atomic_files import write_text_atomic
 from grande_alpha.configuration.json_inputs import load_json
 from grande_alpha.data.earnings_feed import EarningsObservationStore
 from grande_alpha.domain.clock import utc_now
+from grande_alpha.domain.policy import market_stretch
 from grande_alpha.execution.candidate_profile import (
+    AMOUNT_PRESETS,
     SESSION_FIELDS,
-    candidate_template,
+    app_settings,
     check_candidate_entries,
     check_candidate_shape,
     example_candidate,
+    first_candidate,
+    keep_app_settings,
     save_candidate_document,
     validate_candidate,
+    wanted_night,
+    with_night,
 )
 from grande_alpha.execution.check_words import said, why
-from grande_alpha.execution.day_records import blank_day, day_began, loss_stop, open_records, read_day
+from grande_alpha.execution.day_records import (
+    blank_day,
+    loss_stop,
+    older_orders,
+    open_records,
+    read_day,
+    shown_since,
+)
+from grande_alpha.execution.session_worker import EXIT_ANSWER_SECONDS
 from grande_alpha.execution.situation import (
     CHECK_GAP,
-    FIRST_CHECK,
     Trouble,
-    clock,
     end_trouble,
+    filled_trouble,
     find_troubles,
     holdings,
-    instant,
+    situation,
+    trades_night,
 )
+from grande_alpha.execution.strategy_look import look, recorded_days
 from grande_alpha.execution.worker_control import check_poll
-from grande_alpha.execution.worker_ipc import LocalControlClient
+from grande_alpha.execution.worker_ipc import CONNECTION_LOST, LocalControlClient
 from grande_alpha.execution.worker_process import keep_log, launch_worker, run_worker
 from grande_alpha.execution.worker_status import (
     disconnected_worker_status,
@@ -72,18 +86,27 @@ from grande_alpha.execution.worker_status import (
     session_end,
     stop_existing_worker,
 )
-from grande_alpha.interfaces.phone_view import for_phone, rules, view
+from grande_alpha.interfaces.phone_view import for_phone, least_confidence, rules, view
+from grande_alpha.strategy.choices import ORDER, values
+from grande_alpha.strategy.registry import parse_strategy
 
 LAUNCHING = {"connect", "research_paper_start", "revoke", "recovery_ack", "resolve_order"}  # All that needs no session.
 STARTING, ENDING = {"start", "app_resume"}, {"stop", "shutdown", "revoke", "app_stop_fallback"}
 EXIT_SECONDS = 15
 WATCH_SECONDS = 5
+BREATH = .02  # Seconds between two positions of a rule, in which a running session gets its turn.
 LATE = 10  # Seconds. One late answer of the engine is no trouble yet.
 # How many minutes a trouble lasts before the owner is called, the worst first. An order counts as open after its first minute,
 # and missing prices are a trouble only after five.
 ALARMS = {"approve": 1, "open": 4, "failing": 0, "sell": 0, "loss": 0, "checks": 0, "broker": 0, "prices": 0, "clock": 2, "refused": 0}
+# Of these troubles and that of a night order only two wake the owner in the night market. The others are judged afresh at the opening.
+NIGHT_ALARMS = {"loss", "cancel"}
+NOT_CANCELLED = Trouble("cancel", "Night order may be open", "It was not cancelled within 10 minutes",
+                        text="It can still fill. Cancel it in the Robinhood app.")
 IDLE_EXIT = 1800  # Seconds. A connection that nobody uses should not keep the phone awake.
-SECONDS = {"status": 3, "stop": 8, "connect": SIGN_IN_SECONDS, "review": 300, "resolve_order": 90}
+SECONDS = {"status": 3, "stop": 8, "connect": SIGN_IN_SECONDS, "review": 300, "resolve_order": 90, "shutdown": EXIT_ANSWER_SECONDS}
+
+
 def _elapsed() -> float:
     """Seconds on a clock that nobody can set and that, where the system has one, also counts sleep."""
     return time.clock_gettime(time.CLOCK_BOOTTIME) if hasattr(time, "CLOCK_BOOTTIME") else time.monotonic()
@@ -174,6 +197,11 @@ def _plain(value: Any) -> Any:
     raise TypeError(f"{type(value).__name__} is not an answer")
 
 
+def _explained(orders: list[dict]) -> list[dict]:
+    """Each order with its reasons in words."""
+    return [order | {"reasons": why(order["reasons"])} for order in orders]
+
+
 class _Watch(threading.Thread):
     """Keep the notification true, record the checks for the day's line, and call the owner when it matters."""
 
@@ -184,10 +212,18 @@ class _Watch(threading.Thread):
         self.troubles: dict[str, tuple[float | None, Trouble]] = {}  # When each one began, or None once the owner was told.
         self.refused = 0.0  # When Robinhood last refused an order.
         self.approval: dict | None = None  # When the approval of the running session begins and ends.
+        self.nights = False  # Whether that session trades in the night market, as last known. As long as nobody knows, every alarm rings.
+        self.untold: Trouble | None = None  # The end of a session that came without a sound in the night and rings at the opening.
+        self.left: list[str] | None = None  # What was held when a session left an order open. None: it left none.
         self.known: set[str] = set()  # The times of the orders and loss stops that are no news to the owner.
         with suppress(Exception):  # Damaged records must not keep the watch from starting.
             day = app.app_day()
             self.known = {past["at"] for past in (*day["orders"], day["loss"]) if past}
+
+    @property
+    def night(self) -> bool:
+        """Whether it is night for that session at this moment, so that hardly anything may ring."""
+        return market_stretch(utc_now(), self.nights)[0].kind == "night"
 
     def run(self) -> None:
         try:
@@ -198,7 +234,9 @@ class _Watch(threading.Thread):
                     logging.exception("The watch over the worker missed a round")
                 self.worker.join(WATCH_SECONDS)
             if self.status.get("running") and not self.app.ended:  # It did not get as far as telling how the session ended.
-                self.call(self.away(absent=True)["interrupted"])
+                self.untold = self.away(absent=True)["interrupted"]
+            if self.untold and not self.app.ended:  # Nobody is left who could tell it at the opening.
+                self.call(self.untold)
         finally:
             self.shell.rest()
 
@@ -217,55 +255,73 @@ class _Watch(threading.Thread):
                 found = self.away(absent=False)
                 for key in ("silent", "saved"):
                     self.trouble(key, found.get(key), minutes=1)
-                self.shell.show(*self.headline())
+            if before:
+                self.tell_moment(self.app.unanswered())
             return
         for key in ("silent", "saved"):
             self.trouble(key, None)
         cycle, running = status["last_cycle"], status["running"]
         checked = cycle.get("at") != (before.get("last_cycle") or {}).get("at")
         if running:
+            self.left = None
             self.find_troubles(status)
         else:
-            self.troubles.clear()
+            for key in (*ALARMS, "android"):
+                self.trouble(key, None)
             self.approval = None
             # A session may also begin and end between two looks. Then only its reason tells of it.
             if (before.get("running") or session_end(status) not in {"", session_end(before)}) and status["phase"] != "Stopped" and not self.app.ended:
-                self.call(end_trouble(status, holdings(status, before)))
-        self.shell.show(*self.headline())
+                self.tell_end(end_trouble(status, holdings(status, before), utc_now()), status)
+            self.tell_left(status)
+        if self.app.ended or not session_end(status):  # The owner has done something since, so he knows.
+            self.untold = None
+        elif self.untold and not self.night:
+            self.call(self.untold)
+            self.untold = None
         self.tell_orders(cycle.get("order"))
         if running and checked and "at" in cycle:
             self.app.record_check(cycle)
-        if running or (status["research"] or {}).get("running"):
+        if running or (status["research"] or {}).get("running") or status.get("night_order"):  # The engine still looks after that order.
             self.app.used = _elapsed()
-        elif _elapsed() - self.app.used > IDLE_EXIT:
-            self.app.client.request("shutdown", {}, timeout_seconds=30)
+        elif _elapsed() - self.app.used > IDLE_EXIT and not self.untold:
+            self.app.client.request("shutdown", {}, timeout_seconds=EXIT_ANSWER_SECONDS)
+        self.tell_moment(status)  # Last, so that a failure here holds up no alarm.
 
-    def headline(self) -> tuple[str, str, bool]:
-        """The standing notification: the kind of moment in the page's words, one quiet line, and whether real money is at work."""
-        status = self.status
-        if status["running"]:
-            told = {key: trouble for key, (since, trouble) in self.troubles.items() if since is None}
-            state = next((told[key].words for key in ("silent", "saved", *ALARMS, "android") if key in told), status["phase"])
-            title = "Live" if state in {"Running", "Connected", "Idle"} else f"Live. {for_phone(state)}"
-            if not (at := instant(status["last_cycle"].get("at"))):
-                if status["phase"] == "Waiting for market":
-                    return title, "", True
-                return title, "First check is running" if self.app.unchecked() < FIRST_CHECK else "No check yet", True
-            at = at.astimezone()
-            return title, f"Last check {clock(at)}" + ("" if at.date() == utc_now().astimezone().date() else f" on {at:%A}"), True
-        if ((status["research"] or {}).get("paper") or {}).get("active"):
-            return "Paper", "Play money", False
-        for worst in find_troubles(status, {}, None, holdings(status, {}), now=utc_now()):
-            return worst.words, worst.line, False
-        return "Not trading", "Connected to Robinhood" if status["connected"] else "", False
+    def tell_moment(self, status: dict) -> None:
+        """The lasting notification has the two lines of the page's bar. Without a bar nothing runs, and it says what the page says."""
+        found = self.app.moment(status)
+        told = found["told"]
+        order, bar = told["night_order"], told["bar"]
+        # The status knows it also of another account than that of the day. Where neither can be read, nobody knows, and that ends no count.
+        open_order = status.get("night_order") or order and order["state"] != "waiting"
+        if open_order or not found["day"]["unread"]:
+            self.trouble("cancel", NOT_CANCELLED if open_order else None, minutes=10)
+        lines = (bar["line1"], bar["line2"]) if bar else (told["words"], ". ".join(told["lines"]))
+        self.shell.show(*map(for_phone, lines), bool(bar) and not bar["play"])
 
-    def call(self, trouble: Trouble) -> None:
+    def tell_end(self, trouble: Trouble, status: dict) -> None:
+        """A session has ended without STOP. At night only a lost connection that leaves nothing in the records waits for the opening. After any
+        other end something may be at Robinhood that the records do not have, or a new approval is needed."""
+        quiet = self.night and status["error"] == CONNECTION_LOST and not situation(status, now=utc_now()).left
+        self.untold = trouble if quiet else None
+        self.call(trouble, quiet=quiet)
+
+    def tell_left(self, status: dict) -> None:
+        """An order that a session left open may still fill, and that changes what is held without a session that would tell."""
+        if status.get("order_unresolved"):
+            self.left = status.get("held") if self.left is None else self.left
+        else:
+            if self.left not in (None, status.get("held")):
+                self.call(filled_trouble(holdings(status, {})), quiet=self.night)
+            self.left = None
+
+    def call(self, trouble: Trouble, *, quiet: bool = False) -> None:
         line = f"{trouble.line[:1].upper()}{trouble.line[1:]}."
-        self.shell.alert(for_phone(trouble.words), for_phone(f"{line} {trouble.text}".strip()))
+        self.shell.alert(for_phone(trouble.words), for_phone(f"{line} {trouble.text}".strip()), quiet)
 
     def trouble(self, key: str, trouble: Trouble | None, *, minutes: int = 0) -> None:
         """Tell the owner once, when it has lasted that long. Without a trouble it is over."""
-        if trouble is None:
+        if trouble is None or self.night and key not in NIGHT_ALARMS:
             self.troubles.pop(key, None)
             return
         since = self.troubles.get(key, (_elapsed(), trouble))[0]
@@ -276,18 +332,24 @@ class _Watch(threading.Thread):
             self.call(trouble)
 
     def find_troubles(self, status: dict) -> None:
-        cycle, loss, unread = status["last_cycle"], None, False
+        cycle, loss, held, unread = status["last_cycle"], None, None, False
         try:
             with open_records(self.app.directory) as db:
                 loss = loss_stop(db, status["account"])
-            self.approval = self.approval or read_day(self.app.directory)["approval"]
         except sqlite3.Error:
             unread = True
+        news = loss and loss["today"] and loss["at"] not in self.known
+        if not self.approval or news and "loss" not in self.troubles:  # The alarm of a loss stop says whether what is held can be sold now.
+            with suppress(sqlite3.Error):
+                day = read_day(self.app.directory)
+                self.approval, held = day["approval"], day["held"]
+        if (nights := trades_night(status, {"approval": self.approval})) is not None:
+            self.nights = nights
         found = {trouble.key: trouble for trouble in find_troubles(
-            status, {}, {"loss": loss, "approval": self.approval}, holdings(status, {}), now=utc_now(), unchecked=self.app.unchecked())}
+            status, {}, {"loss": loss, "approval": self.approval, "held": held}, holdings(status, {}), now=utc_now(), unchecked=self.app.unchecked())}
         if status["phase"] != "Running":  # What the last check found is no news while nothing is checked.
             found = {key: trouble for key, trouble in found.items() if key in {"loss", "broker"}}
-        if not loss or not loss["today"] or loss["at"] in self.known:
+        if not news:
             found.pop("loss", None)
         if hindrance := self.shell.hindrance():
             hindrance = Trouble("android", "Android holds GRANDE back", hindrance.rstrip("."))
@@ -318,14 +380,13 @@ class _Watch(threading.Thread):
         orders = [f"{order['side']} {order['symbol']}, about ${order['dollars']:,.2f}" for order in sent] or [last["text"]]
         text = "; ".join(orders)
         self.shell.alert("Order sent" if len(orders) == 1 else f"{len(orders)} orders sent",
-                         f"{text[:1].upper()}{text[1:]}. Check the fill in the Robinhood app.")
+                         f"{text[:1].upper()}{text[1:]}. Check the fill in the Robinhood app.", self.night)
 
 
 class PhoneApp:
     def __init__(self, directory: Path, shell: Any) -> None:
         self.directory, self.shell = Path(directory), shell
         self.candidate = self.directory / "session-candidate.json"
-        self.settings = self.directory / "phone.json"
         self.client = LocalControlClient(self.directory)
         self.used = _elapsed()  # The last request of the page, or the last moment of a run.
         self.ended = False  # The owner has ended trading himself, so its end is no alarm.
@@ -337,6 +398,7 @@ class PhoneApp:
         self.seen: datetime | None = None
         self._answered, self._check, self._checked = 0.0, "", 0.0
         self._launching = threading.Lock()
+        self.looking, self.asked = threading.Lock(), 0  # One picture at a time, and the number of the newest question.
         self._quiet = False  # An engine that has not answered yet or has confirmed its end trades nothing.
 
     def prepare(self) -> None:
@@ -473,14 +535,22 @@ class PhoneApp:
         try:
             status = self.look()
         except Exception:
-            late = self.last and not self.stopped and self.working() and _elapsed() - self._answered < LATE
-            status = self.last if late else disconnected_worker_status(self.directory, absent=not self.working() or self._quiet)
+            status = self.unanswered()
+        return self.moment(status, device) | {"sign_in": self.sign_in}
+
+    def unanswered(self) -> dict:
+        """What to go by without a new answer: the last one while the engine is only late, else what is saved."""
+        late = self.last and not self.stopped and self.working() and _elapsed() - self._answered < LATE
+        return self.last if late else disconnected_worker_status(self.directory, absent=not self.working() or self._quiet)
+
+    def moment(self, status: dict, device: dict | None = None) -> dict:
+        """The status, the day and what both mean, for the page and for the lasting notification."""
         try:
-            day = self.app_day() | {"unread": ""}
+            day = self.app_day(trades_night(status, None)) | {"unread": ""}
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:  # What the engine does is told also without them.
             day = blank_day() | {"unread": _reason(error) or type(error).__name__}
         return view(status, self.last, day, device or {}, now=utc_now(), stopped=self.stopped and self.working(), seen=self.seen,
-                    unchecked=self.unchecked() if status["running"] else 0) | {"sign_in": self.sign_in}
+                    unchecked=self.unchecked() if status["running"] else 0)
 
     def app_signed_in(self, address: str) -> dict:
         """Take the address at which the PC's browser ended to the server that waits for it here, and wait for the connection."""
@@ -515,24 +585,49 @@ class PhoneApp:
         return {"candidate_path": str(self.candidate), "authorization_path": str(self.directory / "mixed-authorization.json"),
                 "earnings_database": str(self.directory / "earnings.db")}
 
-    def app_setup_read(self) -> dict:
+    def _setup(self) -> tuple[dict, bool, dict, bool]:
+        """The setup as a form shows it, whether a session uses it, the setup as it was saved, and whether that file was damaged."""
         damaged = False
         try:
-            document = load_json(self.candidate, max_bytes=65_536) if self.candidate.is_file() else candidate_template()
-            check_candidate_shape(document)
+            saved = load_json(self.candidate, max_bytes=65_536) if self.candidate.is_file() else first_candidate()
+            check_candidate_shape(saved)
         except (OSError, ValueError):  # The owner sets his limits again, and saving replaces the file.
-            document, damaged = candidate_template(), True
-        poll_seconds = 5
-        with suppress(OSError, ValueError):
-            poll_seconds = load_json(self.settings, max_bytes=4_096)["poll_seconds"]
+            saved, damaged = first_candidate(), True
+        running = True
+        with suppress(RuntimeError):  # Without its records nobody knows whether a session still uses these limits.
+            running = saved_live_session(self.directory)["running"]
+        return saved if running else with_night(saved), running, saved, damaged
+
+    def app_setup_read(self) -> dict:
+        document, _running, saved, damaged = self._setup()
         try:
-            ready = check_candidate_entries(document)
+            # A night that only the form adds has to be saved before it can be approved.
+            ready = check_candidate_entries(document) and document["scope"].get("night", False) is saved["scope"].get("night", False)
         except (TypeError, ValueError):
             ready = False
-        return {"document": document, "poll_seconds": poll_seconds, "ready": ready, "damaged": damaged, "strategies": rules(),
-                "example": example_candidate(), **self._paths()}
+        return {"document": document, "poll_seconds": app_settings(self.directory)["poll_seconds"], "night": wanted_night(self.directory, document), "ready": ready, "damaged": damaged, "strategies": rules(document), "order": ORDER,
+                "amount_presets": AMOUNT_PRESETS, "example": example_candidate(), **self._paths()}
 
-    def app_setup_save(self, document: dict, poll_seconds: float) -> dict:
+    def app_strategy_days(self) -> dict:
+        """The days whose prices GRANDE recorded, the newest first. Without one the page asks for the day "example"."""
+        return {"days": recorded_days(self.directory, self._setup()[1])}
+
+    def app_strategy_look(self, name: str, day: str, mode: str, positions: list, ticket: int, prices: bool = False, rule: dict | None = None, night: bool | None = None) -> dict:
+        """The moments of a rule on one day. Each question has its own number, and a newer one ends the work on those before it."""
+        self.asked = ticket
+
+        def going() -> bool:
+            time.sleep(BREATH)
+            return self.asked == ticket
+
+        with self.looking:  # A page that moves on asks again before the last answer is there.
+            if self.asked != ticket:
+                return {"dropped": True}
+            _form, running, saved, _damaged = self._setup()
+            return look(self.directory, name, day, mode, positions, document=saved, running=running, night=night, prices=prices, rule=rule, going=going)
+
+    def app_setup_save(self, document: dict, poll_seconds: float, night: bool | None = None) -> dict:
+        """`night` is the owner's own choice where the rule cannot follow it."""
         if saved_live_session(self.directory)["running"]:  # Resume compares this file with what was approved.
             raise RuntimeError("Not saved. A session still uses these limits, press STOP first")
         for key, label, kind in sorted(SESSION_FIELDS, key=lambda field: field[2] == "time"):  # The order on the page.
@@ -548,27 +643,33 @@ class PhoneApp:
         _, _, _, profile = validate_candidate(document)
         profile.check_poll(poll_seconds)
         save_candidate_document(self.candidate, document, overwrite=True)
-        write_text_atomic(self.settings, json.dumps({"poll_seconds": poll_seconds}), overwrite=True)
+        keep_app_settings(self.directory, poll_seconds=poll_seconds, night=document["scope"].get("night", False) if night is None else night)
         paths = self._paths()
         EarningsObservationStore(Path(paths["earnings_database"])).close()  # Review asks for it, also without a report.
         return {"ready": True, "damaged": False, "poll_seconds": poll_seconds, **paths}
 
-    def app_day(self) -> dict:
-        day = read_day(self.directory)
+    def app_day(self, night: bool | None = None) -> dict:
+        day = read_day(self.directory, night)
         with suppress(sqlite3.Error), self._checks() as db:  # Orders and limits are shown also without the line.
             day["checks"] = [{"from": began, "to": ended, "count": number, "status": status,
                               "said": said({"status": status, "reasons": json.loads(reasons)})}
                              for began, ended, number, status, reasons in db.execute(
-                                 "SELECT * FROM checks WHERE ended>=? ORDER BY rowid", (day_began(),))]
-        for order in day["orders"]:
-            order["reasons"] = why(order["reasons"])
-        return day
+                                 "SELECT * FROM checks WHERE ended>=? ORDER BY rowid", (shown_since(day),))]
+        return day | {"orders": _explained(day["orders"])}
+
+    def app_orders(self, before: str) -> dict:
+        """The orders of earlier days, the latest first, and whether there are `more`. `before` is the oldest time that the page has."""
+        found = older_orders(self.directory, before)
+        return {"orders": _explained(found["orders"]), "more": found["more"]}
 
     def app_paper_journal(self) -> dict:
         from grande_alpha.research.paper.journal import read_journal
 
         journal = read_journal(self.directory / "agent-paper.db")
-        return {name: journal[name] for name in ("session", "fills", "fill_count")}
+        found = {name: journal[name] for name in ("session", "fills", "fill_count")}
+        with suppress(KeyError, TypeError, ValueError):  # Without a run, with GRANDE's own tests, or with a rule of an earlier version.
+            found["values"] = values(parse_strategy(journal["session"]["strategy_profile"]), least_confidence(self._setup()[0]))
+        return found
 
     def app_trade_report(self, by: str = "symbol", download: bool = False) -> dict:
         from grande_alpha.research.daily_prices import download_daily, latest_daily

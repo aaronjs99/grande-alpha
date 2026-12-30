@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from grande_alpha.domain.clock import utc_now
+from grande_alpha.execution.equity_ledger import night_orders
 from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
 
 # Price history needs six samples within its 30-minute warm-up.
@@ -39,27 +41,34 @@ class WorkerState:
                                "review again with a shorter one")
 
 
-def left_behind(connection: sqlite3.Connection) -> dict[str, Any]:
-    """What GRANDE's own records call open or held at the broker. While no session runs, nothing manages it."""
-    if connection.execute("SELECT 1 FROM sqlite_master WHERE name='equity_v1_fills'").fetchone() is None:
+def left_behind(connection: sqlite3.Connection, besides: str = "") -> dict[str, Any]:
+    """What GRANDE's own records call open or held at the broker, `besides` the account of a running session. Nothing manages it."""
+    tables = {name for name, in connection.execute("SELECT name FROM sqlite_master")}
+    if "equity_v1_fills" not in tables:
         return {"order_unresolved": False, "held": []}
-    states, accounts = ({row[i] for row in connection.execute(
-        "SELECT state,account FROM equity_v1_intents WHERE state IN ('submitting','unknown','open')")} for i in (0, 1))
+    rows, now = connection.execute("SELECT state,account FROM equity_v1_intents WHERE state IN ('submitting','unknown','open') "
+                                   "AND account<>?", (besides,)).fetchall(), utc_now()
+    states, accounts = ({row[column] for row in rows} for column in (0, 1))
+    nights = [order for order in night_orders(connection, now) if order.open and order.account != besides] if "equity_v1_night_orders" in tables else []
+    waiting = [order for order in nights if order.until > now]
+    answered = states == {"open"}
     # The next session settles an order without an answer itself, unless one has looked and could not tell.
-    unclear = connection.execute("SELECT 1 FROM sqlite_master WHERE name='equity_v1_unanswered'").fetchone() and connection.execute(
-        "SELECT 1 FROM equity_v1_intents i JOIN equity_v1_unanswered u ON u.ref=i.ref WHERE i.state='unknown' AND u.unclear").fetchone()
+    unclear = "equity_v1_unanswered" in tables and connection.execute(
+        "SELECT 1 FROM equity_v1_intents i JOIN equity_v1_unanswered u ON u.ref=i.ref WHERE i.state='unknown' AND u.unclear AND i.account<>?",
+        (besides,)).fetchone()
     # Whoever approves an account lets GRANDE look there, and nowhere else.
-    reviewed = connection.execute("SELECT 1 FROM sqlite_master WHERE name='worker_control'").fetchone() and connection.execute(
-        "SELECT account FROM worker_control WHERE id=1").fetchone()
-    elsewhere = bool(accounts and reviewed and reviewed[0] and reviewed[0] not in accounts)
+    reviewed = connection.execute("SELECT account FROM worker_control WHERE id=1").fetchone() if "worker_control" in tables else None
     return {
-        "order_unresolved": bool(states),
+        "order_unresolved": bool(rows),
         "order_unclear": bool(unclear),
-        "order_open": states == {"open"},  # Robinhood had answered: it only has not ended yet.
-        "order_elsewhere": elsewhere,
+        # It may fill until then, although nothing manages it.
+        "night_order": {"text": waiting[0].text, "until": waiting[0].until.isoformat()} if waiting else None,
+        "order_open": answered,  # Robinhood had answered: it only has not ended yet.
+        "order_over": answered and not waiting and len(nights) == len(rows),  # Its time has run out; whether it filled is not known.
+        "order_elsewhere": bool(accounts and reviewed and reviewed[0] and reviewed[0] not in accounts),
         "held": [f"{quantity:.6f} {symbol}" for symbol, quantity in connection.execute(
             "SELECT symbol,SUM(held) FROM (SELECT symbol,SUM(CASE side WHEN 'buy' THEN quantity ELSE -quantity END) AS held "
-            "FROM equity_v1_fills GROUP BY account,symbol HAVING held*MAX(price)>?) GROUP BY symbol", (RESIDUE_USD,))],
+            "FROM equity_v1_fills WHERE account<>? GROUP BY account,symbol HAVING held*MAX(price)>?) GROUP BY symbol", (besides, RESIDUE_USD))],
     }
 
 
@@ -97,9 +106,9 @@ class WorkerControlStore:
     def close(self) -> None:
         self._db.close()
 
-    def left_behind(self) -> dict[str, Any]:
+    def left_behind(self, besides: str = "") -> dict[str, Any]:
         with self._lock:
-            return left_behind(self._db)
+            return left_behind(self._db, besides)
 
     def current(self) -> WorkerState:
         with self._lock:

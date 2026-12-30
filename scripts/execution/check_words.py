@@ -32,13 +32,27 @@ REASONS = {
     "DATA_UNAVAILABLE": "no signal for too long",
     "QUOTE_NOT_EXECUTABLE": "quote too old or too wide",
     "INSTRUMENT_NOT_TRADABLE": "not tradable now",
+    "FRACTIONAL_ELIGIBILITY_MISSING": "no part of a share can be bought now",
     "ORDER_OR_DAILY_CAP": "daily limit used up",
     "ORDER_RATE_LIMIT": "one minute's orders used up",
+    "NIGHT_ORDER_STAYS_OPEN": "the night order has not ended yet, so nothing else is sent",
+    "NIGHT_ORDER_WAS_NOT_TAKEN": "nobody took the last night order; waiting before the next",
+    "NIGHT_MARKET_CLOSED": "the night market is closed",
+    "NIGHT_PAUSE": "short pause at night",
+    "BOUGHT_IN_THE_DAY": "bought in the day, so it rests until the opening",
+    "BOUGHT_AT_NIGHT": "bought at night, so it is sold at the opening",
+    "ONE_SHARE_OVER_LIMIT": "one share costs more than the limit",
+    "LESS_THAN_ONE_SHARE": "less than one share, which can only be sold in the day",
     "PORTFOLIO_EXPOSURE_CAP": "holds all it may buy",
     "DAILY_LOSS_STOP": "loss stop",
     "INSUFFICIENT_SETTLED_BUYING_POWER": "not enough settled cash; SGOV, BIL and unsettled money do not count",
     "OPPOSING_LEVERAGED_POSITION": "opposite fund still held",
     "UNMANAGED_INVENTORY": "a rest of another fund is held",
+    "ALLOCATION_ENVELOPE": "no room in your limits",
+    "HOLDING_QUOTE_NOT_EXECUTABLE": "no usable price for a holding",
+    "HOLDING_WITHOUT_DATA": "waiting for prices of a holding",
+    "QQQ_QUOTE_TOO_WIDE": "QQQ quote too wide",
+    "WAITING_ON_POSITION": "waiting after a fill",
     "LAST_ORDER_FAILED": "the last order failed",
 }
 # Why Robinhood does not take an order, by the kinds that broker/robinhood_contract.py tells apart.
@@ -64,7 +78,7 @@ def why(reasons: Any) -> str:
 
     text = "; ".join(map(str, reasons or ())).replace("pending_approval", "waiting for your yes")
     if "_CAP" in text:  # Then the cash is not what is missing.
-        text = re.sub(r"(; )?INSUFFICIENT_SETTLED_BUYING_POWER", "", text)
+        text = re.sub(r"(; )?INSUFFICIENT_SETTLED_BUYING_POWER", "", text).removeprefix("; ")
     return re.sub(r"[A-Z]+(?:_[A-Z]+)+", plain, text)
 
 

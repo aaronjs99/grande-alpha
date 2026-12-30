@@ -53,8 +53,8 @@ know what the old one bought and cannot trade that account until it is sold.
 
     adb install -r build/outputs/apk/debug/grande-alpha-debug.apk
 
-Open **Paper** and press **Start**: made-up prices, play money. The line below the number names the rule; tap it to choose
-another one. The broker setup under **Live** has a rule of its own. Rule files and the comparison with past prices are on the PC.
+Open **Practice** and press **Start**: made-up prices, play money. The row **Strategy** names the rule; tap it to choose another one.
+**Limits** has a strategy of its own for real money. Rule files and the comparison with past prices are on the PC.
 
-The browser demo, `page/dist/demo/index.html`, lists the same rules, but a stand-in moves its numbers. Only the Python checks
-exercise what a rule calculates.
+The browser demo, `page/dist/demo/index.html`, lists the same rules. Its page **Strategy** shows moments that the real rules
+worked out when it was built. Everywhere else a stand-in moves the numbers; only the Python checks exercise what a rule calculates.

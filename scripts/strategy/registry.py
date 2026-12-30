@@ -19,6 +19,7 @@ from .base import SETTINGS, SignalStrategy, StrategyConfig
 from .ensemble import CashStrategy, ConservativeEnsembleStrategy
 from .intraday import CloseMomentumStrategy, FirstHalfHourMomentumStrategy, OpeningRangeBreakoutStrategy
 from .rolling import RollingMomentumStrategy
+from .slopes import DayAverageStrategy, ReturnToAverageStrategy, SpeedingUpStrategy, SpeedStrategy
 from .trends import CostAwareTrendStrategy, MomentumStrategy, MultiHorizonTrendStrategy
 
 
@@ -33,7 +34,7 @@ class Rule:
     components: tuple[str, ...] = ()
     # Only these inputs may vary in the small Evidence Lab sensitivity grid.
     sweep: tuple[str, ...] = ()
-    evidence: str = ""  # What ten years of prices showed for the default settings, 2026-12-28. Read before real money.
+    evidence: str = ""  # What ten years of prices showed for the default settings. Read before real money.
     buying: str = ""  # What a broker session asks for beyond the settings.
     paper_only: str = ""  # Why the rule may not trade real money.
 
@@ -41,11 +42,16 @@ class Rule:
     def live(self) -> bool:
         return not self.paper_only
 
+    def reads(self, seconds: float) -> bool:
+        """Whether it can follow bars of this size. A rule for live prices takes the closes of any."""
+        return self.intervals == (0,) or seconds in self.intervals
+
 
 _EMA = ("warmup_bars", "fast_ema", "slow_ema", "momentum_bars", "trend_threshold_bps")
 _TREND = ("warmup_bars", "trend_short_bars", "trend_medium_bars", "trend_long_bars", "trend_threshold_bps")
 _OPEN = ("opening_range_minutes", "breakout_buffer_bps")
 _CLOSE = ("close_momentum_bps",)
+_SLOPE = ("slope_minutes", "slope_bps")
 _VOTES = ("ema_momentum", "multi_horizon_trend", "first_half_hour_momentum", "opening_breakout")
 _WORSE = "over ten years it did worse than a steady holding"
 _NIGHTS = "It held the 3x fund on {} of the nights."
@@ -60,6 +66,15 @@ STRATEGIES = MappingProxyType({
                          ("lookback_minutes", "entry_bps"), intervals=(0,), sweep=("entry_bps",),
                          evidence=f"{_NO_EDGE.format('the TQQQ/SQQQ rule')} {_NIGHTS.format('45%')}",
                          buying=_BUYS.format("a move of 0.30%")),
+    "day": Rule("Day's average", "Follows QQQ above or below its average of the day", 1, DayAverageStrategy, ("average_bps",),
+                intervals=(60,), sweep=("average_bps",), evidence=f"{_NO_EDGE.format('this rule')} {_NIGHTS.format('57%')}",
+                buying=_BUYS.format("this distance")),
+    "speed": Rule("Speed", "Follows the slope of QQQ, its first derivative", 1, SpeedStrategy, _SLOPE,
+                  intervals=(60,), sweep=_SLOPE, paper_only=_WORSE),
+    "bend": Rule("Speeding up", "Follows QQQ while it gets faster, its second derivative", 1, SpeedingUpStrategy, _SLOPE,
+                 intervals=(60,), sweep=_SLOPE, paper_only=_WORSE),
+    "band": Rule("Back to average", "Buys far from the average, sells back at it", 1, ReturnToAverageStrategy,
+                 ("band_minutes", "band_width"), intervals=(60,), sweep=("band_minutes", "band_width"), paper_only=_WORSE),
     "ema_momentum": Rule("Two averages", "Compares a fast and a slow average of QQQ", 1, MomentumStrategy, _EMA,
                          sweep=("fast_ema", "slow_ema", "trend_threshold_bps"), paper_only=_WORSE),
     "multi_horizon_trend": Rule("Three trends", "Acts when a short, a middle and a long trend agree", 1,
@@ -127,12 +142,13 @@ class StrategyProfile:
         active = rule_parameters(self.name, self.config)
         object.__setattr__(self, "config", StrategyConfig(strategy_name=self.name, **active))
         if type(self.interval_seconds) is not int or self.interval_seconds not in self.rule.intervals:
-            need = "needs 1-minute or 5-minute bars" if self.rule.intervals[0] else "follows live prices, not bars. Choose quotes"
+            need = ("follows live prices, not bars. Choose quotes" if not self.rule.intervals[0] else
+                    f"needs {' or '.join(f'{seconds // 60}-minute' for seconds in self.rule.intervals)} bars")
             raise ValueError(f"The rule {self.rule.label} {need}")
         if "opening_range_minutes" in self.rule.parameters and (
             self.config.opening_range_minutes * 60 % self.interval_seconds
         ):
-            raise ValueError(f"{SETTINGS['opening_range_minutes']}: enter a multiple of {self.interval_seconds // 60}")
+            raise ValueError(f"{SETTINGS['opening_range_minutes'].label}: enter a multiple of {self.interval_seconds // 60}")
 
     @property
     def name(self) -> str:
@@ -221,7 +237,7 @@ def load_strategy(path: Path) -> StrategyProfile:
 
 
 def strategy_catalog() -> list[dict]:
-    """What a surface needs to offer the rules, cash last: names, what each does, its settings in words, and whether it may
+    """What a surface needs to offer the rules, cash last: names, what each does, its settings with what they mean, and whether it may
     trade real money."""
     return [{"label": rule.label, "what": rule.what, "live": rule.live, "buying": rule.buying, "intervals": list(rule.intervals),
              "settings": {key: SETTINGS[key] for key in rule.parameters}, "profile": strategy_profile(name).as_dict()}

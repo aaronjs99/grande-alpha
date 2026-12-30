@@ -1,180 +1,62 @@
 // ---------- Actions ----------
-const NEVER_WAITS = new Set(["close", "shutdown"]);
-/** One thing at a time. A sign-in waits for a PC and holds nothing up; another one can begin as soon as its link is there. */
-const waits = action => busy && !NEVER_WAITS.has(action) && (busy !== "connect" || action === "connect" && !signIn);
-let stops = 0, turns = 0, links = 0, sending;
+/** One thing at a time, but STOP, exit and the way back never wait. A sign-in waits for a PC and holds nothing up; another one can begin as soon as its link is there. */
+const waits = action => busy && !/^(stop|shutdown|leave)$/.test(action) && (busy !== "connect" || action === "connect" && !signIn);
+let stops = 0, turns = 0;
 const go = to => { location.hash = to; };
-/** The next screen of the same page. */
-const next = () => { draw(); const title = document.querySelector("#page h1"); scrollTo(0, 0); title.scrollIntoView({ block: "nearest" }); title.focus({ preventScroll: true }); };
+/** Another view of the same page: it begins at its title. */
+const next = () => { draw(); $("view").scrollTop = 0; find("#page h1").focus({ preventScroll: true }); };
 
 /** Only one at a time, except STOP and exit, which never wait. The job may return a sentence for the owner. */
-async function run(name, job, refused = refuse) {
+async function run(name, job, failing = refuse) {
   if (waits(name)) return;
   busy = name;
   const turn = ++turns, current = () => turn === turns && busy === name;
-  fault = undefined;
+  fault = refused = undefined;
   say("");
-  draw();
   try {
     const text = await job();
     if (text) say(text);
-  } catch (error) { if (current()) refused(error.message); } finally { if (current()) busy = ""; }
+  } catch (error) { if (current()) failing(error.message); } finally { if (current()) busy = ""; }
   draw();
   await refresh(true);
 }
 
-const DO = {
+Object.assign(DO, {
   battery: () => run("battery", async () => { await ask("app_battery_settings"); }),
   notifications: () => run("notifications", async () => { await ask("app_notification_settings"); }),
-  close: () => { say(""); draw(); },
-  leave: () => { if (moved) history.back(); else location.replace(`#${shown}`); },
-
-  paperStart: () => run("paperStart", async () => {
-    const amounts = Object.fromEntries(Object.keys(PAPER_FIELDS).map(name => [name, String(form[`paper-${name}`] ?? PAPER_FIELDS[name]).trim()])), before = stops;
-    await ask("research_paper_start", { ...amounts, strategy: ruleProfile("paper"), loop_demo: false, news_enabled: false, social_enabled: false, local_ai_enabled: false, local_ai_model: "" });
-    if (stops > before) return void await ask("stop");
-    await refresh(true);  // Then the first number is there.
-    location.replace("#paper");
-    next();
-  }, text => {
-    const [id, need] = refusedRule("paper", text) || [];
-    if (id) return refuse(need, `paper-${id}`, "paper/rule");
-    refuse(text, /virtual|^Each buy/i.test(text) && (amount(form["paper-initial_cash"] ?? "1000") >= 1 ? "paper-trade_cash" : "paper-initial_cash"), "paper/details");
-  }),
-
-  connect: () => run("connect", async () => {
-    const mine = ++links, before = stops;
-    signIn = form.address = "";
-    if (lifted) DO.leave(); else draw();
-    try { connected(await ask("connect")); } catch (error) { if (mine === links && (before === stops || !message)) signInOver(error.message); }
-  }),
-  async sendLink() {
-    if (sending) return;
-    const link = sending = signIn;
-    try {
-      await ask("app_send_link", { link });
-      say("");
-      await new Promise(done => setTimeout(done, 600));  // Paste takes this button's place, but not under a double tap.
-      sentLink = link;
-    } catch (error) { refuse(error.message); }
-    sending = "";
-    draw();
+  clearPause: () => run("clearPause", async () => (await ask("recovery_ack")).recovery_pause_cleared ? "Pause cleared. Today's loss still counts." : "There was no pause."),
+  /** Close the dialog or the sheet, or go up from a page. */
+  leave() {
+    const [address, box] = here(), place = placeOf(shown);
+    const above = box ? address : lifted ? shown : PLACES[place] && place !== shown ? place : "home";
+    if (!moved) return location.replace(`#${above}`);
+    const nowhere = setTimeout(() => location.replace(`#${above}`), 300);  // There was nothing to go back to.
+    addEventListener("hashchange", () => clearTimeout(nowhere), { once: true });
+    history.back();
   },
-  signedIn: () => run("signedIn", async () => {
-    connected(await ask("app_signed_in", { address: form.address }));
-    await refresh(true);
-    signInOver();
-  }, signInOver),
-  async example() {
-    const { example } = await ask("app_setup_read");
-    for (const [key, value] of Object.entries(example.scope)) if (value !== null && key !== "allowed_symbols") form[`f-${key}`] = /_at$/.test(key) ? local(ms(value)) : String(value);
-    draw();
+  stop() {
+    const real = atWork(), virtual = paperOn() || busy === "paperStart";
+    return end("stop", () => real ? "Stopped. Sent orders can still fill." : virtual ? "Play money stopped" : "Nothing was running");
   },
-  ends(until) {
-    form["f-expires_at"] = until === "never" ? "" : local(until === "hour" ? now() + 60 * MINUTE : ms(day.closes_at));
-    if (!entry("starts_at")) form["f-starts_at"] = local(now());
-    unfinished.clear();
-    draw();
-  },
-  save: () => run("save", async () => {
-    for (const key of unfinished) throw Error(`${NAMES[key]}: enter a complete date and time`);
-    const number = String(entry("account_number")).trim(), masks = accounts.map(account => account.masked);
-    if (number && masks.length && !masks.some(mask => mask.endsWith(number.slice(-4)))) throw Error(`${NAMES.account_number}: this is not the connected account, which ends ${masks.map(mask => mask.slice(-4)).join(" or ")}`);
-    const document = documentFromForm();
-    setup = { ...setup, document, ...await ask("app_setup_save", { document, poll_seconds: amount(entry("poll_seconds")) }) };
-    for (const id in form) if (id.startsWith("f-")) delete form[id];
-    editing = false;
-    forgetReview();
-    next();
-  }, refuseSetup),
-  edit() { editing = true; forgetReview(); location.replace("#live"); next(); },
-  review: () => run("review", async () => {
-    const { candidate_path, authorization_path, earnings_database, poll_seconds } = setup;
-    review = await ask("review", { candidate_path, authorization_path, earnings_database, poll_seconds });
-    next();
-  }, refuseReview),
-  approve: () => run("approve", async () => {
-    const { scope_digest, generation, replaces_approval } = review, before = stops;
-    await ask("authorize", { phrase: `${word("approve")} ${scope_digest}`, withdraw_earlier: replaces_approval === true });
-    if (stops > before) return;  // STOP wins over a start that is still on its way.
-    await ask("start", { scope_digest, expected_generation: generation });
-    if (stops > before) return void await ask("stop");
-    started();
-    go("today");
-  }, text => {
-    if (brief(text) === CHANGED) forgetReview();
-    refuse(text);
-  }),
-  resume: () => run("resume", async () => {
-    await ask("app_resume");
-    forgetReview();
-    started();
-    location.replace("#today");
-    next();
-  }),
-
-  lookUp: () => run("lookUp", async () => {
-    unresolved = (await ask("resolve_order")).unresolved;
-    // Only a connected engine sees whether one order at Robinhood fits.
-    if (status.connected) for (const order of unresolved) order.looked = await ask("resolve_order", { ref: order.ref });
-    go("today/order");
-  }),
-  resolve: ref => run("resolve", async () => {
-    const { offer } = unresolved[0].looked, order_id = offer?.order_id;
-    const result = await ask("resolve_order", { ref, phrase: `${word(`resolve-${ref}`)} ${ref}`, ...offer && { order_id } });
-    if (!result.resolved) throw Error(result.reasons.join(". "));
-    unresolved = undefined;
-    return offer ? "Taken over. Approve again." : `${result.doubt ? `${result.doubt}. ` : ""}Recorded as absent. It still counts for its day.`;
-  }),
-  clearPause: () => run("clearPause", async () => (await ask("recovery_ack")).recovery_pause_cleared
-    ? "Pause cleared. Today's loss still counts." : "There was no pause."),
-  revoke: () => run("revoke", async () => {
-    await ask("revoke", { phrase: `${word("revoke")} ${day.account}` });
-    forgetReview();
-    return "Approval withdrawn. No order was cancelled.";
-  }),
-
-  group(id) { grouping = id; draw(); refresh(true); },
-  compare: () => run("compare", async () => { reports = { month: await ask("app_trade_report", { by: "month", download: true }) }; }),
-  licences: () => run("licences", async () => { licences = h`${(await ask("app_licences")).text}`; }),
-  signOut: () => run("signOut", async () => {
-    await ask("shutdown").catch(() => {});  // Without a worker there is nothing to close.
-    const { stored_sign_in_removed } = await ask("app_sign_out");
-    missed = true;
-    forgetReview();
-    return stored_sign_in_removed ? "Signed out" : "There was no sign-in";
-  }),
-  shutdown: () => end("shutdown", ({ warning }) => [`Trading is stopped and the engine is closed. ${sentence(warning) || ""}`, `Closed. ${/remain/.test(warning) ? "Something is still held." : /^No open/.test(warning || "No open") ? "" : "Check Robinhood."}`]),
-};
-
-/** Only a wrong address can be corrected. Else what was pasted is of no more use, and the owner stays on the page where he is by now. */
-function signInOver(text) {
-  if (/address/.test(text)) return refuse(text, "address", "live/address");
-  signIn = form.address = "";
-  if (lifted === "address") location.replace("#live");  // Not Back, because this may be found out twice.
-  if (text) refuse(/^(timed out|Request deadline)/.test(text) ? "Sign-in took too long" : text);
-}
-
-function connected(answer) {
-  accounts = answer.accounts.filter(account => account.agentic_allowed);
-  if (!accounts.length) throw Error("No account allows Agentic trading");
-}
+  shutdown: () => end("shutdown", ({ broker_verified, open_order_ids, positions, warning }) => !broker_verified ? warning ? "Closed. Check Robinhood." : "Closed"
+    : open_order_ids.length ? "Closed. An order is still open." : positions.length ? "Closed. Something is still held." : "Closed. Nothing is held."),
+});
 
 /** The engine has accepted a start, but no status tells of it yet. */
 function started() { underway = "started"; judge(known); }
 
-/** STOP or exit, whatever else is going on. Without an answer the phone's own record blocks new orders, and Today says so. */
-async function end(operation, words, page) {
+/** STOP or exit, whatever else is going on. Without an answer the phone's own record blocks new orders, and the bar says so. */
+async function end(operation, words) {
   if (busy === "connect" && signIn || operation === "shutdown" && /^(connect|signedIn)$/.test(busy)) busy = "";  // The sign-in may still end; the page does not wait for it.
   const { starting } = device, real = atWork(), answer = ask(operation);  // It goes out before anything is drawn.
+  if (operation === "shutdown") links++;  // That a sign-in ends with it needs no words.
   let text, saved;
   stops++;
   underway = "stopping";
-  if (page) go(page);
-  say("");
+  fault = refused = undefined;
   forgetReview();
   judge(known);
-  draw();
+  say("");
   try {
     text = words(await answer);
     failed = "";
@@ -185,121 +67,204 @@ async function end(operation, words, page) {
       saved = true;
     } catch (fallback) {
       if ((!real || starting) && /^Nothing was running/.test(fallback.message)) text = "Nothing was running";
-      else {
-        failed = `${sentence(fallback.message)} Use the Robinhood app now.`;
-        judge(known);
-        go("today");
-        attempt(next);
-      }
+      else failed = `${sentence(fallback.message)} Use the Robinhood app now.`;
     }
   }
   underway = "stopped";
   missed = true;
-  say(...[text].flat());
-  draw();
+  judge(known);
+  say(text || "");
   await refresh(true);
-  if (saved && told.free && !wrong("saved") && !message) { say(...[real ? "Stopped. Check Robinhood." : words({})].flat()); draw(); }
+  if (saved && told.free && !wrong("saved")) say(real ? "Stopped. Check Robinhood." : words({}));
 }
 
-function stop() {
-  const real = atWork(), virtual = paperOn();
-  const ended = end("stop", () => real ? `${told.held ? "Stopped. " : ""}Sent orders can still fill.` : virtual ? "Play money stopped" : "Nothing was running", virtual ? "paper" : "today");
-  scrollTo(0, 0);
-  return ended;
+// ---------- Where the owner is: page, open sheet and dialog, all from the address, so that Back closes them ----------
+/** The four places, with the icon and the word of the navigation. */
+const PLACES = { home: ["home", "Home"], activity: ["activity", "Activity"], practice: ["flask", "Practice"], limits: ["limits", "Limits"] };
+/** Addresses of versions before 0.31. */
+const OLD = [[/^today\/details/, "home/session"], [/^today\/order/, "home/resolve"], [/^today/, "home"], [/^trades.*/, "activity/results"], [/^paper/, "practice"],
+  [/^live\/details/, "limits/terms"], [/^live\/more/, "limits/fine"], [/^live\/address/, "limits/connect"], [/^live/, "limits"]];
+
+const placeOf = address => address.split("/")[0];
+/** "limits/terms?withdraw" is the dialog "withdraw" over the page "limits/terms". */
+const here = () => location.hash.slice(1).split("?");
+let shown, lifted, boxed, moved, icons = "light";
+
+/** The page and the sheet over it: [page, sheet, what follows the name of the sheet]. A sheet lies over the page of its place that is shown. */
+function route() {
+  const [address] = here(), parts = address.split("/"), place = parts[0], sheet = parts.slice(0, 2).join("/");
+  if (PAGES[address]) return [address, ""];
+  if (SHEETS[sheet]) return [shown && placeOf(shown) === place ? shown : place, address, sheet, ...parts.slice(2)];
+  return [PAGES[place] ? place : "home", ""];
+}
+
+/** Old addresses are led to the new ones. */
+function forward() {
+  const [address] = here(), old = OLD.find(([pattern]) => pattern.test(address));
+  if (old) location.replace(`#${address.replace(...old)}`);
 }
 
 // ---------- Drawing ----------
-const PAGES = { today, paper: paperPage, trades: tradesPage, live: livePage, settings: settingsPage };
-const SHEETS = { today: { details: todaySheet, resume: resumeSheet, order: orderSheet }, paper: { details: paperSheet, rule: () => ["Rule", ruleSheet("paper")] }, trades: { details: tradesSheet }, live: { details: liveSheet, address: addressSheet, ...drawn(FORMS) }, settings: drawn(SETTINGS) };
-/** A name and what draws it, as a sheet. */
-function drawn(list) { return Object.fromEntries(Object.entries(list).map(([id, [name, inside]]) => [id, () => [name, inside()]])); }
-let shown, lifted, moved, icons = "light";
-
-/** The page and its open sheet, from the address, so that Back closes a sheet. */
-function route() {
-  const [page, sheet] = location.hash.slice(1).split("/"), known = PAGES[page] ? page : "today";
-  return [known, SHEETS[known][sheet] && (known !== "live" || !(sheet in FORMS) || setup && day) ? sheet : ""];
-}
-
 /** What cannot be drawn is replaced, and holds nothing else up, least of all STOP. */
 function attempt(inside, instead) {
   try { return inside(); } catch (error) { console.error(error); return instead; }
 }
 const draw = () => { if (told) attempt(render); };
+const wide = () => innerWidth >= 700;
+/** The field that has the focus. */
+const focused = () => document.activeElement.closest("input,select");
+
+/** The frame around what a page returns: its top bar, tabs or step, and its one large button at the foot. `side` is the list that stands beside a step
+    in a wide window. `loose`: the button is about a risk that the page names, so it stands after the text and never over it. A `body` that is a
+    function gets the foot where the window has room for columns, and puts it into one of them. */
+function frame(page, { title, sky, tabs, step, body, side, foot, loose }) {
+  const sub = !PLACES[page] && !tabs, stray = refused?.page === page && noted(refused.action);  // Its button is in the foot, or not here at all.
+  const end = foot && h`<div class="foot ${loose && "loose"}">${stray}${foot}</div>`, inside = typeof body === "function", main = h`${!foot && stray}${inside ? body(roomy() && end) : body}`;
+  return h`<section data-k="${page}" class="${sky && "sky"}">
+    <header class="top ${sub && "sub"}">${sub ? h`<button class="btn gear" id="do-leave" data-do="leave" aria-label="Back">${icon("back")}</button>`
+      : sky && icon("mark")}
+      <h1 tabindex="-1">${title}</h1>${!sub && h`<a class="btn gear" href="#settings" aria-label="Settings">${icon("gear")}</a>`}</header>
+    ${tabs && h`<div class="tabs">${tabs.map(([to, text]) => h`<a href="#${to}" ${to === page && h`aria-current="page"`}>${text}</a>`)}</div>`}
+    ${step && h`<p class="step" style="--part:${step[0] / step[1]}">Step ${step[0]} of ${step[1]}</p>`}
+    <div class="body">${side ? cols(side, h`${main}${end}`) : main}</div>${!side && !(inside && roomy()) && end}</section>`;
+}
+/** A sheet or a dialog: a box with a title, which gets the focus. */
+const box = (key, role, title, modal, before, inside) => h`<section data-k="${key}" role="${role}" ${modal && h`aria-modal="true"`} aria-label="${title}">${before}<div><h2 tabindex="-1">${title}</h2>${inside}</div></section>`;
+const page = name => {
+  const what = PAGES[name](), side = what.beside && wide() && PAGES[what.beside]().body;
+  return { ...what, html: frame(name, { ...what, side }) };
+};
 
 function render() {
-  if (`${route()}` !== `${[shown, lifted]}`) document.activeElement.blur();  // A field that is drawn away would call for another drawing inside this one.
-  const [page, sheet] = route(), root = document.documentElement, scale = device.font_scale || 1, turned = page !== shown, before = shown;
-  shown = page;
-  root.dataset.theme = device.dark ?? matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light";
-  root.style.fontSize = `${(Math.min(innerWidth, innerHeight) < 600 ? 100 : 125) * scale}%`;  // A tablet stands farther away.
-  root.classList.toggle("print", page === "paper");
-  root.classList.toggle("up", !!sheet);
-  const [kind, words] = mark();
-  $("strip").className = kind;
-  put($("strip"), words);
-  const box = $("message"), drawn = box.drawn, few = message?.few;
-  put(box, message && h`${few ? h`<details id="message-text"><summary>${few}</summary><p>${sentence(message.text)}</p></details>` : h`<p>${message.text}</p>`}<button class="close" id="do-close" data-do="close" aria-label="Close"></button>`);
-  $("stop").setAttribute("aria-label", !atWork() ? paperOn() ? "STOP play money" : "STOP. Nothing is running now" : told.free && busy !== "approve" ? "STOP. The state is not known" : "STOP live trading");
-  put($("page"), h`<section data-k="${page}">${attempt(PAGES[page], screen(page === "today" ? { title: told.words, lines: told.lines } : { title: "Cannot be shown" }))}</section>`);
-  const [name, inside] = sheet ? attempt(SHEETS[page][sheet], ["Details", h`<p>This cannot be shown.</p>`]) : [];
-  put($("sheet"), sheet && h`<section data-k="${page}/${sheet}" role="dialog" aria-label="${name}"><div class="head"><h2 tabindex="-1">${name}</h2><button class="link" id="do-leave" data-do="leave">${page === "live" && sheet in FORMS || page === "paper" && sheet === "rule" ? "Done" : "Close"}</button></div>${inside}</section>`);
-  const lift = (turned || sheet !== lifted) && turn(before, sheet);
-  if (message && box.drawn !== drawn && box.getBoundingClientRect().top < 0) box.scrollIntoView();
-  const wanted = page === "paper" && root.dataset.theme === "light" ? "dark" : "light";
+  const [place, sheet, name, ...rest] = route(), asked = here()[1] || "", before = [shown, lifted, boxed], scale = device.font_scale || 1, at = document.activeElement, around = at.closest("#dialog,#sheet,#page");
+  if (place !== shown) forgetLook();
+  if (place !== shown || sheet !== lifted) focused()?.blur();  // A field that is drawn away would call for another drawing inside this one.
+  root.classList.toggle("on", attempt(session, true));  // First, so that nothing below can keep STOP away.
+  shown = place;
+  if (refused) refused = { ...refused, placed: false, page: refused.page || shown };
+  root.style.fontSize = `${(Math.min(innerWidth, screenHeight()) < 600 ? 100 : 125) * scale}%`;  // A tablet stands farther away.
+  const open = sheet && attempt(() => SHEETS[name](...rest), { title: "Cannot be shown" });  // Before the page, so that a note stands at the button on top.
+  const what = attempt(() => page(shown)) || { html: frame(shown, { title: "Cannot be shown", body: h`<p>${told.words}</p>` }) }, beside = what.aside && wide();
+  const dialog = asked && attempt(DIALOGS[asked]), modal = open && !beside || dialog;
+  put($("page"), what.html);
+  put($("sheet"), open && box(sheet, "dialog", open.title, !beside, h`<i class="grip"></i>`, h`${open.body}<div class="acts stay">${button("leave", "Close", "text", { extra: "sheet" })}</div>`));
+  put($("dialog"), dialog && box(asked, "alertdialog", dialog.title, true, "", h`${dialog.text && h`<p>${dialog.text}</p>`}${acts(button("leave", dialog.safe, "text", { extra: "dialog" }), dialog.act)}`));
+  put($("snack"), snack && h`<p>${snack}</p>`);
+  put($("nav"), [...Object.entries(PLACES), ["settings", ["gear", "Settings"]]].map(([to, [sign, text]]) => h`<a href="#${to}" class="${to === "settings" && "rail"}" ${to === placeOf(shown) && h`aria-current="page"`}><i>${icon(sign)}</i>${text}</a>`));
+  const keys = keyboard(), classes = { sub: keys || !PLACES[shown] && !what.tabs, keys, paper: placeOf(shown) === "practice", up: open, asks: dialog, aside: open && beside, big: scale >= 1.5 };
+  for (const name in classes) root.classList.toggle(name, !!classes[name]);
+  for (const [id, hidden] of [["view", modal], ["nav", modal], ["sheet", dialog]]) $(id).setAttribute("aria-hidden", !!hidden);
+  const wanted = classes.paper ? "dark" : "light";
   if (wanted !== icons) ask("app_bars", { icons: icons = wanted }).catch(() => {});
-  attempt(() => paint(page, sheet));
-  if (lift) attempt(lift);
+  if (`${before}` !== `${[shown, sheet, asked]}`) turn(before, sheet, asked);
+  else if (!at.isConnected) around?.querySelector("h1,h2")?.focus({ preventScroll: true });  // The button that was pressed is no longer there.
+  if (what.paint) attempt(what.paint);
 }
 
-/** Another page or sheet: the focus goes into it, and back to what opened a sheet when that closes. */
-function turn(before, sheet) {
-  const closed = lifted, other = before !== shown;
-  lifted = sheet;
-  for (const tab of document.querySelectorAll("nav a,.gear")) tab.hash === `#${shown}` ? tab.setAttribute("aria-current", "page") : tab.removeAttribute("aria-current");
-  if (other) reports = {};
-  const lift = before !== undefined && attempt(rise);
-  if (before !== undefined) {
-    if (!busy) fault = undefined;
-    scrollTo(0, 0);
-    (sheet ? document.querySelector("#sheet h2") : !other && document.querySelector(`#page [href="#${shown}/${closed}"]`) || document.querySelector("#page h1")).focus({ preventScroll: true });
-  } else if (told.key === "ready" && !told.troubles.length && status.control_record === "missing") {  // The very first sight, and nothing runs: night, dawn, then the words.
-    const { classList } = document.documentElement, end = () => classList.remove("first");
-    classList.add("first");
-    setTimeout(end, 2400);
-    addEventListener("pointerdown", end, { once: true });
+/** The words of the bar beside STOP, which itself is never drawn again. */
+function session() {
+  const now = bar();
+  if (!now) return false;
+  const { icon: sign, line1, line2, play } = now, box = $("session"), stop = $("stop"), night = sign === "moon" ? " at night" : "";
+  box.className = play ? "paper" : "night";
+  put($("words"), h`<button id="do-session" data-do="session" aria-label="${line1}${night}. ${line2 && `${line2}. `}Open details">${icon(sign)}<span><b>${line1}</b>${line2 && h`<small>${line2}</small>`}</span></button>`);
+  if ($("spoken").textContent !== line1) $("spoken").textContent = line1;  // Only what matters: the time of the last check changes every minute.
+  stop.hidden = sign === "square";  // Stopped: said for ten seconds, with nothing left to stop.
+  stop.className = line1 === "Stopping" ? "busy" : "";
+  stop.setAttribute("aria-label", play ? "STOP play money" : sign === "question" ? "STOP. The state is not known" : "STOP live trading");
+  return true;
+}
+/** The details of what runs lie over Home, those of play money are its place. */
+DO.session = () => {
+  if (bar().play) return go("practice");
+  if (shown !== "home") go("home");
+  go("home/session");
+};
+
+const from = {};  // Where each page, sheet or dialog was opened.
+/** Another page, sheet or dialog: the focus goes into it, and back to what opened it when it closes. */
+function turn([page, sheet, box], newSheet, newBox) {
+  [lifted, boxed] = [newSheet, newBox];
+  if (page === undefined) return void refresh(true);
+  const entered = page !== shown, closed = box ? `${here()[0]}?${box}` : sheet || page, opened = newBox ? here().join("?") : newSheet || shown, back = from[closed] === opened;
+  root.classList.toggle("moved", entered);
+  if (sheet !== newSheet) root.classList.remove("tall");
+  if (entered) {
+    reports = {};
+    $("view").scrollTop = 0;
+    if (!busy) fault = refused = undefined;
   }
+  if (!back) from[opened] = closed;
+  const opener = back && find(`#page :not(.tabs)>[href="#${closed}"],#sheet [href="#${closed}"]`), target = newBox ? find("#dialog h2") : newSheet ? find("#sheet h2") : opener || find("#page h1");
+  target?.focus({ preventScroll: target !== opener });
   refresh(true);
-  return lift;
 }
 
-addEventListener("hashchange", () => { moved = true; draw(); });
-addEventListener("click", ({ target }) => {
-  const pressed = target.closest("button,a");
-  if (pressed?.tagName === "A") message?.stays || say("");
-  else if (pressed?.id === "stop") stop();
-  else if (pressed?.dataset.do && !pressed.hasAttribute("aria-disabled")) DO[pressed.dataset.do](pressed.dataset.extra);
+// ---------- The window ----------
+const tallest = {};
+/** The height without the keyboard: the largest one so far at this width. */
+const screenHeight = () => tallest[innerWidth] = Math.max(tallest[innerWidth] || 0, innerHeight);
+/** The keyboard takes at least a quarter of the window, and only while a field has the focus. */
+const keyboard = () => focused()?.matches(":not([type=radio]):not([type=checkbox]):not([type=range])") && innerHeight < screenHeight() * .75;
+
+addEventListener("hashchange", () => { moved = true; forward(); draw(); });
+addEventListener("click", event => {
+  const pressed = event.target.closest("button,a,input,[data-do]"), { need, at, do: action, extra } = pressed?.dataset || {};
+  if (!pressed) return;
+  if (pressed.id === "stop") DO.stop();
+  else if (need) refuse(need, at);
+  else if (pressed.getAttribute("aria-disabled")) event.preventDefault();
+  else if (action) {
+    if (action !== "leave" && pressed.closest("#dialog")) DO.leave();  // The answer closes the question.
+    DO[action](extra);
+  }
 });
-addEventListener("keydown", ({ key }) => key === "Escape" && lifted && DO.leave());
-addEventListener("input", ({ target }) => {
-  const id = target.type === "radio" ? target.name : target.id;
-  if (id.startsWith("word-")) typed[id] = target.value; else form[id] = target.type === "checkbox" ? target.checked : target.value;
-  if (target.type === "datetime-local") unfinished[target.validity.badInput ? "add" : "delete"](target.id.slice(2));
-  if (fault?.id === id) fault = undefined;
+addEventListener("keydown", ({ key }) => key === "Escape" && (lifted || boxed) && DO.leave());
+addEventListener("input", ({ target: { type, name, id, value, checked, validity } }) => {
+  if (type === "range") return;
+  if (type === "radio") { if (DO[name]) return DO[name](value); form[name] = value; }
+  else if (/^(word|exact)-/.test(id)) typed[id] = value;
+  else form[id] = type === "checkbox" ? checked : value;
+  unfinished[validity.badInput ? "add" : "delete"](id);
+  if (fault?.id === (name || id)) fault = undefined;
   draw();
 });
+/** While a sheet or a dialog lies over the page, the focus stays in it or on the bar. */
+addEventListener("focusin", ({ target }) => {
+  const box = boxed ? $("dialog") : lifted && $("view").getAttribute("aria-hidden") === "true" && $("sheet");
+  if (box && !box.contains(target) && !$("session").contains(target)) box.querySelector("h2")?.focus();
+});
+addEventListener("focusout", () => setTimeout(draw));
+$("view").addEventListener("scroll", ({ target }) => root.classList.toggle("over", target.scrollTop > 4), { passive: true });
+
+/** The sheet follows the finger on its grip: far enough down it closes, upwards it grows. */
+let grip;
+const grow = () => root.classList.add("tall");
+$("sheet").addEventListener("scroll", ({ target }) => target.scrollTop > 8 && grow(), true);
+addEventListener("pointerdown", ({ target, clientY }) => { if (target.className === "grip") grip = { sheet: target.parentNode, from: clientY, by: 0 }; });
+addEventListener("pointermove", ({ clientY }) => {
+  if (!grip) return;
+  grip.by = clientY - grip.from;
+  grip.sheet.style.transform = `translateY(${Math.max(0, grip.by)}px)`;
+});
+for (const name of ["pointerup", "pointercancel"]) addEventListener(name, () => {
+  if (!grip) return;
+  const { sheet, by } = grip;
+  grip = undefined;
+  if (by > 72) return DO.leave();
+  sheet.style.transform = "";
+  if (by < -24) grow();
+});
+
 addEventListener("grandedevice", () => refresh(true));
 let resized;
 addEventListener("resize", () => {
-  if (document.activeElement.matches("input")) document.activeElement.scrollIntoView({ block: "nearest" });  // The keyboard has come.
-  if (goal.width !== innerWidth) {  // After a turn the label may lie outside, so all is drawn again.
-    goal.key = "";
-    put($("labels"), "");
-  }
+  draw();
+  focused()?.closest('[data-k^="field "],.slide')?.scrollIntoView({ block: "nearest" });  // The keyboard has come.
   clearTimeout(resized);
   resized = setTimeout(draw, 120);
 });
 document.addEventListener("visibilitychange", () => refresh());
-matchMedia("(prefers-color-scheme:dark)").onchange = draw;
+forward();
 document.fonts.load("1em Office").finally(() => refresh());
 setInterval(() => document.hidden || refresh(), 2e3);

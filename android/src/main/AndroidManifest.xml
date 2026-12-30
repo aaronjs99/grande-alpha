@@ -9,6 +9,11 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- Since Android 11 an app sees another one only if it names it. GRANDE opens this one, and passes nothing to it. -->
+    <queries>
+        <package android:name="com.robinhood.android" />
+    </queries>
+
     <application
         android:label="@string/app"
         android:icon="@mipmap/icon"

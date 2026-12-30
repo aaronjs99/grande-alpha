@@ -42,8 +42,7 @@ async def serve(runtime_data_dir: Path, *, recover_existing: bool = True) -> int
         worker = SessionWorker(control, BrokerSessionRuntime(runtime_data_dir, control=control))
         server = LocalControlServer(runtime_data_dir, worker.handle)
         await server.start()
-        if recover_existing:
-            await worker.recover()
+        await worker.recover()  # Without a saved session it only ends a night order that was left open.
         await worker.shutdown_requested.wait()
         # Let the final command response leave its pipe before closing it.
         await asyncio.sleep(0.1)

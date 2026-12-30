@@ -5,19 +5,22 @@ from __future__ import annotations
 from collections import deque
 from datetime import datetime, timedelta
 
-from grande_alpha.domain.market_models import Bar, Quote, Regime, Signal
+from grande_alpha.domain.market_models import Bar, Gauge, Quote, Regime, Signal
 
 from .base import MAX_GAP, MAX_SAMPLES, MIN_SAMPLES, MIN_SPAN, StrategyConfig
 
+FULL_MOVE = .005  # A move of this size has all the confidence.
 
-def momentum_signal(config: StrategyConfig, first: float, last: float, at: datetime) -> Signal:
+
+def momentum_signal(config: StrategyConfig, first: float, last: float, at: datetime, since: datetime | None = None) -> Signal:
     """A smaller move may keep an existing fund, but cannot open or add to it."""
     change = last / first - 1
     direction = Regime.BULLISH if change > 0 else Regime.BEARISH if change < 0 else Regime.FLAT
-    strong = abs(change) >= config.entry_bps / 10_000
-    confidence = min(1.0, abs(change) / .005) if strong else 0.0
+    least = config.entry_bps / 10_000
+    strong = abs(change) >= least
+    confidence = min(1.0, abs(change) / FULL_MOVE) if strong else 0.0
     return Signal(direction, confidence, f"Rolling QQQ return {change * 10_000:+.1f} bps",
-                  at, can_enter=strong)
+                  at, can_enter=strong, gauge=Gauge(change, last, first, (0.0, 0.0), least, FULL_MOVE, since=since))
 
 
 class RollingMomentumStrategy:
@@ -53,7 +56,7 @@ class RollingMomentumStrategy:
     def _evaluate(self, at, start, end, count, first, price) -> Signal:
         if count < MIN_SAMPLES or end - start < MIN_SPAN:
             return Signal(Regime.FLAT, 0, "Waiting for 30 minutes of QQQ history", at, ready=False)
-        return momentum_signal(self.config, first, price, at)
+        return momentum_signal(self.config, first, price, at, start)
 
     def on_bar(self, bar: Bar) -> Signal:
         at = bar.start

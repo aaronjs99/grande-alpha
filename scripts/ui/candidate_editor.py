@@ -18,25 +18,32 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QSpacerItem,
     QStackedWidget,
 )
 
 from grande_alpha.data.earnings import _number
 from grande_alpha.execution.candidate_profile import (
+    AMOUNT_PRESETS,
     SESSION_FIELDS,
-    candidate_template,
     check_candidate_entries,
     check_candidate_shape,
     example_candidate,
+    first_candidate,
+    keep_app_settings,
+    night_works,
     save_candidate_document,
+    wanted_night,
+    with_night,
 )
-from grande_alpha.execution.situation import instant
+from grande_alpha.execution.situation import clock, instant
+from grande_alpha.interfaces.phone_view import least_confidence
 from grande_alpha.strategy.mixed_portfolio import ETFS
 from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, StrategyProfile, parse_strategy
 from grande_alpha.ui.file_window import ask_file, not_saved
 from grande_alpha.ui.picture_window import PictureWindow, quiet, scrolled
-from grande_alpha.ui.strategy_picker import CHOOSE, JSON, StrategyPicker
+from grande_alpha.ui.rule_row import CHOOSE, JSON, RuleRow
 from grande_alpha.ui.themes import COLORS, fit_screen, level_labels, text_scale
 
 # A field in an accepted 64 KiB candidate must fit without silent truncation.
@@ -44,13 +51,12 @@ MAX_FIELD_CHARS = 65_536
 
 # The one list of short names for the limits. The refusals of the engine and the phone use the long ones in SESSION_FIELDS.
 LIMITS = {
-    "max_order_usd": "Per order", "max_exposure_usd": "Buys up to", "max_daily_notional_usd": "Per day", "max_orders": "Orders a day",
-    "max_daily_loss_usd": "Loss stop", "max_orders_per_minute": "Orders a minute", "max_spread_bps": "Largest spread",
+    "max_exposure_usd": "Buys up to", "max_order_usd": "Per order", "max_daily_notional_usd": "Traded a day", "max_orders": "Orders a day",
+    "max_daily_loss_usd": "Loss limit", "max_orders_per_minute": "Orders a minute", "max_spread_bps": "Largest spread",
     "max_quote_age_seconds": "Oldest price",
 }
 # The first page.
-FIRST = {"account_number": "Account", "expires_at": "Until"} | {key: LIMITS[key] for key in (
-    "max_order_usd", "max_exposure_usd", "max_daily_notional_usd", "max_orders", "max_daily_loss_usd")}
+FIRST = {"account_number": "Account"} | {key: LIMITS[key] for key in AMOUNT_PRESETS[0]} | {"expires_at": "Until"}
 NAMES = FIRST | {"allowed_symbols": "Symbols", "starts_at": "Starts", "max_orders_per_minute": LIMITS["max_orders_per_minute"],
                  "max_spread_bps": f"{LIMITS['max_spread_bps']} (0.01%)", "max_quote_age_seconds": f"{LIMITS['max_quote_age_seconds']} (seconds)"}
 FUNDS = ("TQQQ", "SQQQ")
@@ -87,6 +93,9 @@ EARNINGS_LABELS = {
     "max_quote_age_seconds": "Price age (seconds)",
 }
 
+# What may stay as it is set: nobody has to choose these.
+FINE = {"scope": ("starts_at", "max_orders_per_minute", "max_spread_bps", "max_quote_age_seconds"), "earnings_thresholds": tuple(EARNINGS_LABELS)}
+
 
 def usd(value: Any) -> str:
     """$1,000 or $2.50, and a part of a cent as it is; a missing amount is told, not hidden."""
@@ -118,7 +127,7 @@ def _place(refusal: str) -> str | None:
 def read_setup(document) -> tuple[StrategyProfile | None, str]:
     """The ETF rule of a saved setup, or why it has to be chosen again. All else in the setup must have its exact shape."""
     rule, why = DEFAULT_LIVE_STRATEGY, ""
-    if isinstance(document, dict) and document.get("schema_version") == 2 and "strategy" in document:
+    if isinstance(document, dict) and document.get("schema_version") in (2, 3) and "strategy" in document:
         try:
             rule = parse_strategy(document["strategy"])
         except (TypeError, ValueError):
@@ -168,51 +177,60 @@ def _time(text, label) -> str:
     return at.isoformat()
 
 
+def _across(text: str = "") -> QLabel:
+    """A quiet text beside or below a field. With less than the whole width Qt gives it too few lines."""
+    label = quiet(text)
+    policy = label.sizePolicy()
+    policy.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
+    label.setSizePolicy(policy)
+    return label
+
+
 class CandidateEditor(PictureWindow):
     strip, tall = 170, .4
 
-    def __init__(self, target: Path, owner, *, document=None, example=False, in_use=lambda: False):
+    def __init__(self, target: Path, owner, *, document=None, in_use=lambda: False):
         super().__init__(owner, "Limits", night=True, page=True, scrolls=False)
         self.target, self.saved_path = target, None  # Where Save writes, and where it was written.
         self.in_use = in_use  # Whether a session may still trade; it reads its limits from its file.
-        self.original = copy.deepcopy(document if document is not None else candidate_template())
-        rule, why = read_setup(self.original)
+        document = copy.deepcopy(document if document is not None else first_candidate())
+        rule, why = read_setup(document)
+        self.original, example = with_night(document), example_candidate()
+        for group, names in FINE.items():
+            self.original[group] |= {key: example[group][key] for key in names if self.original[group][key] is None}
         self.setMinimumSize(340, 440)
         fit_screen(self, 600, 820)
         self._forms, self._fields = [], {}
         self.tabs = QStackedWidget()
         self.sheet.box.addWidget(self.tabs, 1)
-        self.inputs = {}
-        scope = self.original["scope"]
+        scope, long = self.original["scope"], {key: label for key, label, _kind in SESSION_FIELDS}
         limits, rules = self._tab("Limits"), self._tab("Details")
-        for key, label, kind in SESSION_FIELDS:
-            raw = scope[key]
-            control = QLineEdit(", ".join(raw) if kind == "symbols" and isinstance(raw, list) else _shown(raw, key))
+        self.inputs = {key: QLineEdit(", ".join(scope[key]) if kind == "symbols" and isinstance(scope[key], list) else _shown(scope[key], key))
+                       for key, _label, kind in SESSION_FIELDS}
+        for key, control in self.inputs.items():
             control.setPlaceholderText("no end date, this PC's time" if key == "expires_at" else "not set")
-            self.inputs[key] = control
-            if key == "max_order_usd":
-                limits.addItem(QSpacerItem(0, 14))
-            self._add_field(limits if key in FIRST else rules, key, label, control, NAMES[key])
-            if key == "allowed_symbols":
-                rules.addRow("", quiet("It turns the live rules on"))
-                buys = QHBoxLayout()
-                buys.setSpacing(10)
-                self.funds = [QCheckBox(fund) for fund in FUNDS]
-                for fund in self.funds:
-                    fund.clicked.connect(self._choose_funds)
-                    buys.addWidget(fund)
-                buys.addStretch()
-                limits.addRow(QLabel("Buys"), buys)
-                self.strategy = StrategyPicker(empty=(CHOOSE, why) if why else None, profile=rule, night=True)
-                self.strategy.changed.connect(self._edited)
-                limits.addRow(QLabel("Rule"), self.strategy)
-                self._fields["strategy"] = "Rule", limits, self.strategy
-                control.textChanged.connect(self._show_funds)
-                self._show_funds()
+        # What the owner wants. Where it is not possible the switch is off all the same, and an "off" that was saved then is no choice.
+        self._at_night = wanted_night(owner.data_dir, self.original)
         accounts = self.owner.setup_dialog.accounts or ()
         self.inputs["account_number"].setPlaceholderText(f"full number{f', ends {accounts[0]}'.replace('•', '') if len(accounts) == 1 else ''}")
-        for key in ("max_exposure_usd", "max_order_usd"):
-            self.inputs[key].textChanged.connect(self._say)
+        for key, name in NAMES.items():
+            if key == "max_exposure_usd":
+                self._add_presets(limits)
+            self._add_field(limits if key in FIRST else rules, key, long[key], self.inputs[key], name)
+            if key == "account_number":
+                self._add_funds(limits, RuleRow(empty=(CHOOSE, why) if why else None, profile=rule, confidence=least_confidence(self.original)))
+            elif key == "max_daily_loss_usd":
+                self.small = quiet()
+                limits.addRow("", _across("Stops buying. It does not sell."))
+                limits.addRow(self.small)
+                limits.addItem(QSpacerItem(0, 14))
+            elif key == "allowed_symbols":
+                rules.addRow("", _across("It turns the live rules on"))
+        self.night, self.hours = QCheckBox("Trade at night"), _across()
+        self.night.setObjectName("switch")
+        self.night.clicked.connect(self._choose_night)
+        limits.addRow("", self.night)
+        limits.addRow("", self.hours)
         self.recovery_unit = QComboBox()
         self.recovery_unit.wheelEvent = lambda event: event.ignore()  # Scrolling the page must not edit it.
         for unit in ("manual", "minutes", "hours", "days", "weeks", "months", "years"):
@@ -240,33 +258,100 @@ class CandidateEditor(PictureWindow):
                 self._add_field(rules, key if group == "allocation_policy" else f"earnings {key}", label, control)
         other = QPushButton("Save as…")
         other.setAutoDefault(False)
-        other.clicked.connect(lambda: self._save(ask=True))
+        other.clicked.connect(lambda: self.save(ask=True))
         rules.addRow("Another file", other)
         self.status = quiet()
         self.sheet.box.addWidget(self.status)
         self.save_button = QPushButton("Save")
         self.save_button.setObjectName("primary")
-        self.save_button.clicked.connect(lambda: self._save())
-        self.example_button = QPushButton("Example")
-        self.example_button.clicked.connect(self.apply_example)
-        self.set_actions(self.save_button, self.example_button, self.details_button)
+        self.save_button.clicked.connect(lambda: self.save())
+        self.set_actions(self.save_button, self.details_button)
         self.save_button.setDefault(True)
-        if example:
-            self.apply_example()
-        self._say()
+        self.strategy.changed.connect(self._follow)
+        self.inputs["allowed_symbols"].textChanged.connect(self._show_funds)
+        for key in AMOUNT_PRESETS[0]:
+            self.inputs[key].textChanged.connect(self._follow)
+        self._show_funds()
 
-    def _say(self) -> None:
-        """The sum that GRANDE may hold is the large thing here too, once it is one."""
-        most, each = map(self._sum, ("max_exposure_usd", "max_order_usd"))
+    def _add_funds(self, form, picker: RuleRow) -> None:
+        buys = QHBoxLayout()
+        buys.setSpacing(10)
+        self.funds = [QCheckBox(fund) for fund in FUNDS]
+        for fund in self.funds:
+            fund.clicked.connect(self._choose_funds)
+            buys.addWidget(fund)
+        buys.addStretch()
+        form.addRow(QLabel("Buys"), buys)
+        self.strategy = picker
+        picker.changed.connect(self._edited)
+        picker.wanted.connect(self.choose_strategy)
+        form.addRow(QLabel("Strategy"), picker)
+        self._fields["strategy"] = "Strategy", form, picker
+
+    def choose_strategy(self) -> None:
+        """On the page Strategy, for the funds and the night that stand in this form."""
+        rule, document = self.strategy.profile, copy.deepcopy(self.original)
+        document["scope"]["allowed_symbols"] = self._symbols()
+        if rule:
+            document["strategy"] = rule.as_dict()
+        self.owner.open_live_strategy(rule, self.strategy.set_profile, "Done", document, empty=self.strategy.empty, asker=self, night=self._at_night)
+
+    def _add_presets(self, form) -> None:
+        """Amounts that fit each other. None of them is chosen for the owner."""
+        row, self.presets = QHBoxLayout(), []
+        row.setSpacing(8)
+        for amounts in AMOUNT_PRESETS:
+            choice = QPushButton(usd(amounts["max_exposure_usd"]))
+            choice.setObjectName("choice")
+            choice.setCheckable(True)
+            choice.setAutoDefault(False)
+            choice.setAccessibleDescription(f"Buys up to {choice.text()}. Sets all five amounts")
+            choice.clicked.connect(lambda _checked, amounts=amounts: self._choose_amounts(amounts))
+            self.presets.append(choice)
+            row.addWidget(choice)
+        row.addStretch()
+        form.addItem(QSpacerItem(0, 14))
+        form.addRow(QLabel("Amounts"), row)
+        form.addRow("", _across("Sets all five. Change any."))
+
+    def _choose_amounts(self, amounts: dict) -> None:
+        for key, value in amounts.items():
+            self.inputs[key].setText(f"{'$' if key.endswith('_usd') else ''}{value:g}")
+        self._edited()
+        self._follow()
+
+    def _choose_night(self, wanted: bool) -> None:
+        self._at_night = wanted
+        self._edited()
+        self._follow()
+
+    def _follow(self) -> None:
+        """Say what follows from the entries. The sum that GRANDE may hold is the large thing here too, once it is one."""
+        amounts, symbols = {key: self._entered(key) for key in AMOUNT_PRESETS[0]}, self._symbols()
+        for choice, preset in zip(self.presets, AMOUNT_PRESETS, strict=True):
+            choice.setChecked(amounts == preset)
+        most, each = (value and usd(value) for value in (amounts["max_exposure_usd"], amounts["max_order_usd"]))
         self.large.setText(most or "Your limits")
         self.line.setText("You decide what GRANDE may do" if not most else f"{each} per order" if each else "")
         self.show_view({"kind": "live", "at": None}, f"{'Limits ' if most else ''}{self.large.text()}. {self.line.text()}")
+        able = night_works(symbols, self.strategy.profile or DEFAULT_LIVE_STRATEGY)
+        self.night.setEnabled(able)
+        self.night.setChecked(able and self._at_night)
+        self.hours.setText(f"{self._night_hours()}. Whole shares at a fixed price. Day and night share your limits. Past prices showed no extra gain at night." if able else
+                           f"Only with {DEFAULT_LIVE_STRATEGY.rule.label}" if ETFS & set(symbols) else f"Only with {' or '.join(FUNDS)}")
+        self.night.setAccessibleDescription(self.hours.text())
+        self.small.setText(self.owner.night_note(symbols, amounts["max_order_usd"]) if self.night.isChecked() else "")
+        self.small.setVisible(bool(self.small.text()))
 
-    def _sum(self, key: str) -> str:
+    def _night_hours(self) -> str:
+        """From the close to the opening in New York, on this PC's clock."""
+        closes, opens = (instant((self.owner._day or {}).get(key)) for key in ("closes_at", "opens_at"))
+        return f"{clock(closes)} to {clock(opens)}" if closes and opens else "Between the close and the opening"
+
+    def _entered(self, key: str) -> float | None:
         with suppress(ValueError):
-            if (value := _numeric(self.inputs[key].text(), key)) is not None:
-                return usd(value)
-        return ""
+            return _numeric(self.inputs[key].text(), key, integer=key == "max_orders")
+        return None
 
     def show_details(self, shown: bool) -> None:
         """This window always shows its sheet, so Details turns its page."""
@@ -283,6 +368,7 @@ class CandidateEditor(PictureWindow):
         for fund in self.funds:
             fund.setChecked(fund.text() in self._symbols())
         self._fields["strategy"][1].setRowVisible(self.strategy, bool(ETFS & set(self._symbols())))
+        self._follow()
 
     def _choose_funds(self) -> None:
         chosen = [fund.text() for fund in self.funds if fund.isChecked()]
@@ -307,7 +393,7 @@ class CandidateEditor(PictureWindow):
         return form
 
     def resizeEvent(self, event):  # noqa: N802 - Qt API
-        for form, least in zip(getattr(self, "_forms", ()), (330, 560), strict=False):
+        for form, least in zip(getattr(self, "_forms", ()), (360, 560), strict=False):
             beside = self.width() >= least * text_scale()
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows if beside else QFormLayout.RowWrapPolicy.WrapAllRows)
             level_labels(form, beside=beside)
@@ -333,7 +419,7 @@ class CandidateEditor(PictureWindow):
         self.status.setStyleSheet(f"color: {COLORS['night'][shade]};")
 
     def _edited(self):
-        self._tell("")  # What was refused, or the sums of the example, no longer hold.
+        self._tell("")  # What was refused may be right now.
 
     def _refuse(self, text):
         """Say what is wrong where it is always in sight, by the name on the form, and go to its field."""
@@ -350,26 +436,13 @@ class CandidateEditor(PictureWindow):
             area.ensureWidgetVisible(control, 0, 40)
         self._tell(f"Not saved. {text}", "gold")
 
-    def apply_example(self):
-        """Visible illustrative values, never an account choice or an approval."""
-        example = example_candidate()
-        for key, value in example["scope"].items():
-            if key in self.inputs and key not in {"account_number", "allowed_symbols"}:
-                self.inputs[key].setText(_shown(value, key))
-                self.inputs[key].setCursorPosition(0)
-        for key, value in example["earnings_thresholds"].items():
-            self.earnings_inputs[key].setText(str(value))
-        self.recovery_unit.setCurrentIndex(0)
-        self.recovery_delay.clear()
-        self._tell("An example for one hour, $10 per order")
-
     def _document(self):
         rule = self.strategy.profile
         if rule is None:
             if ETFS & set(self._symbols()):
-                raise ValueError("Rule: choose one")
+                raise ValueError("Strategy: choose one")
             rule = DEFAULT_LIVE_STRATEGY  # A setup without the funds has no use for it, but its file names one.
-        document = copy.deepcopy(self.original) | {"schema_version": 2, "strategy": rule.as_dict()}
+        document = copy.deepcopy(self.original) | {"strategy": rule.as_dict()}
         scope = document["scope"]
         for key, label, kind in SESSION_FIELDS:
             text = self.inputs[key].text().strip()
@@ -382,6 +455,7 @@ class CandidateEditor(PictureWindow):
                     scope[key] = _time(text, label)
             else:
                 scope[key] = text or None
+        scope["night"] = self._at_night and night_works(scope["allowed_symbols"], rule)
         scope["loss_recovery_unit"] = self.recovery_unit.currentData()
         scope["loss_recovery_delay"] = (
             None
@@ -398,10 +472,8 @@ class CandidateEditor(PictureWindow):
         check_candidate_entries(document)
         return document
 
-    def _save(self, *, ask=False):
+    def save(self, *, ask=False):
         """Into the one setup file of the program, or into another one under Details."""
-        if self.strategy.resume_edit():
-            return
         try:
             self._document()
         except ValueError as error:
@@ -418,6 +490,7 @@ class CandidateEditor(PictureWindow):
             return
         try:
             self.saved_path = save_candidate_document(target, self._document(), overwrite=overwrite)
+            keep_app_settings(self.owner.data_dir, night=self._at_night)
         except (OSError, ValueError) as error:
             self._tell(not_saved(error), "gold")
             return

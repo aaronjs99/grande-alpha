@@ -8,6 +8,7 @@ from typing import Any
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from grande_alpha.execution.session_worker import EXIT_ANSWER_SECONDS
 from grande_alpha.execution.situation import briefly, holdings
 from grande_alpha.ui.message_window import MessageWindow, ask
 from grande_alpha.ui.picture_window import bring_up
@@ -46,20 +47,22 @@ class SessionWindowLifecycle:
         return tray
 
     def _ask_exit_action(self) -> None:
-        """Say what still runs, by what the desk says, and ask. Only what answers can go on in the tray."""
+        """Say what still runs, by the same words, and ask. Only what answers can go on in the tray."""
         if (asked := next((part for part in self.findChildren(MessageWindow) if part.windowTitle() == CLOSE and part.isVisible()), None)) is not None:
             bring_up(asked)
             return
-        status, told = self._status, self.desk.situation
-        held, reachable = briefly(holdings(status, self._last_worker_status, self._day)), status.get("worker_reachable") is True
-        tray = {"Close the window only": "tray"} if QSystemTrayIcon.isSystemTrayAvailable() else {}
-        if status.get("running") is True:
-            words, line = "Live is still running", f"{held} held. Stopping does not sell" if held else "Sent orders can still fill"
-            answers = {**tray, "Stop and exit": "stop", "Stay": "cancel"}
-        elif ((status.get("research") or {}).get("paper") or {}).get("active") is True:
-            words, line = f"The {told.mark.lower()} is still running", "Its records stay saved"
-            answers = {**tray, "Stop and exit": "stop", "Stay": "cancel"}
-        elif reachable or status.get("absent") is not True:
+        status, told = self._status, self.situation
+        held, reachable = holdings(status, self._last_worker_status, self._day), status.get("worker_reachable") is True
+        live, playing = status.get("running") is True, ((status.get("research") or {}).get("paper") or {}).get("active") is True
+        tray = {"Close the window only": "tray"} if (live or playing) and QSystemTrayIcon.isSystemTrayAvailable() else {}
+        if live or self._busy == "start":
+            words = f"Live is {'still running' if live else 'starting'}"
+            line = f"{briefly(held)} stay{'s' if len(held) == 1 else ''} held. Stopping does not sell." if held else "Sent orders can still fill"
+            answers = {"Stay": "cancel", **tray, "Stop and exit": "stop"}
+        elif playing or self._paper_busy == "start":
+            words, line = f"Play money is {'still running' if playing else 'starting'}", "Its records stay saved"
+            answers = {"Stay": "cancel", **tray, "Stop and exit": "stop"}
+        elif reachable or status.get("absent") is not True or self._launch_in_progress:
             words, line = (told.words, told.line) if told.trouble else ("Close GRANDE?", "Nothing trades now")
             answers = {"Close" if reachable else "Stop and exit": "stop", "Back": "cancel"}
         else:  # No worker runs. What is wrong stays so, whether this window is open or not.
@@ -111,14 +114,16 @@ class SessionWindowLifecycle:
         try:
             self._refresh_controls()
             self._clear_banner()
-            if self._launch_in_progress and not self._worker_seen:
+            if self._launch_in_progress:  # Else what it starts would go on without a window.
                 deadline = asyncio.get_running_loop().time() + 31  # Just past the launch limit.
                 while self._launch_in_progress and asyncio.get_running_loop().time() < deadline:
                     await asyncio.sleep(0.05)
                 if self._launch_in_progress:
                     raise RuntimeError("The local worker is still starting")
             if self._worker_seen or self._status.get("control_record") != "missing":
-                result = await self._request("shutdown", {}, timeout_seconds=8)
+                # A night order gets the time to end. Without one, a worker that is silent for so long will not answer any more.
+                night = (self._status.get("market") or {}).get("night") or self._status.get("night_order")
+                result = await self._request("shutdown", {}, timeout_seconds=EXIT_ANSWER_SECONDS if night else 8)
                 if result.get("stopped") is not True:
                     raise RuntimeError("The worker did not confirm its stop fence")
         except Exception as error:
@@ -128,11 +133,13 @@ class SessionWindowLifecycle:
                 result = {"stopped": True, **fallback}
                 warning = f"The worker did not answer ({error}). STOP is saved on this PC, but Robinhood was not checked."
             except Exception as fallback_error:
+                self._stop_failed = True
                 warning = f"The worker did not answer ({error}), and STOP could not be saved ({fallback_error})."
 
         warning = warning or self._cleanup_warning(result)
         if warning:
             # Stay in the exiting state until the operator acknowledges the warning.
+            self._refresh_controls()
             self._show_exit_warning_then_close(warning, stop_confirmed=result.get("stopped") is True)
             return
         self._exit_in_flight = False
@@ -166,7 +173,7 @@ class SessionWindowLifecycle:
     def _show_exit_warning_then_close(self, message: str, *, stop_confirmed: bool = True) -> None:
         self._log("warning", f"Check Robinhood: {message}")
         unanswered = message.endswith(".")  # The engine's own words, for Details.
-        box = MessageWindow(self, "Check Robinhood", "Check Robinhood" if stop_confirmed else "STOP not confirmed",
+        box = MessageWindow(self, "Check Robinhood", "Check Robinhood" if stop_confirmed else self.situation.words,
                             "GRANDE may still trade. Check Robinhood now." if not stop_confirmed else
                             "STOP is saved, but GRANDE did not answer" if unanswered else message,
                             more=message if unanswered else "", answers=("Close GRANDE",), night=True, stop=False)

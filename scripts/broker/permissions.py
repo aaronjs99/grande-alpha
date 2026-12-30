@@ -1,7 +1,7 @@
 """Production broker-permission adapter for the mixed execution engine."""
 
 from grande_alpha.broker.base import TicketRefused
-from grande_alpha.execution.standing import validate_contract
+from grande_alpha.execution.standing import night_possible, validate_contract
 
 
 class VerifiedBrokerEligibility:
@@ -22,6 +22,8 @@ class VerifiedBrokerEligibility:
         item = rows[symbol]
         if item.tradeable is not True:
             return False, False, None
+        if intent.night and not (item.night and night_possible(self.broker)):
+            return False, False, None  # It rests until the opening.
         review = await self.broker.review_order(account_number, intent)
         if any(value not in (None, "", []) for value in review.checks.values()):  # {"alert": null} warns of nothing.
             # The checks are provider text and this message reaches worker status.

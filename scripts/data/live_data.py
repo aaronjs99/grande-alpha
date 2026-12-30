@@ -15,8 +15,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from grande_alpha.domain.clock import utc_now
+from grande_alpha.domain.policy import market_stretch, session_bounds
 from grande_alpha.execution.read_retry import read_with_backoff
-from grande_alpha.strategy.base import MAX_SAMPLES, MIN_SPAN, RISK_WINDOW, WAITS
+from grande_alpha.strategy.base import MAX_SAMPLES, MIN_SAMPLES, MIN_SPAN, RISK_WINDOW, WAITS
+from grande_alpha.strategy.intraday import CLOSING_MINUTES
 from grande_alpha.strategy.market import MarketHistory, market_input
 from grande_alpha.strategy.mixed_portfolio import ETFS, MAX_BLIND_HOLD_MINUTES, MAX_WARMING_HOLD_MINUTES
 from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, StrategyProfile
@@ -52,25 +54,34 @@ class LiveDataService:
         self.db.close()
 
     def _history(self, symbol: str, now: datetime) -> MarketHistory:
-        """Read bounded observations in order. Never include a future sample."""
+        """Read bounded observations in order. Never include a future sample, nor one of the night in the day or the reverse."""
         limit = self.policy.max_spread_bps if symbol == "QQQ" else self.thresholds["max_spread_bps"]
+        stretch, since = market_stretch(now, self.scope.night)[0], now - RISK_WINDOW
+        if stretch.kind != "closed":
+            # The first check of a day may still get a quote from just before the opening. With the night that is one of the night.
+            since = max(since, stretch.starts_at - (timedelta(0) if self.scope.night else self._oldest_quote()))
         history = MarketHistory()
         for at, mid, spread in self.db.execute(
             "SELECT * FROM (SELECT quote_at,mid,spread_bps FROM quote_samples WHERE symbol=? "
             "AND quote_at BETWEEN ? AND ? ORDER BY quote_at DESC LIMIT ?) ORDER BY quote_at",
-            (symbol, (now.astimezone(UTC) - RISK_WINDOW).isoformat(), now.astimezone(UTC).isoformat(), MAX_SAMPLES),
+            (symbol, since.astimezone(UTC).isoformat(), now.astimezone(UTC).isoformat(), MAX_SAMPLES),
         ):
             history.add(datetime.fromisoformat(at), mid, spread, limit)
         return history
 
+    def _oldest_quote(self) -> timedelta:
+        return timedelta(seconds=self.scope.max_quote_age_seconds)
+
     def _restore_bars(self, at: datetime) -> None:
         # Stream only the preceding closing bar, the prices it may still repeat, and today's observations. The stream itself
-        # leaves out prices after the bell. Previously running with a different profile cannot transfer indicator state.
-        start = (previous_close(at) - self.stream.step - self.stream.oldest).astimezone(UTC).isoformat()
+        # leaves out prices after the bell, but a wide quote of the morning could still repeat one of the night before it.
+        # Previously running with a different profile cannot transfer indicator state.
+        closed, opens = previous_close(at), session_bounds(at, "regular_hours")[0] - self._oldest_quote()
         history = MarketHistory()
         for stamp, mid, spread in self.db.execute(
-            "SELECT quote_at,mid,spread_bps FROM quote_samples WHERE symbol='QQQ' AND quote_at>=? AND quote_at<? ORDER BY quote_at",
-            (start, at.astimezone(UTC).isoformat()),
+            "SELECT quote_at,mid,spread_bps FROM quote_samples WHERE symbol='QQQ' AND quote_at>=? AND quote_at<? "
+            "AND NOT (quote_at>=? AND quote_at<?) ORDER BY quote_at",
+            [time.astimezone(UTC).isoformat() for time in (closed - self.stream.step - self.stream.oldest, at, closed, opens)],
         ):
             seen = datetime.fromisoformat(stamp)
             history.add(seen, mid, spread, self.policy.max_spread_bps)
@@ -99,9 +110,39 @@ class LiveDataService:
         later = getattr(self.stream.rule, "later", "")
         return "later" if later else "ready", later
 
+    def _figures(self, qqq, history: MarketHistory, signal, market: dict, now: datetime) -> dict:
+        """What the rule looks at in this check, as plain values for the screens. No decision reads them."""
+        funds = {fund: side for side, fund in enumerate(("SQQQ", "TQQQ")) if fund in self.scope.allowed_symbols}
+        points, needed, gauge, seen = history.points, MIN_SPAN.total_seconds() / 60, signal.gauge if signal else None, {}
+        current, rule, step = market_stretch(now, self.scope.night)[0], self.stream.rule, self.stream.step
+        judges, closing = current.starts_at + timedelta(minutes=self.strategy.warmup_minutes) if step else current.starts_at, hasattr(rule, "later")
+        # The first bar of the last half hour has to be complete.
+        buys = current.ends_at - timedelta(minutes=CLOSING_MINUTES) + step if closing else judges
+        # Before its first bar a rule does not say whether it came in time, or whether it lacks the last closing price.
+        known = not step or self.stream.signal or now - current.starts_at < step and getattr(rule, "previous_close", now) is not None
+        hours = {"judges_from": judges.astimezone(UTC).isoformat(), "buys_from": buys.astimezone(UTC).isoformat()} if known else dict.fromkeys(("judges_from", "buys_from"))
+        if market["regime"] != "unavailable" and gauge:
+            by_window = self.stream.window_rule is not None
+            edges = gauge.buys(self.policy.min_regime_confidence)
+            seen = {"unit": "price" if gauge.band else "move", "value": gauge.value, "price": gauge.price, "settled": gauge.settled,
+                    "at": (signal.timestamp if by_window else self.stream.signal_priced_at).astimezone(UTC).isoformat(),
+                    "first": gauge.first, "range": gauge.band and list(gauge.band),
+                    "first_at": gauge.since.isoformat() if by_window else None,
+                    "buys": {fund: edges[side] for fund, side in funds.items()}, "turns": {fund: gauge.turns[side] for fund, side in funds.items()},
+                    "over": FUNDS.get(market["regime"]) if market["confidence"] >= self.policy.min_regime_confidence else None}
+        return {"rule": self.strategy.name, "only_at_close": closing, **hours,
+                "trades": sorted(set(self.scope.allowed_symbols) - {"QQQ"}), "first_at": points[0][0].isoformat() if points else None, "needed": needed,
+                # Both the time and the number of prices have to be there.
+                "done": min(needed, (points[-1][0] - points[0][0]).total_seconds() / 60, needed * len(points) / MIN_SAMPLES) if points else 0.0,
+                "qqq": [qqq.mid, qqq.latest_book_timestamp.astimezone(UTC).isoformat()] if qqq else [points[-1][1], points[-1][0].isoformat()] if points else None,
+                "gauge": seen or None}
+
     async def snapshot(self) -> dict:
-        symbols = sorted(set(self.scope.allowed_symbols) | {"QQQ"})
+        stretch = market_stretch(utc_now(), self.scope.night)[0]
         stock_symbols = set(self.scope.allowed_symbols) - ETFS - {"QQQ"}
+        if stretch.kind == "night":
+            stock_symbols = set()  # Only the funds are traded at night.
+        symbols = sorted((ETFS & set(self.scope.allowed_symbols)) | stock_symbols | {"QQQ"})
         # The slow earnings refresh runs first so it cannot age the quotes.
         if self.earnings_client is None:
             observation_coverage = {
@@ -116,6 +157,9 @@ class LiveDataService:
         # Taken after the last read: a book that changed while the request was in
         # flight is current, and one stamped ahead of this clock is unusable for now.
         now = utc_now()
+        current = market_stretch(now, self.scope.night)[0]
+        if self.scope.night and current != stretch and current.kind != "closed":
+            return await self.snapshot()  # The market opened or closed meanwhile, and the other stretch asks for other symbols.
         fresh = {}
         clock_slow = any((quote.latest_book_timestamp or now) > now for quote in quotes.values())
         for symbol, quote in quotes.items():
@@ -146,6 +190,10 @@ class LiveDataService:
         collecting_prices = bool(qqq and funds and collecting and not history_ready)
         warming = set(ETFS) if market["regime"] == "unavailable" and collecting else set()
         rule_state, rule_note = self._rule_state(qqq, history, signal, warming) if funds else ("", "")
+        figures = None
+        if funds:
+            with contextlib.suppress(Exception):  # What is only drawn may not end a check.
+                figures = self._figures(qqq, history, signal, market, now)
         events = []
         missing = []
         theses = dict.fromkeys(self.scope.allowed_symbols, False) | dict.fromkeys(ETFS, True)
@@ -199,6 +247,7 @@ class LiveDataService:
                 "theses": theses,
                 "coverage": {"market_history_ready": bool(qqq and history_ready),
                              "rule_state": rule_state, "rule_note": rule_note, "warmup_minutes": self.warmup_minutes,
+                             "figures": figures,
                              "strategy": self.strategy.label,
                              "strategy_fingerprint": self.strategy.fingerprint,
                              "signal": signal.reason if signal else "Waiting for fresh QQQ data",

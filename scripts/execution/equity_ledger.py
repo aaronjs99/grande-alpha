@@ -7,12 +7,16 @@ import json
 import math
 import sqlite3
 import threading
-from datetime import UTC, date, datetime, timedelta
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
+from grande_alpha.broker.base import LocalBrokerError
 from grande_alpha.domain.order_models import BrokerOrder
-from grande_alpha.domain.policy import EASTERN
-from grande_alpha.execution.equity_execution import EquityOrderIntent
+from grande_alpha.domain.policy import session_bounds, trading_date
+from grande_alpha.execution.equity_execution import NIGHT_ROUTE, EquityOrderIntent
 from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
 
 EQUITY_SCHEMA = """
@@ -44,6 +48,10 @@ EQUITY_SCHEMA = """
                 account TEXT NOT NULL, symbol TEXT NOT NULL, seconds REAL NOT NULL CHECK(seconds >= 0),
                 PRIMARY KEY(account,symbol)
             );
+            CREATE TABLE IF NOT EXISTS equity_v1_night_orders (
+                ref TEXT PRIMARY KEY REFERENCES equity_v1_intents(ref),
+                asked_at TEXT, asks INTEGER NOT NULL DEFAULT 0, ended_at TEXT, differs INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS equity_v1_unanswered (
                 ref TEXT PRIMARY KEY REFERENCES equity_v1_intents(ref),
                 approval_id TEXT NOT NULL DEFAULT '', refused INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT '',
@@ -54,6 +62,136 @@ EQUITY_SCHEMA = """
 
 class ExecutionLeaseBusy(RuntimeError):
     """Another owner retains the account lease until its durable expiry."""
+
+
+class TicketDiffers(LocalBrokerError):
+    """Robinhood holds our night order with other terms than ours. Its number is recorded, so that it can be cancelled."""
+
+
+@dataclass(frozen=True)
+class NightOrder:
+    """An order for the 24 Hour Market with what was asked and seen of it since. Only such an order is ever cancelled."""
+
+    account: str
+    ref: str
+    state: str
+    order_id: str | None
+    symbol: str
+    side: str
+    quantity: float
+    limit_price: float
+    submitted_at: datetime
+    asks: int  # How often its end was asked for.
+    ended_at: datetime | None  # When its end was first seen.
+    rejected: bool  # Robinhood took it and then did not let it trade.
+    filled: float
+
+    @property
+    def open(self) -> bool:
+        return self.state in {"submitting", "unknown", "open"}
+
+    @property
+    def ticket(self) -> dict:
+        """It as `unresolved_tickets` describes an order, for the judge in settling.py."""
+        return {"ref": self.ref, "order_id": self.order_id, "symbol": self.symbol, "side": self.side, "dollar_amount": None,
+                "quantity": self.quantity, "limit_price": self.limit_price, "market_hours": NIGHT_ROUTE[1],
+                "submitted_at": self.submitted_at.isoformat()}
+
+    @property
+    def rest(self) -> float:
+        return max(0.0, self.quantity - self.filled)
+
+    @property
+    def text(self) -> str:
+        return f"{self.side} {self.quantity:g} {self.symbol} at ${self.limit_price:.2f}"
+
+    @property
+    def until(self) -> datetime:
+        """When Robinhood ends it by itself: at the end of its trading day, 8 PM New York time or 5 PM on a half day."""
+        return session_bounds(self.submitted_at, NIGHT_ROUTE[1])[1]
+
+
+def night_orders(db: sqlite3.Connection, since: datetime, account: str | None = None) -> list[NightOrder]:
+    """The night orders sent or ended since then, the latest first, and in any case one whose end is not known yet."""
+    found = []
+    for owner, ref, state, order_id, payload, *times, asks, failed_at, filled in db.execute(
+            "SELECT i.account,i.ref,i.state,i.order_id,i.payload,d.submitted_at,n.ended_at,n.asks,u.absent_at,TOTAL(f.quantity) "
+            "FROM equity_v1_night_orders n JOIN equity_v1_intents i ON i.ref=n.ref JOIN equity_v1_dispatch d ON d.ref=n.ref "
+            "LEFT JOIN equity_v1_unanswered u ON u.ref=n.ref "
+            "LEFT JOIN equity_v1_fills f ON f.ref=n.ref WHERE (?1 IS NULL OR i.account=?1) "
+            "AND (d.submitted_at>=?2 OR n.ended_at>=?2 OR i.state IN ('submitting','unknown','open')) "
+            "GROUP BY n.ref ORDER BY d.submitted_at DESC", (account, since.astimezone(UTC).isoformat())):
+        ticket = json.loads(payload)
+        submitted, ended = (at and datetime.fromisoformat(at) for at in times)
+        found.append(NightOrder(owner, ref, state, order_id, ticket["symbol"], ticket["side"], ticket["quantity"], ticket["limit_price"],
+                                submitted, asks, ended, state == "terminal" and failed_at is not None, filled))
+    return found
+
+
+def for_the_night(ticket: dict) -> bool:
+    """Whether a recorded ticket went to the 24 Hour Market, as `night` says of one that is not recorded yet."""
+    return ticket.get("market_hours") == NIGHT_ROUTE[1]
+
+
+class Holding(NamedTuple):
+    """What the fills of one symbol leave."""
+
+    shares: float = 0.0
+    cost: float = 0.0  # At the average price of its shares, with the fees.
+    opened_at: str = ""
+    at_night: bool = False  # Whether a night order bought it.
+
+
+def replay_fills(db: sqlite3.Connection, account: str, before: str = "9999") -> Iterator[tuple[sqlite3.Row, Holding, Holding]]:
+    """Every recorded fill before a time, the oldest first, with what was held of its symbol before it and what after it."""
+    held: dict[str, Holding] = {}
+    for fill in db.execute("SELECT f.ref,f.symbol,f.side,f.quantity,f.price,f.fee,f.executed_at,i.payload FROM equity_v1_fills f "
+                           "JOIN equity_v1_intents i ON i.ref=f.ref WHERE f.account=? AND f.executed_at<? ORDER BY f.executed_at,f.execution_id", (account, before)):
+        was = held.get(fill["symbol"], Holding())
+        if fill["side"] == "buy":
+            # On top of a rest that cannot be sold a new holding begins.
+            began = (fill["executed_at"], for_the_night(json.loads(fill["payload"]))) if was.shares * fill["price"] <= RESIDUE_USD else was[2:]
+            now = Holding(was.shares + fill["quantity"], was.cost + fill["quantity"] * fill["price"] + fill["fee"], *began)
+        else:
+            left = max(0.0, was.shares - fill["quantity"])
+            now = Holding(left, was.cost * left / was.shares if was.shares else 0.0, *was[2:])
+        held[fill["symbol"]] = now
+        yield fill, was, now
+
+
+def counted_dollars(order) -> float | None:
+    """What an order counts toward the daily amount, or None when it does not count as an order either.
+
+    A night order may wait in vain, so once it has ended only what it filled counts. Every other one counts in full.
+    """
+    if order["state"] != "terminal" or not for_the_night(json.loads(order["payload"])):
+        return order["notional"]
+    return order["paid"] or None
+
+
+def used_up(orders: int, traded: float, max_orders: int, max_daily_notional_usd: float) -> bool:
+    """Whether what counts today leaves no room for another purchase. One may be smaller than the largest order that is allowed."""
+    return orders >= max_orders or traded + RESIDUE_USD > max_daily_notional_usd
+
+
+def other_terms(intent: dict, order: BrokerOrder, *, known: bool) -> str:
+    """Which of our terms the broker's record of an order does not have; empty when it has them all. Of an order that is
+    `known` to be ours neither its route counts nor what the record leaves out."""
+    if not known and any(str(order.raw.get(theirs)).strip().lower() != intent[ours] for theirs, ours in (
+            ("type", "order_type"), ("time_in_force", "time_in_force"), ("market_hours", "market_hours"))):
+        return "route"
+    for name, expected, actual, tolerance in (
+            ("amount", intent["quantity"], order.quantity, 1e-8), ("amount", intent["dollar_amount"], order.dollar_amount, 1e-8),
+            ("price", intent["limit_price"], order.raw.get("price"), 1e-6)):
+        if expected is None or known and actual is None:
+            continue
+        try:
+            same = math.isclose(expected, float(actual), rel_tol=1e-9, abs_tol=tolerance)
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            return name
+    return ""
 
 
 class EquityLedger:
@@ -167,15 +305,40 @@ class EquityLedger:
                 "INSERT INTO equity_v1_dispatch VALUES(?,?,?)",
                 (ref, submitted_at.astimezone(UTC).isoformat(), notional),
             )
+            payload = self._db.execute("SELECT payload FROM equity_v1_intents WHERE ref=?", (ref,)).fetchone()["payload"]
+            if for_the_night(json.loads(payload)):
+                self._db.execute("INSERT INTO equity_v1_night_orders(ref) VALUES(?)", (ref,))
+
+    def night_orders(self, account: str | None, since: datetime) -> list[NightOrder]:
+        with self._lock:
+            return night_orders(self._db, since, account)
+
+    def note_cancel(self, ref: str, asked_at: datetime) -> None:
+        """Record that the end of a night order is being asked for, before the request goes out."""
+        with self.transaction():
+            if self._db.execute("UPDATE equity_v1_night_orders SET asked_at=?,asks=asks+1 WHERE ref=?",
+                                (asked_at.astimezone(UTC).isoformat(), ref)).rowcount != 1:
+                raise ValueError("Only a night order of GRANDE may be cancelled")
+
+    def reopen(self, ref: str) -> bool:
+        """Follow an order again that shows signs of life after its end, or its absence, was recorded. One without a number is
+        looked for again. Not beside another open one, so False says that nothing has changed."""
+        with contextlib.suppress(sqlite3.IntegrityError), self.transaction():
+            self._db.execute("UPDATE equity_v1_intents SET state=CASE WHEN order_id IS NULL THEN 'unknown' ELSE 'open' END "
+                             "WHERE ref=? AND state IN ('terminal','resolved_absent')", (ref,))
+            self._db.execute("UPDATE equity_v1_night_orders SET ended_at=NULL WHERE ref=?", (ref,))
+            return True
+        return False
 
     def daily_usage(self, account: str, day: str) -> dict:
         requested = date.fromisoformat(day)
+        since = datetime.combine(requested - timedelta(days=2), time(), tzinfo=UTC)  # Only to leave old orders out of the count.
         with self._lock:
             rows = self._db.execute(
-                "SELECT i.state,d.submitted_at,d.notional FROM equity_v1_intents i "
-                "LEFT JOIN equity_v1_dispatch d ON i.ref=d.ref WHERE i.account=? "
-                "AND i.state NOT IN ('reserved','abandoned')",
-                (account,),
+                "SELECT i.state,i.payload,d.submitted_at,d.notional,TOTAL(f.quantity*f.price) AS paid FROM equity_v1_intents i "
+                "LEFT JOIN equity_v1_dispatch d ON i.ref=d.ref LEFT JOIN equity_v1_fills f ON f.ref=i.ref WHERE i.account=? "
+                "AND i.state NOT IN ('reserved','abandoned') AND (d.submitted_at IS NULL OR d.submitted_at>=?) GROUP BY i.ref",
+                (account, since.isoformat()),
             ).fetchall()
         count, amount = 0, 0.0
         for row in rows:
@@ -184,9 +347,9 @@ class EquityLedger:
             when = datetime.fromisoformat(row["submitted_at"])
             if when.tzinfo is None or not math.isfinite(row["notional"]) or row["notional"] <= 0:
                 raise ValueError("Invalid durable stock usage")
-            if when.astimezone(EASTERN).date() == requested:
+            if trading_date(when, "all_day_hours") == requested and (dollars := counted_dollars(row)) is not None:
                 count += 1
-                amount += row["notional"]
+                amount += dollars
         return {"orders": count, "notional": amount}
 
     def orders_since(self, account: str, since: datetime) -> int:
@@ -200,28 +363,22 @@ class EquityLedger:
             ).fetchone()
         return int(row["count"])
 
-    def holding_open_times(self, account: str) -> dict[str, str]:
+    def holdings_opened(self, account: str) -> dict[str, tuple[str, bool]]:
+        """When each holding began, and whether a night order bought it."""
+        held = {}
         with self._lock:
-            rows = self._db.execute(
-                "SELECT symbol,side,quantity,price,executed_at FROM equity_v1_fills "
-                "WHERE account=? ORDER BY executed_at,execution_id",
-                (account,),
-            ).fetchall()
-        quantities, opened = {}, {}
-        for row in rows:
-            symbol = row["symbol"]
-            before = quantities.get(symbol, 0)
-            after = before + row["quantity"] * (1 if row["side"] == "buy" else -1)
-            if after < -1e-8:
-                raise ValueError("Execution history implies short inventory")
-            # Buying on top of an unsellable residue opens a new holding.
-            flat = before <= 1e-8 or (row["side"] == "buy" and before * row["price"] <= RESIDUE_USD)
-            if flat and after > 1e-8:
-                opened[symbol] = row["executed_at"]
-            elif after <= 1e-8:
-                opened.pop(symbol, None)
-            quantities[symbol] = max(0, after)
-        return opened
+            for fill, was, now in replay_fills(self._db, account):
+                if fill["side"] == "sell" and fill["quantity"] - was.shares > 1e-8:
+                    raise ValueError("Execution history implies short inventory")
+                held[fill["symbol"]] = now
+        return {symbol: (now.opened_at, now.at_night) for symbol, now in held.items() if now.shares > 1e-8}
+
+    def bought_at_night(self, account: str) -> set[str]:
+        """What is held since a night order bought it."""
+        with self._lock:
+            if self._db.execute("SELECT 1 FROM equity_v1_night_orders LIMIT 1").fetchone() is None:
+                return set()  # Without a night there is no need to read years of fills.
+        return {symbol for symbol, (_, at_night) in self.holdings_opened(account).items() if at_night}
 
     def note_unanswered(self, ref: str, **found) -> None:
         """Keep what is known of an order whose answer did not say what became of it: the id of Robinhood's `approval_id`,
@@ -241,11 +398,12 @@ class EquityLedger:
             if cursor.rowcount != 1:
                 raise ValueError("Only an attempted order can become unknown")
 
-    def abandon_reserved(self, ref: str):
-        """Release only a ticket proven never to have crossed the dispatch boundary."""
+    def abandon_reserved(self, ref: str, *, unsent: bool = False):
+        """Release only a ticket proven never to have crossed the dispatch boundary. One that is recorded as being sent is that
+        only for the engine that was about to send it, and says so with `unsent`."""
         with self.transaction():
             cursor = self._db.execute(
-                "UPDATE equity_v1_intents SET state='abandoned' WHERE ref=? AND state='reserved'", (ref,)
+                "UPDATE equity_v1_intents SET state='abandoned' WHERE ref=? AND (state='reserved' OR ? AND state='submitting')", (ref, unsent)
             )
             if cursor.rowcount != 1:
                 raise ValueError("Attempted orders cannot be abandoned or reset")
@@ -268,14 +426,6 @@ class EquityLedger:
             if failed_at is not None:
                 self.note_unanswered(ref)
                 self._db.execute("UPDATE equity_v1_unanswered SET absent_at=? WHERE ref=?", (failed_at.astimezone(UTC).isoformat(), ref))
-
-    def reopen_absent(self, account: str, ref: str) -> None:
-        """An order that proved absent shows signs of life after all, so it is looked for again."""
-        with self.transaction():
-            cursor = self._db.execute("UPDATE equity_v1_intents SET state='unknown' WHERE ref=? AND account=? "
-                                      "AND state='resolved_absent'", (ref, account))
-            if cursor.rowcount != 1:
-                raise ValueError("Only an order recorded as absent can be looked for again")
 
     def failures(self, account: str, since: datetime) -> list[dict]:
         """The orders sent since then that proved absent or that Robinhood rejected, the newest first, back to the last one it took."""
@@ -320,7 +470,7 @@ class EquityLedger:
             ).fetchall()
         return [{key: row[key] for key in ("ref", "state", "order_id", "submitted_at", "approval_id", "refused")}
                 | {key: json.loads(row["payload"])[key]
-                   for key in ("symbol", "side", "order_type", "dollar_amount", "quantity", "created_at")}
+                   for key in ("symbol", "side", "order_type", "dollar_amount", "quantity", "limit_price", "market_hours", "created_at")}
                 for row in rows]
 
     def references(self, account: str) -> dict[str, str]:
@@ -377,6 +527,7 @@ class EquityLedger:
         went through an approval. `ours` says that execution/settling.py has recognised an order without our reference.
         Creation times never decide identity: the two clocks may differ. Returns True when a
         newly bound order is dated before its ticket, which means this computer's clock is ahead.
+        A night order with other terms than ours is recorded all the same, and then raises TicketDiffers once.
         """
         from grande_alpha.broker.base import REJECTED_ORDER_STATES, normalized_order_state, order_is_terminal
 
@@ -400,22 +551,12 @@ class EquityLedger:
                 raise ValueError("Provider order identity changed")
             if (order.symbol, order.side) != (intent["symbol"], intent["side"]):
                 raise ValueError("Provider order does not match the recorded ticket")
-            for raw_key, intent_key in (
-                ("type", "order_type"),
-                ("time_in_force", "time_in_force"),
-                ("market_hours", "market_hours"),
-            ):
-                # Known to be ours, it counts whatever the list calls its route: refusing it would only hide what is held.
-                if row["order_id"] is None and not ours and (
-                        str(order.raw.get(raw_key)).strip().lower() != str(intent[intent_key]).lower()):
-                    raise ValueError("Provider route does not match the recorded ticket")
-            for name in ("quantity", "dollar_amount"):
-                expected = intent[name]
-                actual = getattr(order, name)
-                if expected is not None and (
-                    row["order_id"] is None and not ours if actual is None else not math.isclose(expected, actual, rel_tol=1e-9, abs_tol=1e-8)
-                ):
-                    raise ValueError("Provider amount does not match recorded ticket")
+            night = self._db.execute("SELECT differs FROM equity_v1_night_orders WHERE ref=?", (ref,)).fetchone()
+            # Once the day's order is known to be ours, it counts whatever the list leaves out or calls its route: refusing it would
+            # only hide what is held. A night order with other terms is cancelled, so its terms are compared at every reading.
+            differing = other_terms(intent, order, known=night is None and (row["order_id"] is not None or ours))
+            if differing and night is None:
+                raise ValueError(f"Provider {differing} does not match the recorded ticket")
             existing = self._db.execute(
                 "SELECT execution_id FROM equity_v1_fills WHERE ref=?", (ref,)
             ).fetchall()
@@ -460,6 +601,11 @@ class EquityLedger:
                     self.note_unanswered(ref, kind="rejected")
                 self._db.execute("UPDATE equity_v1_unanswered SET absent_at=? WHERE ref=?",
                                  (observed_at.astimezone(UTC).isoformat() if failed else None, ref))
+            if night is not None:
+                self._db.execute("UPDATE equity_v1_night_orders SET differs=?,ended_at=COALESCE(ended_at,?) WHERE ref=?", (
+                    bool(differing or night["differs"]), observed_at.astimezone(UTC).isoformat() if terminal else None, ref))
+        if differing and not night["differs"]:
+            raise TicketDiffers(f"Robinhood recorded another {differing} than the one sent, so GRANDE cancels the order and stops")
         return (row["order_id"] is None
                 and order.created_at < datetime.fromisoformat(intent["created_at"]) - timedelta(seconds=5))
 

@@ -23,8 +23,8 @@ The checklist covers:
 - The PowerShell launcher passing named `build` and `install` options on and refusing unknown ones,
   with stand-in scripts. This step is skipped, and says so, when PowerShell is not installed.
 - Offscreen desktop startup, narrow setup, empty journal and Trades without starting a worker.
-- The words of the desk for every state of a session, with large text too; STOP by button and keys from every window,
-  sent before any picture; the question before closing, and approval terms that never overlap.
+- The words of the window for every state of a session, with large text too; STOP by button and keys from every page and window,
+  sent before any picture; the places in all widths, the figures of Home, the ways back after an interruption; the question before closing, and approval terms that never overlap.
 - Strict JSON inputs in the accepted encodings, incomplete candidate rejection and no file replaced unasked.
 - Read-only records that neither initialize missing databases nor change saved files, and that
   treat a database holding only worker control as empty.
@@ -41,6 +41,8 @@ The checklist covers:
 - The live allocation engine against a synthetic broker: capped build-up and exit, exits past a
   blocked, slow or rate-limited exit, open-order and read-failure waits, uncertain placement, unusable quotes, missing
   data and warm-up limits, clock differences and order resolution.
+- The night: its hours, its approval, prices of its own, whole shares, and a night order that comes to a known end whatever
+  breaks around it; whole synthetic weeks with a clock that jumps.
 - The Android app's answers from first look to sign-out, with a stand-in for Android: setup, approval, paper run, stop,
   alarms, the day's record and a session that Android ended. The app itself has [its own build](../android/README.md).
 - Quiet paper-only exit while uncertain broker context still warns until acknowledged.

@@ -63,6 +63,7 @@ def review_text(review: dict[str, Any]) -> str:
         f"Symbols: {', '.join(review.get('allowed_symbols') or ()) or 'None'}",
         f"Starts: {_when(review.get('starts_at'), 'Not reported')}",
         f"Expires: {_when(review.get('expires_at'), 'No expiry reported')}",
+        f"Trades: {'day and night' if review.get('night') else 'by day only'}",
         "",
         "Limits" if review.get("can_buy") is not False else "Limits, though it buys nothing before it ends",
         *(f"  {line}" for line in limit_lines(review.get("limits") or {})),
@@ -71,16 +72,16 @@ def review_text(review: dict[str, Any]) -> str:
         lines.extend(("", "Robinhood asks you about each order", f"  {ALONE}"))
     recovery = review.get("loss_recovery") or {}
     if recovery.get("unit") == "manual":
-        recovery_text = "  Purchases stay off until you run `session recovery-ack` in the command line"
+        recovery_text = "  Purchases stay off until you clear the pause"
     elif recovery.get("unit"):
         recovery_text = f"  Delay: {recovery.get('delay')} {recovery.get('unit')}"
     else:
         recovery_text = "  Not reported"
     lines.extend(("", "After the daily loss stop", recovery_text))
     if (strategy := review.get("strategy")) and ETFS & set(review.get("allowed_symbols") or ()):  # The rule never trades a stock.
-        settings, voters = strategy["parameters"], strategy.get("components") or {}
+        voters = strategy.get("components") or {}
         lines.extend(("", "Rule for TQQQ and SQQQ", f"  {review.get('strategy_label') or strategy['name']}",
-                      *_named(settings, SETTINGS)))
+                      *(f"  {SETTINGS[key].label}: {display_value(SETTINGS[key].shown(value))}" for key, value in strategy["parameters"].items())))
         if voters:
             lines.append(f"  Voting: {', '.join(f'{STRATEGY_NAMES.get(name, name)} v{version}' for name, version in voters.items())}")
     lines.extend(("", "Allocation and risk limits", *_named(review.get("allocation_policy"), POLICY_LABELS)))

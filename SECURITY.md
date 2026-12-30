@@ -36,7 +36,8 @@ This community project does not guarantee a response time, embargo period, bount
 - Order requests use idempotency references and local audit receipts.
 - Unknown account, quote, order, or provider state fails closed. Research evidence does not itself
   authorize orders.
-- Stop is best effort, not an exchange-side guarantee. GRANDE cannot cancel an order.
+- Stop is best effort, not an exchange-side guarantee. GRANDE can cancel only its own orders for the night market, and only
+  Robinhood's order list proves that one has ended.
 - GRANDE Alpha installs no background execution scheduler.
 
 ## Out-of-scope claims

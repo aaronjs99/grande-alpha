@@ -58,8 +58,15 @@ shutdown reporting, history downloads and a paper session through local IPC. No 
 
 For UI changes, also exercise the supported portrait and landscape layouts and attach only redacted
 screenshots. For packaging changes, run `.\grande.ps1 build` and treat the result as an unsigned candidate. For changes in
-`android/`, run there `./gradlew assembleDebug lintDebug`, then `node page/test/page.js` (needs Python 3, Node and
-Playwright with Chromium), and open the app in an emulator.
+`android/`, run there `./gradlew assembleDebug lintDebug`, then the tests of the page, and open the app in an emulator.
+
+For the page alone, `python3 page/build.py` builds it without Gradle; its demo, `page/dist/demo/index.html`, opens in any
+browser with a made-up engine. Its tests need Python 3.11 or later, Node, and Playwright with Chromium:
+
+- `node page/test/unused.js` finds scripts and styles that nothing uses any more.
+- `node page/test/page.js` opens every situation of the demo in many sizes, compares the words with those of the real engine and
+  walks through setup, approval and STOP. `node page/test/page.js "sign-in"` runs only the tests with that in their name.
+- `node page/test/strategy.js` tries the page **Strategy** with fingers, keys and wrong entries.
 
 ## Pull requests
 
