@@ -18,6 +18,7 @@ CHECKS = {
     "HOLDING_WITHOUT_DATA": "No signal, still holding",
     "READ_UNAVAILABLE": "Robinhood did not answer",
     "SETTLING": "Checking the last order",
+    "SETTLED": "Last order checked",
     "WAITING_FOR_YES": "Robinhood wants your yes",
     "WAITING_TO_RETRY": "Last order failed",
     "BUSY": "Last check still running",
@@ -47,8 +48,13 @@ FAILURES = {
     "not_tradable": "not tradable now",
     "closed": "the market is closed",
     "limits": "a limit of Robinhood",
-    "": "no reason given",
+    "rejected": "Robinhood rejected the order",
 }
+
+
+def why_failed(failed: dict[str, Any]) -> str:
+    """Why Robinhood did not take the last order. A sentence of its own that fits no kind stands in Details, on this device only."""
+    return FAILURES.get(failed.get("kind")) or ("see Details for what Robinhood said" if failed.get("said") else "no reason given")
 
 
 def why(reasons: Any) -> str:

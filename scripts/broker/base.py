@@ -22,6 +22,8 @@ TERMINAL_ORDER_STATES = frozenset(
     }
 )
 
+REJECTED_ORDER_STATES = frozenset({"rejected", "failed", "voided"})  # It never could fill. Whoever cancels an order had one.
+
 
 def normalized_order_state(state: str) -> str:
     return str(state or "").strip().lower()
@@ -46,6 +48,10 @@ class LocalBrokerError(BrokerError):
 
 class BrokerReadUnavailable(LocalBrokerError):
     """A read or order review got no usable answer. It changed nothing, so it may be repeated."""
+
+
+class BrokerAnswerUnclear(BrokerReadUnavailable):
+    """An answer came, but it contradicts itself, as for an order that is listed halfway through its fill."""
 
 
 class TicketRefused(LocalBrokerError):

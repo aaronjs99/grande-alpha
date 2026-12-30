@@ -583,7 +583,8 @@ async def check_transport(directory: Path) -> None:
                 before = len(opened)
                 refusal = {"code": -32000, "message": said} if number % 2 else {"isError": True, "content": [{"type": "text", "text": said}]}
                 error = await failure(lambda broker=broker: broker._call("place_equity_order", {}), refusal)
-                require(isinstance(error, PlacementUnanswered) and error.refused and error.kind == kind and calls == ["place_equity_order"]
+                clear = kind in {"buying_power", "not_tradable", "closed"}  # Only these words cannot come from a gateway or a request for a yes.
+                require(isinstance(error, PlacementUnanswered) and error.refused is clear and error.kind == kind and calls == ["place_equity_order"]
                         and str(error) == "Robinhood answered the order with an error" and len(error.said) <= 160
                         and not re.search(r"[0-9]{4}", error.said) and error.said[:8] == said[:8], f"A refusal was read wrongly: {error.said}")
                 require(await failure(broker.get_accounts) is None and len(opened) == before, "A refused order closed the connection")
@@ -1060,6 +1061,22 @@ async def check_control(directory: Path) -> None:
         with patch.object(worker_cli, "LocalControlClient", lambda _target: SimpleNamespace(request=frozen)):
             require(saved_live_session(directory)["running"] and run("session", "stop") == 0 and requests[-1] == ("frozen", False),
                     "STOP on the command line waits for a frozen worker before it is saved")
+        # The command line shows the one order that fits before it asks for a word, and asks for none that cannot help.
+        order = {"order_id": "order-0", "symbol": "TQQQ", "side": "buy"}
+        for looked, typed, sent in (({"offer": order, "reasons": ["x"]}, "TAKE one", {"ref": "one", "phrase": "TAKE one", "order_id": "order-0"}),
+                                    ({"offer": None, "reasons": []}, "RESOLVE one", {"ref": "one", "phrase": "RESOLVE one"}),
+                                    ({"offer": None, "reasons": ["x"]}, None, {"ref": "one"})):
+            asked = []
+
+            def resolving(operation, payload, looked=looked, asked=asked, **_options):
+                asked.append(payload)
+                return ({"version": __version__} if operation == "status" else {"resolved": True} if "phrase" in payload
+                        else {"resolved": False} | looked if payload else {"unresolved": [{"ref": "one"}]})
+
+            with (patch.object(worker_cli, "LocalControlClient", lambda _target, resolving=resolving: SimpleNamespace(request=resolving)),
+                  patch("builtins.input", side_effect=[typed]) as words, patch("builtins.print")):
+                require(run("session", "resolve-order", "one") == int(typed is None) and asked[-1] == sent and words.called is bool(typed),
+                        f"The command line resolves an order with {asked[-1]}")
         launches.clear()
         try:
             run("session", "resolve-order")
@@ -1200,7 +1217,7 @@ async def check_exit(directory: Path) -> None:
         stopped.mkdir()
         with contextlib.closing(WorkerControlStore(stopped / "grande_alpha.db")) as saved, saved._db:
             saved.stop()
-            saved._db.execute("CREATE TABLE equity_v1_intents (state TEXT)")
+            saved._db.execute("CREATE TABLE equity_v1_intents (state TEXT, account TEXT)")
             saved._db.execute("CREATE TABLE equity_v1_fills (account TEXT, symbol TEXT, side TEXT, quantity REAL, price REAL)")
             saved._db.execute("INSERT INTO equity_v1_fills VALUES('x','TQQQ','buy',2.5,80),('x','TQQQ','sell',2.4999,80)")
         # An ordinary next start; a STOP that no worker answered; a worker that is silent; one that crashed; a lost order;
@@ -1214,7 +1231,7 @@ async def check_exit(directory: Path) -> None:
             with contextlib.closing(sqlite3.connect(stopped / "grande_alpha.db")) as saved, saved:
                 saved.execute("UPDATE worker_control SET running=?", (running,))
                 saved.execute("DELETE FROM equity_v1_intents")
-                saved.execute("INSERT INTO equity_v1_intents VALUES(?)", (state,))
+                saved.execute("INSERT INTO equity_v1_intents VALUES(?,'x')", (state,))
                 if name == "holding":
                     saved.execute("INSERT INTO equity_v1_fills VALUES('x','SQQQ','buy',1.5,20),('y','SQQQ','buy',1,20)")  # Two accounts.
             window = SessionWindow(directory, auto_probe=False, launcher=unavailable)

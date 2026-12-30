@@ -733,17 +733,43 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.has("#page", "Go live");
   await app.close();
 
-  // An order without an answer.
+  // An order without an answer. GRANDE looks for it by itself and goes on.
   app = await open("uncertain");
-  await app.has("h1", "One order has no answer");
+  await app.has("h1", "Checking the last order");
+  await app.has("#page", "Nothing else is sent meanwhile");
+  assert.equal(await app.stop(), "STOP live trading");
+  await app.gone("#page .acts button");
+  await app.page.goto(app.page.url().replace("&seed=1", ""));  // Without a seed its clock runs.
+  await app.has("h1", "Checking the last order");
+  await app.page.waitForFunction(() => !/Checking/.test(document.querySelector("h1")?.innerText || "Checking"), null, { timeout: 30e3 });
+  await app.has("#strip", "Live");
+  await app.close();
+  app = await open("asked");
+  await app.has("h1", "Robinhood wants your yes");
+  await app.has("#page", "Answer in the Robinhood app");
+  await app.sheet("today/details");
+  await app.has("#sheet", "Trade approvals off");
+  await app.close();
+  // If it cannot tell, the owner recognises the one order that fits, or says that there is none.
+  for (const [answer, word, sent, told] of [[{}, "TAKE", { order_id: "order-demo" }, "Taken over"], [{ offer: null, reasons: [] }, "RESOLVE", {}, "Recorded as absent"]]) {
+    app = await open("unclear");
+    await app.has("h1", "One order has no answer");
+    await app.change("resolve_order", answer);
+    await app.tap("do-lookUp");
+    await app.has("#sheet", "Buy TQQQ, $10.00");
+    await app.has("#sheet", word === "TAKE" ? "One order at Robinhood fits" : "Look into Robinhood's order history first.");
+    assert.ok(await app.page.isDisabled("#do-resolve-7b0f4c52-demo"));
+    await app.type("word-resolve-7b0f4c52-demo", word);
+    await app.tap("do-resolve-7b0f4c52-demo");
+    await app.has("#message", told);
+    assert.deepEqual((await app.sent("resolve_order")).slice(1), [{ ref: "7b0f4c52-demo" }, { ref: "7b0f4c52-demo", phrase: `${word} 7b0f4c52-demo`, ...sent }]);
+    await app.close();
+  }
+  app = await open("unclear");
+  await app.change("resolve_order", { offer: null, reasons: ["Robinhood still waits for your answer to this order"] });
   await app.tap("do-lookUp");
-  await app.has("#sheet", "Buy TQQQ, $10.00");
-  await app.has("#sheet", "Look into Robinhood's order history first.");
-  assert.ok(await app.page.isDisabled("#do-resolve-7b0f4c52-demo"));
-  await app.type("word-resolve-7b0f4c52-demo", "RESOLVE");
-  await app.tap("do-resolve-7b0f4c52-demo");
-  await app.has("#message", "Recorded as absent");
-  assert.equal((await app.sent("resolve_order"))[1].phrase, "RESOLVE 7b0f4c52-demo");
+  await app.has("#sheet", "Robinhood still waits for your answer to this order.");
+  assert.equal(await app.page.locator("#sheet input").count(), 0, "A word is asked for that cannot help");
   await app.close();
 
   // Elsewhere the first level has the phone's own time, and Details have both.
@@ -824,18 +850,16 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.tap("stop");
   await app.has("h1", "Stopped");
 
-  // An order of an earlier day or of another account is in no list of today.
-  await app.change("app_now", { told: { troubles: [{ key: "order", words: "One order has no answer", told: "One order has no answer", text: "." }] } });
-  await app.tap("do-lookUp");
-  await app.has("#sheet", "It is in another account");
-  await app.change("app_now", { status: { generation: 99 }, told: { troubles: [{ key: "order", words: "One order has no answer", told: "One order has no answer", text: "." }] } });  // A later order may be of this account.
-  await app.page.waitForFunction(() => !document.getElementById("sheet").innerText.includes("another account"), null, { timeout: 5e3 });
   await app.close();
 
   // Else GRANDE looks for it itself, so a new approval is enough. What Robinhood said stands in Details only.
   const trouble = (key, words, text) => ({ key, words, lines: [], troubles: [{ key, words, told: words, text }] });
   app = await open("connected");
   await app.change("app_now", { told: trouble("unsettled", "One order has no answer", ". It finds out by itself.") });
+  await app.has("#page .acts", "Approve again");
+  assert.equal(await app.page.locator("#do-lookUp").count(), 0);
+  // GRANDE looks only in the account that was approved last.
+  await app.change("app_now", { status: { order_unresolved: true, order_unclear: true, order_elsewhere: true }, told: trouble("unsettled", "One order has no answer", " in another account. Approve that account again.") });
   await app.has("#page .acts", "Approve again");
   assert.equal(await app.page.locator("#do-lookUp").count(), 0);
   await app.change("app_now", { told: trouble("approvals", "Robinhood asks you", ". Trade approvals off.") });

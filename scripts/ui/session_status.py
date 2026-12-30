@@ -49,6 +49,7 @@ USED = {"max_daily_notional_usd": ("Traded today", "traded"), "max_orders": ("Or
 # What an action that failed says, and when a later status shows that it is over.
 OVERCOME = {"Live did not start": "running", "No answer to the start": "running", "Could not connect": "connected",
             "Play money did not start": "paper", "Nothing was running": "running", "Stopped": "running"}
+CALLS = {"approve", "failing"}  # The owner hears of these also while the window is closed, once each time they begin.
 PAPER_FAILURES = {"Write it without a comma", "Play money did not start", "Play money did not stop"}
 RESEARCH_OFF = "The MCP connection for other AI programs is off. It cannot place orders and needs a connected account."
 BROKEN = Situation("broken", "GRANDE Alpha", "Picture failed", "Look at your account in the Robinhood app")
@@ -190,7 +191,7 @@ class SessionStatus:
         if was_offline:
             self._log("info", "Worker status is available again. Review the session before another Start.")
         order = (status.get("last_cycle") or {}).get("order")
-        if order and order != self._logged_order:
+        if order and order != self._logged_order and order.get("taken", True):
             sent = datetime.fromisoformat(order["at"]).astimezone()
             self._log("info", f"Order sent on {sent:%b %d} at {clock(sent)}: {order['text']}. Check the fill in the Robinhood app.")
         self._logged_order = order
@@ -325,6 +326,11 @@ class SessionStatus:
         research, live, held = source.get("research") or {}, may_trade(status, last), holdings(status, last, self._day)
         team, check = research.get("desk") or {}, (status.get("last_cycle") or {}).get("at")
         self._offer(told, live)
+        if status.get("worker_reachable") is not False:  # One missed answer ends no trouble.
+            for trouble in told.troubles:
+                if trouble.key in CALLS - self._called:
+                    self._log("warning", sentence(trouble.words, trouble.line))
+            self._called = {trouble.key for trouble in told.troubles}
         self.desk.tell(told, paper_view(research, trouble=told.key in {"paper-error", "paper-lost", "lost"}) if told.paper else live_view(
             self._day, held, now, running=status.get("running") is True, light=told.light),
             team=told.paper or not told.trouble and not live, checked=check if live else None)
@@ -334,13 +340,14 @@ class SessionStatus:
 
     def _offer(self, told: Situation, live: bool) -> None:
         """The slip is the one thing that is due, and never touches real money. The links go to the other places."""
-        keys, desk = {trouble.key for trouble in told.troubles}, self.desk
+        # That Robinhood asks about each order hinders no play money.
+        keys, desk = {trouble.key for trouble in told.troubles} - {"approvals"}, self.desk
         active = told.key == "paper"
         self._due = ("" if told.key in {"unchecked", "connecting", "stopping", "closing", "stop"} else
                      "order" if "order" in keys and not active else
                      "approve" if keys & (UNATTENDED | {"unsettled"}) and "differs" not in keys and not active else
-                     "ask" if told.trouble and self._status.get("worker_reachable") is False and self._status.get("absent") is not True else
-                     "" if live or active or told.trouble and not told.paper else "start")
+                     "ask" if keys and self._status.get("worker_reachable") is False and self._status.get("absent") is not True else
+                     "" if live or active or keys and not told.paper else "start")
         desk.action.setText({"order": "Resolve the order", "approve": "Approve again", "ask": "Try again"}.get(
             self._due, "Again" if told.paper else "Try play money"))
         desk.action.setVisible(bool(self._due))

@@ -12,21 +12,22 @@ from grande_alpha.domain.order_models import OrderIntent
 
 # How Robinhood words why it does not take an order. The first that fits counts; GRANDE's words for each stand in check_words.py.
 REFUSAL_KINDS = tuple((kind, re.compile(words, re.IGNORECASE)) for kind, words in (
-    ("approval", r"\bapprov(?:e|al)\b"),
+    ("approval", r"\bapprov(?:e[sd]?|als?)\b"),
     ("buying_power", r"buying power|insufficient|not enough|unsettled"),
     ("closed", r"market (?:is |has )?(?:currently )?closed|(?:outside|after|extended).{0,20}hours|not open for trading"),
     ("not_tradable", r"trad(?:e)?able|halted|cannot be traded|not (?:available|supported|eligible)|fractional"),
     ("limits", r"limit|too many|restrict|maximum|exceed|pattern day"),
 ))
+CLEAR_REFUSALS = {"buying_power", "closed", "not_tradable"}  # In these words no gateway tells of a failure of its own.
 SAID_CHARACTERS = 160
 
 
 def _refused_placement(message: str, *, answered: bool) -> PlacementUnanswered:
     """An error answer to an order. Robinhood's sentence may name an account or an amount, so its long numbers are masked."""
     said = re.sub(r"\d{4,}", "****", " ".join(message.split()))
+    kind = next((kind for kind, words in REFUSAL_KINDS if words.search(message)), "")
     return PlacementUnanswered(
-        "Robinhood answered the order with an error", refused=answered,
-        kind=next((kind for kind, words in REFUSAL_KINDS if words.search(message)), ""),
+        "Robinhood answered the order with an error", refused=answered and kind in CLEAR_REFUSALS, kind=kind,
         said=said if len(said) <= SAID_CHARACTERS else f"{said[:SAID_CHARACTERS - 3].rstrip()}...")
 
 

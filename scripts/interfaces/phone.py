@@ -81,7 +81,7 @@ WATCH_SECONDS = 5
 LATE = 10  # Seconds. One late answer of the engine is no trouble yet.
 # How many minutes a trouble lasts before the owner is called, the worst first. An order counts as open after its first minute,
 # and missing prices are a trouble only after five.
-ALARMS = {"approve": 0, "open": 4, "failing": 0, "sell": 0, "loss": 0, "checks": 0, "broker": 0, "prices": 0, "clock": 2, "refused": 0}
+ALARMS = {"approve": 1, "open": 4, "failing": 0, "sell": 0, "loss": 0, "checks": 0, "broker": 0, "prices": 0, "clock": 2, "refused": 0}
 IDLE_EXIT = 1800  # Seconds. A connection that nobody uses should not keep the phone awake.
 SECONDS = {"status": 3, "stop": 8, "connect": SIGN_IN_SECONDS, "review": 300, "resolve_order": 90}
 def _elapsed() -> float:
@@ -298,17 +298,22 @@ class _Watch(threading.Thread):
         for key, minutes in ALARMS.items():
             if key == "loss" and unread or key == "refused" and key not in found and not (
                     # A check that asked for no order says nothing about it. So it is over once an order went out, or after a while.
-                    order and order["at"] not in self.known or _elapsed() - self.refused > CHECK_GAP):
+                    self._news(order) or _elapsed() - self.refused > CHECK_GAP):
                 continue
             self.trouble(key, found.get(key), minutes=minutes)
 
+    def _news(self, last: dict | None) -> bool:
+        """Whether Robinhood has a last order of which the owner has not heard."""
+        return bool(last) and last.get("taken", True) and last["at"] not in self.known
+
     def tell_orders(self, last: dict | None) -> None:
-        """One message for all orders since the last look."""
-        if not last or last["at"] in self.known:
+        """One message for all orders that Robinhood took since the last look."""
+        if not self._news(last):
             return
         sent = []
         with suppress(Exception):  # Without its records, the last order is told alone.
-            sent = [order for order in self.app.app_day()["orders"] if order["at"] not in self.known]
+            sent = [order for order in self.app.app_day()["orders"]
+                    if order["at"] not in self.known and order.get("state") not in {"unknown", "absent"}]
         self.known |= {last["at"], *(order["at"] for order in sent)}
         orders = [f"{order['side']} {order['symbol']}, about ${order['dollars']:,.2f}" for order in sent] or [last["text"]]
         text = "; ".join(orders)

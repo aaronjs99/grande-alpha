@@ -224,22 +224,24 @@ the end of the approved time.
 If GRANDE cannot know whether Robinhood took an order, it says **Checking the last order**, sends nothing else and looks for it
 itself, as a rule for two to three minutes. If Robinhood lists the order, GRANDE goes on with it. If two looks a minute apart show
 no trace of it and the holdings agree, GRANDE records that it never arrived and goes on. **STOP** works all the time. If the session
-ends meanwhile, approve again or resume, and GRANDE goes on looking.
+ends meanwhile, approve again, and GRANDE goes on looking.
 
-An order that never arrived is not repeated at once: GRANDE waits 5, 15, then 60 minutes before the next purchase, and 1, 2, then 5
-minutes before the next sale. After three in a row it says **Robinhood takes no orders** and why. **Details** also show what
-Robinhood said, on this device only.
+An order that never arrived or that Robinhood rejected is not repeated at once: GRANDE waits 5, 15, then 60 minutes before the
+next purchase, and 1, 2, then 5 minutes before the next sale of that symbol. After three in a row it says **Robinhood takes no
+orders** and why. **Details** also show what Robinhood said, on this device only.
 
 Only if the signs stay unclear for ten minutes does the session end with **One order has no answer**. Look for the order in the
-Robinhood app. If it is there, approve again. If it never arrived:
+Robinhood app. Then:
 
 1. Press **STOP** and connect.
 2. `.\grande.ps1 cli session resolve-order` lists the order. This needs the worker that `session connect` starts.
-3. `.\grande.ps1 cli session resolve-order <ref>` records it as absent.
+3. `.\grande.ps1 cli session resolve-order <ref>` looks at Robinhood again. If exactly one order there fits and explains what you
+   hold, it shows that order. Unless you placed it yourself, type `TAKE <ref>`, and after a new approval GRANDE manages it. If
+   none fits, type `RESOLVE <ref>` to record that it never arrived. Otherwise it says what stands in the way.
 
-GRANDE checks orders and holdings again and refuses if any could be that order. From one day after the attempt, only an open order
-or changed holdings stand in the way. Nothing is cancelled or sent again, and the attempt still counts toward the day's limits.
-The same helps, from one day after it was sent, if Robinhood accepted an order but never lists it.
+On the phone, **Resolve the order** does the same. From one day after the attempt, only an open order, a request that still waits
+for your yes, or changed holdings stand in the way. Nothing is cancelled or sent again, and the attempt still counts toward the
+day's limits. The same helps, from one day after it was sent, if Robinhood accepted an order but never lists it.
 
 ### Missing prices and lost connections
 
@@ -290,13 +292,14 @@ stocks, Robinhood's CSV files, strategy comparison, news and AI exist only on th
 
   | Notification | When it comes |
   |---|---|
-  | **Order sent** | After an order. Check the fill in the Robinhood app |
+  | **Order sent** | Once Robinhood has the order. Check the fill in the Robinhood app |
   | **Loss stop reached** | At once |
   | **Cannot sell** | What GRANDE holds has had no usable price for five minutes, or Robinhood would not take a sale. Not even the loss limit can sell it then |
   | **No QQQ prices** or **QQQ quote too wide** | After five minutes, while something is held. The rule cannot judge without them |
   | **Approved time is over**, **Ended by itself**, **Holdings differ** or **Nobody is watching** | The session has ended without your STOP |
   | **Order refused** | At the first refusal by Robinhood. GRANDE asks again at every check |
-  | **Order needs your yes** or **Order still open** | After five minutes. No other order is sent until it ends |
+  | **Robinhood wants your yes** or **Order needs your yes** | After one or two minutes. Until you answer in the Robinhood app, nothing else is bought or sold |
+  | **Order still open** | After five minutes. No other order is sent until it ends |
   | **Robinhood is silent** | After five minutes of market hours without an answer |
   | **No checks** | After seven minutes of market hours without a check |
   | **Phone clock is slow** | After two minutes. GRANDE can neither buy nor sell until you set the clock |

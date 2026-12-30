@@ -70,7 +70,7 @@ def add_session_commands(root_commands) -> None:
         command.set_defaults(func=command_worker_control)
 
     resolve = commands.add_parser(
-        "resolve-order", help="List uncertain orders, or interactively record one that the broker does not have"
+        "resolve-order", help="List uncertain orders, or settle one with a typed phrase"
     )
     resolve.add_argument("ref", nargs="?", help="Order reference; omit to list unresolved orders")
     resolve.set_defaults(func=command_resolve_order)
@@ -264,7 +264,7 @@ def command_worker_control(args) -> int:
 
 
 def command_resolve_order(args) -> int:
-    """Record an uncertain order as absent after fresh broker checks; never cancels anything."""
+    """Record an uncertain order as absent, or as the one that the owner recognises, after fresh broker checks; never cancels anything."""
     client = _client(launch=False)
     try:
         current_worker_status(client, timeout_seconds=3)
@@ -279,14 +279,25 @@ def command_resolve_order(args) -> int:
     if ticket is None:
         raise ValueError("No unresolved order has that reference")
     _show(ticket)
-    phrase = f"RESOLVE {args.ref}"
-    _approval(
-        "Check your broker's own order history first. This records that the broker does not have the order "
-        "shown, so trading can start again. It is refused if any broker order or holding could be this one, "
-        "and the attempt still counts toward daily limits.",
-        phrase,
-    )
-    result = client.request("resolve_order", {"ref": args.ref, "phrase": phrase}, timeout_seconds=90)
+    found = client.request("resolve_order", {"ref": args.ref}, timeout_seconds=90)
+    if offer := found.get("offer"):
+        _show(offer)
+        phrase = f"TAKE {args.ref}"
+        _approval("Only this order at your broker fits, and it alone explains what is held. If it is not one that you placed "
+                  "yourself, it is the one that GRANDE sent. This records it so, and GRANDE then may sell what it bought.", phrase)
+    elif found["reasons"]:  # No typed word could change that.
+        _show(found)
+        return 1
+    else:
+        phrase = f"RESOLVE {args.ref}"
+        _approval(
+            "Check your broker's own order history first. This records that the broker does not have the order "
+            "shown, so trading can start again. It is refused if any broker order or holding could be this one, "
+            "and the attempt still counts toward daily limits.",
+            phrase,
+        )
+    result = client.request("resolve_order", {"ref": args.ref, "phrase": phrase} | ({"order_id": offer["order_id"]} if offer else {}),
+                            timeout_seconds=90)
     _show(result)
     return 0 if result["resolved"] else 1
 

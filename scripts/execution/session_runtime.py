@@ -32,7 +32,7 @@ from grande_alpha.execution.equity_ledger import EquityLedger, ExecutionLeaseBus
 from grande_alpha.execution.mixed_engine import mixed_candidate_digest, run_cycles
 from grande_alpha.execution.production import build_production_engine
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
-from grande_alpha.execution.settling import ACCEPTED_AGE, MINIMUM_AGE, look
+from grande_alpha.execution.settling import ACCEPTED_AGE, MINIMUM_AGE, approval_doubt, look
 from grande_alpha.execution.standing import validate_contract
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission, WorkerState
 from grande_alpha.persistence.store import AuditStore
@@ -127,6 +127,8 @@ class BrokerSessionRuntime:
         self.account_masked = ""
         self.approvals_required = False  # Robinhood asks the owner about each order.
         self._approvals_read = 0.0
+        self._approvals_of: tuple[str, ...] = ()
+        self._approvals_task: asyncio.Task | None = None
         self.coverage: dict = {}
         self.last_data_at: str | None = None
         self.last_cycle: dict = {}
@@ -230,12 +232,23 @@ class BrokerSessionRuntime:
 
     async def _read_approvals(self, *accounts: str) -> None:
         """Whether Robinhood asks the owner about each order. That GRANDE does not know it holds nothing up."""
-        answers = []
+        broker, answers, self._approvals_of = self.broker, [], accounts
         for account in accounts:
             with contextlib.suppress(BrokerError, OSError):
                 async with asyncio.timeout(SETTING_SECONDS):
-                    answers.append(await self.broker.approvals_required(account))
-        self.approvals_required, self._approvals_read = True in answers, asyncio.get_running_loop().time()
+                    answers.append(await broker.approvals_required(account))
+        if {True, False} & {*answers}:  # Without an answer, what was read before still holds.
+            self.approvals_required = True in answers
+        self._approvals_read = asyncio.get_running_loop().time()
+
+    def approvals_due(self) -> bool:
+        """Whether it is time to see if the owner has turned them off."""
+        return self.approvals_required and self.connected and asyncio.get_running_loop().time() - self._approvals_read >= SETTING_READ_SECONDS
+
+    def recheck_approvals(self) -> None:
+        """Each status asks for this. While a session may send orders, only its own checks read the setting, between two orders."""
+        if self.phase != "Running" and self.approvals_due() and (self._approvals_task is None or self._approvals_task.done()):
+            self._approvals_task = asyncio.create_task(self._read_approvals(*self._approvals_of))
 
     async def _accounts(self) -> list[dict]:
         accounts = await read_with_backoff(self.broker.get_accounts)
@@ -437,11 +450,12 @@ class BrokerSessionRuntime:
         finally:
             audit.close()
 
-    async def resolve_order(self, state: WorkerState, ref: str) -> dict:
-        """Record an uncertain order as absent only when nothing at the broker could be it.
+    async def resolve_order(self, state: WorkerState, ref: str, *, absent: bool = True, order_id: str = "") -> dict:
+        """Record an uncertain order as absent only when nothing at the broker could be it, or as the order with that id.
 
         The caller has verified that trading is stopped and that a person typed the
         exact phrase. A provider may omit our reference, so its absence proves nothing.
+        Without `absent` and an id it changes nothing and tells which order the owner may recognise.
         """
         if not self.connected:
             raise RuntimeError("Connect the broker before resolving an order")
@@ -470,24 +484,35 @@ class BrokerSessionRuntime:
                         found = await look(self.broker, ledger, ticket, state.account)
                 except (ConnectionError, TimeoutError, OSError, BrokerError):
                     return {"resolved": False, "ref": ref, "reasons": ["Broker orders and holdings could not be read"]}
+                doubt, offered = approval_doubt(ticket, found.approval), found.offered
                 reasons = [*found.reasons, *(["The broker has this order; start trading to reconcile it"] if found.own else []),
-                           *(["Robinhood still knows a request to approve this order; its app shows it"]
-                             if found.approval not in {"", "declined", "expired"} else [])]
-                if reasons:
-                    return {"resolved": False, "ref": ref, "reasons": reasons}
+                           *(["Robinhood still waits for your answer to this order; its app shows it"] if found.approval == "pending" else []),
+                           *([f"{doubt}; try this again a day after it was sent"] if doubt and age < ACCEPTED_AGE else [])]
+                if order_id and (offered is None or offered.order_id != order_id):
+                    return {"resolved": False, "ref": ref, "reasons": ["That order no longer fits; look it up again"]}
+                if not order_id and (reasons or not absent):
+                    return {"resolved": False, "ref": ref, "reasons": reasons, "offer": offered and {
+                        "order_id": offered.order_id, "symbol": offered.symbol, "side": offered.side, "state": offered.state,
+                        "dollar_amount": ticket["dollar_amount"], "quantity": offered.cumulative_quantity or offered.quantity,
+                        "created_at": offered.created_at.isoformat()}}
                 current = self.control.current()
                 if (current.running or current.generation != state.generation
                         or not ledger.lease_active(state.account, owner, now=utc_now())):
                     raise RuntimeError("Worker control changed while the order was checked; try again")
+                evidence = {**ticket, "orders_checked": found.orders, "positions_checked": found.positions, "doubt": doubt}
                 with audit.transaction():
-                    ledger.resolve_absent(state.account, ref)
-                    audit.receipt("mixed_order_resolved", "User recorded an uncertain order as absent at the broker",
-                                  {**ticket, "orders_checked": found.orders, "positions_checked": found.positions}, "warning")
+                    if order_id:
+                        ledger.observe(state.account, ref, offered, observed_at=utc_now(), ours=True)
+                        audit.receipt("mixed_order_resolved", "User recognised an order at the broker as the uncertain one", evidence, "warning")
+                    else:
+                        ledger.resolve_absent(state.account, ref)
+                        audit.receipt("mixed_order_resolved", "User recorded an uncertain order as absent at the broker", evidence, "warning")
             finally:
                 ledger.release_lease(state.account, owner)
         finally:
             audit.close()
-        return {"resolved": True, "ref": ref, "state": "resolved_absent", "counts_toward_daily_limits": True}
+        return {"resolved": True, "ref": ref, "state": "taken_over" if order_id else "resolved_absent", "doubt": doubt,
+                "counts_toward_daily_limits": True}
 
     async def cleanup_report(self, state: WorkerState) -> dict:
         """Report what is still known after a stop without claiming cancellation."""
@@ -637,7 +662,7 @@ class BrokerSessionRuntime:
             self._running = True
             try:
                 async def observed_snapshot() -> dict:
-                    if self.approvals_required and asyncio.get_running_loop().time() - self._approvals_read >= SETTING_READ_SECONDS:
+                    if self.approvals_due():
                         await self._read_approvals(scope.account_number)
                     snapshot = await source.snapshot()
                     self.coverage = snapshot["coverage"]
@@ -658,7 +683,9 @@ class BrokerSessionRuntime:
                         "at": now,
                         "spare_cash": engine.spare_cash,
                         # Kept until the next order, so that a desktop that asks rarely still sees it.
-                        "order": engine.last_order,
+                        "order": engine.order_told(),
+                        # The request goes on waiting while a check cannot read it.
+                        "wants_yes": result.get("status") == "WAITING_FOR_YES" or unread and before.get("wants_yes") is True,
                         "holdings": ledger.inventory(scope.account_number),
                         # Only Details on this device show what Robinhood itself said; interfaces/cli leaves it out.
                         "failed": failed and failed | {"said": engine.said},
@@ -676,10 +703,12 @@ class BrokerSessionRuntime:
             finally:
                 self._running = False
                 if engine.last_order is not None:  # Also one that was still on its way when the session ended.
-                    self.last_cycle = {**self.last_cycle, "order": engine.last_order}
+                    self.last_cycle = {**self.last_cycle, "order": engine.order_told()}
 
     async def close(self) -> None:
         self._closing = True
+        if self._approvals_task is not None:
+            self._approvals_task.cancel()
         task = self._connect_task
         if task is not None and not task.done():
             task.cancel()

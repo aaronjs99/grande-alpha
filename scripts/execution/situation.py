@@ -15,8 +15,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from grande_alpha.domain.policy import EASTERN, next_opening, session_bounds
-from grande_alpha.execution.check_words import FAILURES
 from grande_alpha.execution.check_words import why as worded
+from grande_alpha.execution.check_words import why_failed
 from grande_alpha.execution.worker_status import (
     OUTAGE,
     broker_silent,
@@ -34,13 +34,15 @@ DEMO_MINUTES = DEMO_CYCLES // CYCLES_A_MINUTE
 ASKING = "GRANDE asks again until it answers, your approved time ends or you press STOP."
 AGAIN = "If you cancel it, GRANDE sends it again while it is due; to prevent that, press STOP first."
 ALONE = "For GRANDE to trade alone: Robinhood app, your agent, Safety Controls, Trade approvals off."
-UNSETTLED = ("One order has no answer", "GRANDE looks for it when it runs again", "", "Approve again, or resume. It finds out by itself what "
+UNSETTLED = ("One order has no answer", "GRANDE looks for it when it runs again", "", "Approve again. It finds out by itself what "
              "became of the order before it sends any other.")
 UNRESOLVED = ("One order has no answer", "Look for it in the Robinhood app", "", "GRANDE has looked for it and cannot tell what became of "
-              "it. Until this is clear, it sends no other order in that account. If the order is there, approve again and GRANDE takes it "
-              "over. If Robinhood never got it, run `session resolve-order` in the command line first.")
+              "it. Until this is clear, it sends no other order in that account. Run `session resolve-order` in the command line: it shows "
+              "the order that fits, or records that there is none.")
 LEFT_OPEN = ("One order was left open", "To cancel it, use the Robinhood app", "", "It may have filled meanwhile. A new approval looks at it "
              "again and sends no other order before it has ended.")
+ELSEWHERE = ("in another account", "", "Approve that account again. GRANDE looks for orders only in the account that you approved last, and "
+             "sends no other one there before this is clear.")
 CHECK_GAP = 420  # Seconds. The slowest rhythm is six minutes.
 FIRST_CHECK = 180  # Seconds. The first check of a session may take two and a half minutes.
 SENDING = timedelta(minutes=1)  # An order that went out this recently is news, not yet trouble.
@@ -341,9 +343,9 @@ def _live_troubles(status, day, held, unchecked, now):
     lacks, lasting = (_lacking(cycle), {} if _begins(day, instant(cycle["at"]) - OUTAGE) else _lacking(cycle, OUTAGE)) if held and not closed and not slow and _seen_today(status, now) else ({}, {})
     refused, stuck = refused_order(status), {symbol: quantity for symbol, quantity in (held or {}).items() if symbol in lasting}
     failed = cycle.get("failed") or {}
-    if code == "WAITING_FOR_YES":
-        yield Trouble("approve", "Robinhood wants your yes", "Approve or decline the order in the Robinhood app",
-                      text=f"Until then no other order is sent, not even a sale. {ALONE}")
+    if code == "WAITING_FOR_YES" or cycle.get("wants_yes") is True:
+        yield Trouble("approve", "Robinhood wants your yes", f"Answer in the Robinhood app{f'. Until then {briefly(held)} cannot be sold' if held else ''}",
+                      text=f"Until then no other order is sent, not even a sale to limit a loss. {ALONE}")
     elif code == "WAITING_ON_ORDER" and "pending_approval" in reasons:
         yield Trouble("approve", "Order needs your yes", "Approve or cancel it in the Robinhood app", text=f"Until it ends, no other order is sent, not even a sale. {AGAIN}")
     elif code == "WAITING_ON_ORDER" and not _just_sent(cycle):
@@ -379,7 +381,7 @@ def _live_troubles(status, day, held, unchecked, now):
         yield Trouble("refused", "Order refused", "by Robinhood. GRANDE asks again", "Robinhood refused an order", f"{refused}. If this lasts, open the Robinhood app.")
     if "UNMANAGED_INVENTORY" in reasons:
         yield Trouble("foreign", "Nothing is bought", "while a rest of another fund is held", "A rest of another fund blocks buying")
-    if code != "WAITING_FOR_YES":
+    if code != "WAITING_FOR_YES" and cycle.get("wants_yes") is not True:
         yield from _asked(status)
 
 
@@ -396,7 +398,7 @@ def _next_try(failed, now):
 
 
 def _failing(failed, now):
-    kind, again = FAILURES.get(failed.get("kind"), FAILURES[""]), _next_try(failed, now)
+    kind, again = why_failed(failed), _next_try(failed, now)
     return Trouble("failing", "Robinhood takes no orders", f"{kind[:1].upper()}{kind[1:]}", "", " ".join(filter(None, (
         f"{failed['count']} orders in a row did not go through.", again and f"The next try is at {again}.",
         ALONE if failed.get("kind") == "approval" else "If this lasts, look at the Robinhood app."))))
@@ -432,7 +434,8 @@ def _silent_troubles(status, last, day, held, stop_requested, seen):
 def _order_left(status):
     """An order of an earlier session that has not ended for all GRANDE knows: Robinhood never answered it, or it was still open."""
     if status.get("order_unresolved") is True:
-        yield (Trouble("remains", *LEFT_OPEN) if status.get("order_open") is True else
+        yield (Trouble("unsettled", (LEFT_OPEN if status.get("order_open") is True else UNSETTLED)[0], *ELSEWHERE) if status.get("order_elsewhere") is True else
+               Trouble("remains", *LEFT_OPEN) if status.get("order_open") is True else
                Trouble("order", *UNRESOLVED) if status.get("order_unclear") is True else Trouble("unsettled", *UNSETTLED))
 
 
@@ -629,8 +632,10 @@ def situation(status: dict[str, Any], last: dict[str, Any] | None = None, day: d
     mark = " ".join(filter(None, ("Live", digits))) if live else f"Account {digits}" if digits and troubles else "GRANDE Alpha"
     if live and any(trouble.key == "interrupted" for trouble in troubles):
         mark += ", interrupted"
-    if live and not troubles:
+    if live and all(trouble.key == "approvals" for trouble in troubles):  # Not wrong at this moment, so it is only the last quiet line.
         found = _live_situation(status, day, held, now, mark, unchecked)
+        if troubles:
+            found = replace(found, line=". ".join(filter(None, (found.line, troubles[0].told))), troubles=troubles)
     elif play and not stop_failed and paper and (paper.get("active") is True and reachable or not troubles and _newer(research, status)):
         found = _paper_situation(research, paper, troubles, held)
     elif troubles:

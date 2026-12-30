@@ -32,7 +32,7 @@ from grande_alpha.strategy.registry import STRATEGIES, Rule, strategy_catalog
 PHONE_WORDS = (
     (r"; stop trading, then see 'session resolve-order'", ". Choose Resolve the order on the Today page"),
     (r" with `session recovery-ack` in the command line", ""),
-    (r"run `session resolve-order` in the command line first", "choose Resolve the order"),
+    (r"\bRun `session resolve-order` in the command line\b", "Choose Resolve the order"),
     (r"\bPC clock\b", "Phone clock"),
     (r"\bSet it now\b", "Set it in Android's settings"),
     (r"; see '[^']*' in the user guide|[.;] [Ss]ee worker\.log", ""),

@@ -23,7 +23,7 @@ from grande_alpha.data.earnings import _number, _time
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
-from grande_alpha.execution.check_words import FAILURES
+from grande_alpha.execution.check_words import why_failed
 from grande_alpha.execution.equity_execution import (
     EquityOrderIntent,
     EquityScope,
@@ -32,7 +32,7 @@ from grande_alpha.execution.equity_execution import (
     without_cash_funds,
 )
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
-from grande_alpha.execution.settling import Settling
+from grande_alpha.execution.settling import HINT, UNCLEAR_FOR, Settling
 from grande_alpha.strategy.mixed_portfolio import (
     ETFS,
     RESIDUE_USD,
@@ -99,7 +99,7 @@ async def run_cycles(
     _number(poll_seconds, "poll_seconds", positive=True)
     if max_cycles is not None and (type(max_cycles) is not int or max_cycles <= 0):
         raise ValueError("max_cycles must be a positive integer")
-    count = 0
+    count, settling = 0, False
 
     async def idle(seconds=poll_seconds):
         loop = asyncio.get_running_loop()
@@ -117,6 +117,7 @@ async def run_cycles(
             engine.heartbeat()
             # First and at any hour: nothing may be sent beside an order whose fate is unknown, and it can still fill.
             while (looked := await engine.settle()) is not None:
+                settling = True
                 if cycle_reporter is not None:
                     cycle_reporter(looked | {"unsold": engine.unsold})
                 await idle(min(poll_seconds, SETTLE_SECONDS))
@@ -126,6 +127,10 @@ async def run_cycles(
                 # Standing authorization is valid independently of exchange hours.
                 # Keep the process and lease alive, but do not request a strategy
                 # snapshot or construct an order while this v1 route is closed.
+                if settling and cycle_reporter is not None:  # No check follows soon that would tell what the look has found.
+                    still = engine.ledger.unresolved(engine.scope.account_number)
+                    cycle_reporter({"status": "WAITING_ON_ORDER" if still else "SETTLED", "submitted": False, "unsold": engine.unsold})
+                settling = False
                 await idle()
                 continue
             source_task = asyncio.create_task(source())
@@ -151,11 +156,12 @@ async def run_cycles(
             result = await engine.cycle(snapshot["request"], snapshot["theses"])
             if cycle_reporter is not None:
                 cycle_reporter(result | {"unsold": engine.unsold})
+            settling = result["status"] == "SETTLING"
             count += 1
             if max_cycles is not None and count >= max_cycles:
                 return count
             # Observe revocation while idle too, without launching another process.
-            await idle(min(poll_seconds, SETTLE_SECONDS) if result["status"] == "SETTLING" else poll_seconds)
+            await idle(min(poll_seconds, SETTLE_SECONDS) if settling else poll_seconds)
     finally:
         engine.shutdown()
 
@@ -185,6 +191,7 @@ class MixedExecutionEngine:
         self.spare_cash: float | None = None
         self.unsold: dict[str, str] = {}  # What is held and could not be sold at the last check, and why. Only the status reads it.
         self.last_order: dict[str, str] | None = None
+        self._unlisted: datetime | None = None  # Since when Robinhood's list has lacked the present state of an order that it had taken.
         self._settling = Settling(broker, ledger, audit, scope.account_number)
         self.said = ""  # Robinhood's own words on the last order that it did not take. Only the status of this device reads them.
 
@@ -289,6 +296,10 @@ class MixedExecutionEngine:
                 driver.cancel()
                 return
 
+    def order_told(self) -> dict | None:
+        """The last order for the status, and whether Robinhood has it for all that is known."""
+        return self.last_order and {"text": self.last_order["text"], "at": self.last_order["at"], "taken": self.ledger.taken(self.last_order["ref"])}
+
     def failures(self) -> dict | None:
         """The orders in a row that never reached Robinhood, for the status."""
         return self._settling.failures()
@@ -300,7 +311,11 @@ class MixedExecutionEngine:
             try:
                 self._check()
                 async with asyncio.timeout(120):
-                    return await self._settling.step()
+                    looked = await self._settling.step()
+                found = self._settling.found  # Perhaps one of an earlier session, which this one has not named yet.
+                if found and (self.last_order is None or self.last_order["at"] < found["at"]):
+                    self.last_order = found
+                return looked
             except BaseException as exc:
                 if is_transient_read_error(exc):
                     return {"status": "READ_UNAVAILABLE", "submitted": False}
@@ -433,6 +448,7 @@ class MixedExecutionEngine:
         """Wait for a known order; anything unknown, foreign or lastingly missing stays fatal."""
         pending = self.ledger.unresolved(self.scope.account_number)
         live = {order.order_id: order for order in orders if not order_is_terminal(order)}
+        missing, self._unlisted = self._unlisted, None
         if not pending and not live:
             return
         if all(row["state"] == "open" for row in pending) and {row["order_id"] for row in pending} == set(live):
@@ -443,13 +459,14 @@ class MixedExecutionEngine:
                     self.audit.receipt("mixed_order_open", "An order is still open; no other order or exit can run until it ends",
                                        {"ref": row["ref"], "symbol": order.symbol, "side": order.side}, "warning")
             raise _NotSent("WAITING_ON_ORDER", *(f"{o.symbol} {o.side} is {o.state}" for o in live.values()))
-        account, since = self.scope.account_number, utc_now()-POSITION_LAG_GRACE
-        if (all(row["state"] == "open" for row in pending) and set(live) <= self.ledger.bound_order_ids(account)
-                and (self.ledger.orders_since(account, since) or self.ledger.recent_fill_quantities(account, since))):
-            raise _NotSent("WAITING_ON_ORDER", "The broker's order list does not show the last order's current state yet")
-        hint = ("; stop trading, then see 'session resolve-order'"
-                if any(row["order_id"] not in live for row in pending) else "")
-        bound = self.ledger.bound_order_ids(account)
+        account, since, bound = self.scope.account_number, utc_now()-POSITION_LAG_GRACE, self.ledger.bound_order_ids(self.scope.account_number)
+        if all(row["state"] == "open" for row in pending) and set(live) <= bound:
+            if self.ledger.orders_since(account, since) or self.ledger.recent_fill_quantities(account, since):
+                raise _NotSent("WAITING_ON_ORDER", "The broker's order list does not show the last order's current state yet")
+            self._unlisted = missing or utc_now()
+            if utc_now()-self._unlisted < UNCLEAR_FOR:  # As for an order without an answer: look again, and send nothing meanwhile.
+                raise _NotSent("SETTLING")
+        hint = HINT if any(row["order_id"] not in live for row in pending) else ""
         unknown = sorted(f"{order.symbol} {order.side}" for key, order in live.items() if key not in bound)
         if unknown and not hint:
             raise RuntimeError(f"Robinhood lists an open order that is not in GRANDE's records ({', '.join(unknown)}). "
@@ -662,11 +679,13 @@ class MixedExecutionEngine:
                     if not reviews:
                         return {"status": "NO_TICKET", "submitted": False,
                                 "reasons": [f"{symbol}: quote too wide to buy on" for symbol in allocation["wide_quotes"]]}
-                    failed = self.failures()
-                    if failed and _time(failed["again"].get("sell" if sells else "buy", failed["at"]), "next try") > utc_now():
-                        self.unsold |= {r["symbol"]: "LAST_ORDER_FAILED" for r in sells}
-                        return {"status": "WAITING_TO_RETRY", "submitted": False, "reasons": [FAILURES[failed["kind"]]]}
-                    for selected in sells or reviews:
+                    failed = self.failures() or {"again": {}}
+                    waiting = {what for what, at in failed["again"].items() if _time(at, "next try") > utc_now()}
+                    self.unsold |= {r["symbol"]: "LAST_ORDER_FAILED" for r in sells if r["symbol"] in waiting}
+                    due = [r for r in sells if r["symbol"] not in waiting]
+                    if not due and (sells or "buy" in waiting):
+                        return {"status": "WAITING_TO_RETRY", "submitted": False, "reasons": [why_failed(failed | {"said": self.said})]}
+                    for selected in (sells := due) or reviews:
                         symbol = selected["symbol"]
                         first = bool(sells) and selected is sells[0]
                         turn = self._exit_turns.get(symbol, 0)
@@ -707,7 +726,7 @@ class MixedExecutionEngine:
                     self._check(sending=True)
                     self.ledger.mark_submitting(ref, submitted_at=now, notional=notional)
                     # Named before it goes out: a lost answer or a STOP meanwhile must not hide it.
-                    self.last_order = {"text": f"{intent.side} {intent.symbol}, about ${notional:,.2f}", "at": now.isoformat()}
+                    self.last_order = {"ref": ref, "text": f"{intent.side} {intent.symbol}, about ${notional:,.2f}", "at": now.isoformat()}
                     attempted = True
                     if intent.side == "sell":
                         self._exit_turns[intent.symbol] = next(self._next_turn)

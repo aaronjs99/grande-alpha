@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.30.4 - 2026-12-30
+
+- **Order sent** comes only once Robinhood has the order, and after the close the screen no longer stays on **Checking the last
+  order**.
+- An order that Robinhood lists late, or a list that cannot be read for a moment, no longer ends the session.
+- An order that Robinhood rejects after taking it is not repeated at once either.
+- If Robinhood asks for your yes and does not list that request, GRANDE does not buy again. Until you answer, nothing can be sold
+  either, and GRANDE says so.
+- **Resolve the order** shows the one order at Robinhood that fits. GRANDE manages it once you confirm it with a typed word. A list
+  of approvals that cannot be read no longer blocks the account for good.
+
 ## 0.30.3 - 2026-12-30
 
 **An order without a clear answer no longer ends the session.** GRANDE looks for it at Robinhood by itself, sends nothing else
@@ -7,7 +18,7 @@ meanwhile, and goes on ([how](docs/USER_GUIDE.md#an-order-without-an-answer)). T
 
 - As Robinhood describes its tools, an order that went through an approval gets a reference of Robinhood's own, also if Robinhood
   approves it by itself. GRANDE took such an answer for a wrong one and stopped. Now it knows the order.
-- If an order was left without an answer, approve again or resume. **Resolve the order** is only for what GRANDE cannot tell.
+- If an order was left without an answer, approve again. **Resolve the order** is only for what GRANDE cannot tell.
 - If Robinhood asks you to approve each order, GRANDE says so before you start and waits while an order needs your yes. For GRANDE
   to trade alone, turn **Trade approvals** off: Robinhood app, your agent, **Safety Controls**.
 - An order that Robinhood does not take is not repeated at once. After three in a row GRANDE tells you why.
