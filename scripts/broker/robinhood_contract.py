@@ -7,8 +7,27 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from grande_alpha.broker.base import BrokerError, LocalBrokerError
+from grande_alpha.broker.base import BrokerError, LocalBrokerError, PlacementUnanswered, TradeApproval
 from grande_alpha.domain.order_models import OrderIntent
+
+# How Robinhood words why it does not take an order. The first that fits counts; GRANDE's words for each stand in check_words.py.
+REFUSAL_KINDS = tuple((kind, re.compile(words, re.IGNORECASE)) for kind, words in (
+    ("approval", r"\bapprov(?:e|al)\b"),
+    ("buying_power", r"buying power|insufficient|not enough|unsettled"),
+    ("closed", r"market (?:is |has )?(?:currently )?closed|(?:outside|after|extended).{0,20}hours|not open for trading"),
+    ("not_tradable", r"trad(?:e)?able|halted|cannot be traded|not (?:available|supported|eligible)|fractional"),
+    ("limits", r"limit|too many|restrict|maximum|exceed|pattern day"),
+))
+SAID_CHARACTERS = 160
+
+
+def _refused_placement(message: str, *, answered: bool) -> PlacementUnanswered:
+    """An error answer to an order. Robinhood's sentence may name an account or an amount, so its long numbers are masked."""
+    said = re.sub(r"\d{4,}", "****", " ".join(message.split()))
+    return PlacementUnanswered(
+        "Robinhood answered the order with an error", refused=answered,
+        kind=next((kind for kind, words in REFUSAL_KINDS if words.search(message)), ""),
+        said=said if len(said) <= SAID_CHARACTERS else f"{said[:SAID_CHARACTERS - 3].rstrip()}...")
 
 
 def _exception_details(exc: BaseException) -> str:
@@ -131,6 +150,8 @@ def _next_cursor(data: dict[str, Any], *, resource: str) -> str | None:
         return None
     if not isinstance(continuation, str):
         raise LocalBrokerError(f"Robinhood {resource} pagination continuation must be a URL")
+    if "://" not in continuation and "?" not in continuation and continuation.strip():
+        return continuation.strip()  # The cursor itself: the trading tools name it so, other lists give a URL with it.
     values = parse_qs(urlparse(continuation).query, keep_blank_values=True).get("cursor", [])
     if len(values) != 1 or not values[0].strip():
         raise LocalBrokerError(
@@ -192,3 +213,40 @@ def _require_placement_echo(row: dict[str, Any], intent: OrderIntent) -> None:
         actual = _required_number(row.get("price"), field="placement price")
         if not math.isclose(actual, float(intent.limit_price), rel_tol=1e-9, abs_tol=0.005):
             raise LocalBrokerError("Robinhood placement echoed a different price")
+
+
+APPROVAL_STATES = {"pending": "pending", "approved": "approved", "autoapproved": "approved", "declined": "declined",
+                   "rejected": "declined", "cancelled": "declined", "canceled": "declined", "expired": "expired"}
+
+
+def _approval_id(data: dict[str, Any]) -> str:
+    """The id of the request that a placement answer names in place of an order, or besides it."""
+    for value in (data.get("approval_id"), *(
+            row.get(key) for name in ("approval", "trade_approval") if isinstance(row := data.get(name), dict)
+            for key in ("approval_id", "id"))):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _trade_approval(row: dict[str, Any], *, state: str) -> TradeApproval:
+    """Only the name of the id is documented. A field that is missing or reads differently stays empty, which makes the
+    engine wait and look again, never send. `state` is that of a row without a state, or with one that nobody has seen."""
+    details = [row, *(value for value in row.values() if isinstance(value, dict))]
+
+    def first(*names: str) -> Any:
+        return next((part[name] for name in names for part in details if part.get(name) not in (None, "", {})), None)
+
+    def amount(value: Any) -> float | None:
+        number = _number(value.get("amount") if isinstance(value, dict) else value)
+        return number if math.isfinite(number) and number > 0 else None
+
+    told = first("state", "status", "approval_state")
+    if told is not None:
+        plain = re.sub(r"[^a-z]", "", str(told).lower())
+        state = APPROVAL_STATES.get(re.sub(r"^(?:trade)?(?:approval)?(?:state|status)", "", plain), state)
+    created = first("created_at")
+    return TradeApproval(
+        approval_id=_approval_id({"approval": row}), state=state, symbol=str(first("symbol") or "").strip().upper(),
+        side=str(first("side") or "").strip().lower(), dollar_amount=amount(first("dollar_based_amount", "dollar_amount")),
+        quantity=amount(first("quantity")), created_at=_datetime(created) if isinstance(created, str) else None)

@@ -7,7 +7,6 @@ data, and risk checks. Source availability does not imply provider acceptance.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import copy
 import hashlib
 import itertools
@@ -19,11 +18,12 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
-from grande_alpha.broker.base import LocalBrokerError, TicketRefused, order_is_terminal
+from grande_alpha.broker.base import PlacementUnanswered, TicketRefused, order_is_terminal
 from grande_alpha.data.earnings import _number, _time
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
+from grande_alpha.execution.check_words import FAILURES
 from grande_alpha.execution.equity_execution import (
     EquityOrderIntent,
     EquityScope,
@@ -32,6 +32,7 @@ from grande_alpha.execution.equity_execution import (
     without_cash_funds,
 )
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
+from grande_alpha.execution.settling import Settling
 from grande_alpha.strategy.mixed_portfolio import (
     ETFS,
     RESIDUE_USD,
@@ -49,6 +50,7 @@ OPEN_ORDER_WARNING = timedelta(minutes=5)
 POSITION_LAG_GRACE = timedelta(seconds=30)
 # These concern one purchase only, so the next one may still go.
 OWN_BUY_BLOCKS = {"ALLOCATION_ENVELOPE", "QUOTE_NOT_EXECUTABLE", "INSTRUMENT_NOT_TRADABLE", "FRACTIONAL_ELIGIBILITY_MISSING"}
+SETTLE_SECONDS = 15.0  # The longest pause between two looks for an order without an answer: a due sale may wait for it.
 
 
 # Raise this when the live rule changes: an approval holds only for the rule it was given for.
@@ -99,9 +101,9 @@ async def run_cycles(
         raise ValueError("max_cycles must be a positive integer")
     count = 0
 
-    async def idle():
+    async def idle(seconds=poll_seconds):
         loop = asyncio.get_running_loop()
-        until = loop.time() + poll_seconds
+        until = loop.time() + seconds
         renewal = loop.time()
         while loop.time() < until:
             engine._check()
@@ -113,6 +115,11 @@ async def run_cycles(
     try:
         while True:
             engine.heartbeat()
+            # First and at any hour: nothing may be sent beside an order whose fate is unknown, and it can still fill.
+            while (looked := await engine.settle()) is not None:
+                if cycle_reporter is not None:
+                    cycle_reporter(looked | {"unsold": engine.unsold})
+                await idle(min(poll_seconds, SETTLE_SECONDS))
             now = utc_now().astimezone(EASTERN)
             session = regular_session_times(now.date())
             if session is None or not session[0] <= now.time().replace(tzinfo=None) < session[1]:
@@ -148,7 +155,7 @@ async def run_cycles(
             if max_cycles is not None and count >= max_cycles:
                 return count
             # Observe revocation while idle too, without launching another process.
-            await idle()
+            await idle(min(poll_seconds, SETTLE_SECONDS) if result["status"] == "SETTLING" else poll_seconds)
     finally:
         engine.shutdown()
 
@@ -178,6 +185,8 @@ class MixedExecutionEngine:
         self.spare_cash: float | None = None
         self.unsold: dict[str, str] = {}  # What is held and could not be sold at the last check, and why. Only the status reads it.
         self.last_order: dict[str, str] | None = None
+        self._settling = Settling(broker, ledger, audit, scope.account_number)
+        self.said = ""  # Robinhood's own words on the last order that it did not take. Only the status of this device reads them.
 
     def digest(self):
         return mixed_candidate_digest(self.scope, self.policy, self.thresholds, self.strategy)
@@ -266,6 +275,43 @@ class MixedExecutionEngine:
             self._lease_lapses += 1
             self._data_checked_at.clear()  # As after a restart, the time asleep is not time without data.
 
+    async def _watch(self, driver: asyncio.Task, sending: Callable[[], bool] = lambda: False) -> None:
+        """Keep the lease while the driver works, and cancel it as soon as the session may not go on."""
+        last_renewal = asyncio.get_running_loop().time()
+        while True:
+            await asyncio.sleep(.1)
+            try:
+                self._check(sending=sending())
+                if asyncio.get_running_loop().time() - last_renewal >= 5:
+                    self.heartbeat()
+                    last_renewal = asyncio.get_running_loop().time()
+            except Exception:
+                driver.cancel()
+                return
+
+    def failures(self) -> dict | None:
+        """The orders in a row that never reached Robinhood, for the status."""
+        return self._settling.failures()
+
+    async def settle(self) -> dict | None:
+        """Look once for an order whose fate is unknown, also one of an earlier session. None: there is none, so trading goes on."""
+        async with self._lock:
+            watcher = asyncio.create_task(self._watch(asyncio.current_task()))
+            try:
+                self._check()
+                async with asyncio.timeout(120):
+                    return await self._settling.step()
+            except BaseException as exc:
+                if is_transient_read_error(exc):
+                    return {"status": "READ_UNAVAILABLE", "submitted": False}
+                self.stop()
+                self.audit.receipt("mixed_failure", "Mixed execution stopped; inspect unresolved orders",
+                                   {"error": type(exc).__name__}, "critical")
+                raise
+            finally:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)  # Its own end is no news, but a STOP at this moment is.
+
     def _scope_current(self) -> bool:
         now = utc_now()
         return self.scope.expires_at is None or now < self.scope.expires_at
@@ -346,6 +392,7 @@ class MixedExecutionEngine:
                 raise RuntimeError("Ambiguous broker reference mapping")
             if matches:
                 self._observe(pending["ref"], matches[0])
+        self._require_none_back(orders, {})
         self._require_no_open_order(orders)
         portfolio = await read_with_backoff(lambda: self.broker.get_portfolio(self.scope.account_number))
         portfolio.validate()
@@ -409,6 +456,11 @@ class MixedExecutionEngine:
                                "Let it finish or cancel it in the Robinhood app, then start again")
         raise RuntimeError(f"Outstanding order must reconcile before another allocation{hint}")
 
+    def _require_none_back(self, orders: list, differing: dict[str, float]) -> None:
+        """Send nothing beside an order that seemed absent and shows up after all."""
+        if self._settling.take_back(orders, differing):
+            raise _NotSent("SETTLING")
+
     def _require_matching_positions(self, inventory: dict, actual: dict, orders: list) -> None:
         def close(left, right):
             return math.isclose(left, right, abs_tol=1e-8, rel_tol=1e-8)
@@ -422,6 +474,7 @@ class MixedExecutionEngine:
             current, (bought, sold) = inventory.get(symbol, 0), recent.get(symbol, (0, 0))
             if not (current-bought-1e-8 <= actual.get(symbol, 0) <= current+sold+1e-8 or self.ledger.record_late_fills(
                     self.scope.account_number, symbol, actual.get(symbol, 0), orders, observed_at=utc_now())):
+                self._require_none_back(orders, {symbol: actual.get(symbol, 0)-current})
                 raise RuntimeError(
                     f"The broker reports {round(actual.get(symbol, 0), 6)} {symbol} but GRANDE recorded "
                     f"{round(current, 6)}. It cannot trade this account until they match; see 'Stop, close, and recover' in the user guide")
@@ -555,34 +608,34 @@ class MixedExecutionEngine:
             raise _NotSent("RISK_BLOCKED", "QUOTE_NOT_EXECUTABLE")
         return intent, now, decision["estimated_notional"], quote
 
+    def _unanswered(self, exc: Exception, record: dict) -> bool:
+        """Keep an order whose answer does not say what became of it for settle(), and the session with it."""
+        ref = record["ref"]
+        if not any(row["ref"] == ref and row["state"] == "submitting" for row in self.ledger.unresolved(self.scope.account_number)):
+            return False  # The answer was good, and the records failed after it.
+        answer = exc if isinstance(exc, PlacementUnanswered) else PlacementUnanswered("")
+        with self.audit.transaction():
+            self.ledger.mark_unknown(ref)
+            self.ledger.note_unanswered(ref, approval_id=answer.approval_id, refused=int(answer.refused), kind=answer.kind)
+            # If the order is found, its reason and its cost are known as after a normal answer.
+            self.audit.receipt("mixed_order", "Order sent; its answer did not say what became of it",
+                               record | {"error": type(exc).__name__}, "warning")
+        self.said = answer.said
+        return True
+
     async def cycle(self, research_request: dict, theses: dict):
         """At most one ticket per cycle; always reconcile before considering another."""
         if self._lock.locked():
             return {"status": "BUSY", "submitted": False}
         async with self._lock:
             ref = None
-            reserving = attempted = False
+            reserving = attempted = sent = False
             lapses = self._lease_lapses
-            driver = asyncio.current_task()
-
-            async def watch():
-                last_renewal = asyncio.get_running_loop().time()
-                while True:
-                    await asyncio.sleep(.1)
-                    try:
-                        self._check(sending=reserving)
-                        if asyncio.get_running_loop().time() - last_renewal >= 5:
-                            self.heartbeat()
-                            last_renewal = asyncio.get_running_loop().time()
-                    except Exception:
-                        driver.cancel()
-                        return
-
-            watcher = asyncio.create_task(watch())
+            watcher = asyncio.create_task(self._watch(asyncio.current_task(), lambda: reserving))
             try:
                 self._check()
                 # The first read of a long order history may take a minute; each broker call has its own shorter limit.
-                async with asyncio.timeout(120):
+                async with asyncio.timeout(120) as limit:
                     initial = await self._snapshot()
                     before, self.unsold = self.unsold, {position.symbol: "" for position in initial[2]}  # Until this check gets as far as their prices.
                     self._plan(research_request, theses, initial)
@@ -609,6 +662,10 @@ class MixedExecutionEngine:
                     if not reviews:
                         return {"status": "NO_TICKET", "submitted": False,
                                 "reasons": [f"{symbol}: quote too wide to buy on" for symbol in allocation["wide_quotes"]]}
+                    failed = self.failures()
+                    if failed and _time(failed["again"].get("sell" if sells else "buy", failed["at"]), "next try") > utc_now():
+                        self.unsold |= {r["symbol"]: "LAST_ORDER_FAILED" for r in sells}
+                        return {"status": "WAITING_TO_RETRY", "submitted": False, "reasons": [FAILURES[failed["kind"]]]}
                     for selected in sells or reviews:
                         symbol = selected["symbol"]
                         first = bool(sells) and selected is sells[0]
@@ -655,12 +712,15 @@ class MixedExecutionEngine:
                     if intent.side == "sell":
                         self._exit_turns[intent.symbol] = next(self._next_turn)
                     self._check(sending=True)
-                    order = await self.broker.place_order(account.account_number, intent)
-                    self._observe(ref, order)
                     reasons = [selected["exit_reason"]] if selected["exit_reason"] else []
                     # The quote is kept so that the cost of the fill can be measured later.
-                    self.audit.receipt("mixed_order", "Stock-capable order response recorded",
-                                       {"ref": ref, "reasons": reasons, "bid": quote.bid, "ask": quote.ask}, "warning")
+                    record = {"ref": ref, "reasons": reasons, "bid": quote.bid, "ask": quote.ask}
+                    sent = True
+                    limit.reschedule(None)  # The broker call has its own limit, and cut off from here it could not be looked for.
+                    order = await self.broker.place_order(account.account_number, intent)
+                    self._observe(ref, order)
+                    self.said = ""
+                    self.audit.receipt("mixed_order", "Stock-capable order response recorded", record, "warning")
                     return {"status": "RESPONSE_RECORDED", "submitted": True, "ref": ref, "reasons": reasons}
             except _NotSent as outcome:
                 return outcome.result
@@ -670,6 +730,8 @@ class MixedExecutionEngine:
                     self.audit.receipt("mixed_read_wait", "Broker read unavailable before an order was reserved",
                                        {}, "warning")
                     return {"status": "READ_UNAVAILABLE", "submitted": False}
+                if sent and isinstance(exc, Exception) and self._unanswered(exc, record):
+                    return {"status": "SETTLING", "submitted": False, "reasons": []}
                 self.stop()
                 if ref is not None:
                     if attempted:
@@ -683,12 +745,7 @@ class MixedExecutionEngine:
                             self.ledger.abandon_reserved(ref)
                 self.audit.receipt("mixed_failure", "Mixed execution stopped; inspect unresolved orders",
                                    {"ref": ref, "error": type(exc).__name__}, "critical")
-                if attempted and isinstance(exc, Exception):  # Name the order: it may be at the broker.
-                    reason = str(exc) if isinstance(exc, LocalBrokerError) else (
-                        f"the reply was lost ({type(exc).__name__}), so it may be at the broker")
-                    raise LocalBrokerError(f"Order to {self.last_order['text']}: {reason}") from exc
                 raise
             finally:
                 watcher.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await watcher
+                await asyncio.gather(watcher, return_exceptions=True)  # Its own end is no news, but a STOP at this moment is.

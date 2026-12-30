@@ -9,6 +9,7 @@ from pathlib import Path
 
 from grande_alpha.configuration.config import data_dir
 from grande_alpha.execution.candidate_profile import candidate_template, check_live_rule
+from grande_alpha.execution.situation import ALONE
 from grande_alpha.execution.worker_control import MAX_POLL_SECONDS, MIN_POLL_SECONDS
 from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlError, WorkerNotRunning
 from grande_alpha.execution.worker_process import launch_worker
@@ -128,6 +129,9 @@ def _client(*, launch: bool) -> LocalControlClient:
 
 
 def _show(value: dict) -> None:
+    if (value.get("last_cycle") or {}).get("failed"):  # Robinhood's own sentence is for the owner's screen, and an AI client may read this.
+        cycle = value["last_cycle"]
+        value = value | {"last_cycle": cycle | {"failed": {key: item for key, item in cycle["failed"].items() if key != "said"}}}
     print(json.dumps(value, indent=2, sort_keys=True, allow_nan=False))
 
 
@@ -176,6 +180,7 @@ def command_worker_run(args) -> int:
         ("Approving also withdraws your earlier approval, which was for another setup, account or trading rule. "
          if review["replaces_approval"] else "") + "This approval permits real-money autonomous orders within the displayed account, symbols and limits, "
         f"with a check every {args.poll_seconds:g} seconds. {'' if review['can_buy'] else 'It buys nothing before it ends. '}"
+        f"{f'Robinhood asks you about each order. {ALONE} ' if review.get('approvals_required') else ''}"
         "Stop or revoke remains available; broker orders already sent may still fill.",
         phrase,
     )

@@ -81,7 +81,7 @@ WATCH_SECONDS = 5
 LATE = 10  # Seconds. One late answer of the engine is no trouble yet.
 # How many minutes a trouble lasts before the owner is called, the worst first. An order counts as open after its first minute,
 # and missing prices are a trouble only after five.
-ALARMS = {"approve": 5, "open": 4, "sell": 0, "loss": 0, "checks": 0, "broker": 0, "prices": 0, "clock": 2, "refused": 0}
+ALARMS = {"approve": 0, "open": 4, "failing": 0, "sell": 0, "loss": 0, "checks": 0, "broker": 0, "prices": 0, "clock": 2, "refused": 0}
 IDLE_EXIT = 1800  # Seconds. A connection that nobody uses should not keep the phone awake.
 SECONDS = {"status": 3, "stop": 8, "connect": SIGN_IN_SECONDS, "review": 300, "resolve_order": 90}
 def _elapsed() -> float:

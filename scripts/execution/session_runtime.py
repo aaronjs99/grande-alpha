@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import math
 import uuid
 from dataclasses import asdict
 from datetime import datetime, timedelta
@@ -29,11 +28,11 @@ from grande_alpha.execution.authorization import (
 )
 from grande_alpha.execution.candidate_profile import check_candidate_entries, validate_candidate
 from grande_alpha.execution.day_records import buying_is_over
-from grande_alpha.execution.equity_execution import without_cash_funds
 from grande_alpha.execution.equity_ledger import EquityLedger, ExecutionLeaseBusy
 from grande_alpha.execution.mixed_engine import mixed_candidate_digest, run_cycles
 from grande_alpha.execution.production import build_production_engine
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
+from grande_alpha.execution.settling import ACCEPTED_AGE, MINIMUM_AGE, look
 from grande_alpha.execution.standing import validate_contract
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission, WorkerState
 from grande_alpha.persistence.store import AuditStore
@@ -44,13 +43,8 @@ from grande_alpha.strategy.mixed_portfolio import ETFS, approval_evidence
 CONNECT_CLOSE_SECONDS = 12.0
 CONNECT_AGAIN_SECONDS = 10.0
 NEWER_SIGN_IN = "Another sign-in has taken over"
-# The broker's order list may trail an attempt that did arrive.
-RESOLVE_MINIMUM_AGE = timedelta(minutes=1)
-# An order the broker accepted may only be listed late; a day order can no longer fill after this.
-RESOLVE_ACCEPTED_AGE = timedelta(days=1)
-# How far this computer's clock may run ahead of the broker's when a finished order
-# without our reference is dated before the ticket.
-RESOLVE_CLOCK_SKEW = timedelta(minutes=5)
+SETTING_SECONDS = 10.0  # So long may Robinhood take to say whether its trade approvals are on.
+SETTING_READ_SECONDS = 300.0  # How soon a session sees that the owner has turned them off.
 
 
 def _read_candidate(path: str, *, new: bool = False):
@@ -131,6 +125,8 @@ class BrokerSessionRuntime:
         self._broker_context_seen = False
         self._broker_unavailable = False
         self.account_masked = ""
+        self.approvals_required = False  # Robinhood asks the owner about each order.
+        self._approvals_read = 0.0
         self.coverage: dict = {}
         self.last_data_at: str | None = None
         self.last_cycle: dict = {}
@@ -232,8 +228,18 @@ class BrokerSessionRuntime:
         self.broker = None
         self._broker_unavailable = False
 
+    async def _read_approvals(self, *accounts: str) -> None:
+        """Whether Robinhood asks the owner about each order. That GRANDE does not know it holds nothing up."""
+        answers = []
+        for account in accounts:
+            with contextlib.suppress(BrokerError, OSError):
+                async with asyncio.timeout(SETTING_SECONDS):
+                    answers.append(await self.broker.approvals_required(account))
+        self.approvals_required, self._approvals_read = True in answers, asyncio.get_running_loop().time()
+
     async def _accounts(self) -> list[dict]:
         accounts = await read_with_backoff(self.broker.get_accounts)
+        await self._read_approvals(*(account.account_number for account in accounts if account.agentic_allowed is True))
         return [{"masked": account.masked, "agentic_allowed": account.agentic_allowed is True}
                 for account in accounts]
 
@@ -248,6 +254,7 @@ class BrokerSessionRuntime:
             raise RuntimeError("Live sessions need an active cash account. Robinhood reports this one as inactive or "
                                "of another type, such as margin, so every order would be blocked")
         self.account_masked = accounts[0].masked
+        await self._read_approvals(account_number)
 
     async def review(self, payload: dict) -> dict:
         scope, policy, thresholds, strategy = _read_candidate(payload["candidate_path"], new=True)
@@ -270,6 +277,7 @@ class BrokerSessionRuntime:
             "expires_at": scope.expires_at.isoformat() if scope.expires_at else None,
             "replaces_approval": self._holds_other_approval(
                 Path(payload["authorization_path"]), mixed_candidate_digest(scope, policy, thresholds, strategy)),
+            "approvals_required": self.approvals_required,
             "can_buy": can_buy(self.data_dir, Path(payload["earnings_database"]), scope, policy, thresholds, strategy),
             "evidence": approval_evidence(scope.allowed_symbols, strategy),
             "strategy": strategy.as_dict(),
@@ -443,11 +451,11 @@ class BrokerSessionRuntime:
         if ticket["state"] == "reserved":
             raise ValueError("That order does not need this; the next session releases it")
         age = utc_now() - datetime.fromisoformat(ticket["submitted_at"])
-        if ticket["order_id"] is not None and age < RESOLVE_ACCEPTED_AGE:
+        if ticket["order_id"] is not None and age < ACCEPTED_AGE:
             return {"resolved": False, "ref": ref, "reasons": [
                 "The broker accepted this order, so it may still appear or fill; start trading again, "
                 "or try this a day after it was sent"]}
-        if age < RESOLVE_MINIMUM_AGE:
+        if age < MINIMUM_AGE:
             return {"resolved": False, "ref": ref, "reasons": [
                 "The attempt is under a minute old and may not be listed by the broker yet"]}
         audit = AuditStore(self.data_dir / "grande_alpha.db")
@@ -459,11 +467,12 @@ class BrokerSessionRuntime:
             try:
                 try:
                     async with asyncio.timeout(60):
-                        orders = await read_with_backoff(lambda: self.broker.get_orders(state.account))
-                        positions = await read_with_backoff(lambda: self.broker.get_positions(state.account))
+                        found = await look(self.broker, ledger, ticket, state.account)
                 except (ConnectionError, TimeoutError, OSError, BrokerError):
                     return {"resolved": False, "ref": ref, "reasons": ["Broker orders and holdings could not be read"]}
-                reasons = self._presence_evidence(ticket, orders, positions, ledger, state.account)
+                reasons = [*found.reasons, *(["The broker has this order; start trading to reconcile it"] if found.own else []),
+                           *(["Robinhood still knows a request to approve this order; its app shows it"]
+                             if found.approval not in {"", "declined", "expired"} else [])]
                 if reasons:
                     return {"resolved": False, "ref": ref, "reasons": reasons}
                 current = self.control.current()
@@ -473,38 +482,12 @@ class BrokerSessionRuntime:
                 with audit.transaction():
                     ledger.resolve_absent(state.account, ref)
                     audit.receipt("mixed_order_resolved", "User recorded an uncertain order as absent at the broker",
-                                  {**ticket, "orders_checked": len(orders), "positions_checked": len(positions)}, "warning")
+                                  {**ticket, "orders_checked": found.orders, "positions_checked": found.positions}, "warning")
             finally:
                 ledger.release_lease(state.account, owner)
         finally:
             audit.close()
         return {"resolved": True, "ref": ref, "state": "resolved_absent", "counts_toward_daily_limits": True}
-
-    @staticmethod
-    def _presence_evidence(ticket: dict, orders: list, positions: list, ledger: EquityLedger, account: str) -> list[str]:
-        """List every sign that the uncertain order may exist at the broker."""
-        reasons = []
-        since = datetime.fromisoformat(ticket["created_at"]) - RESOLVE_CLOCK_SKEW
-        # After a day a finished order is judged by the holdings below: the owner may have traded the difference.
-        recent = utc_now() - datetime.fromisoformat(ticket["submitted_at"]) < RESOLVE_ACCEPTED_AGE
-        bound = ledger.bound_order_ids(account)
-        if len({order.order_id for order in orders}) != len(orders):
-            reasons.append("The broker returned duplicate order identities")
-        for order in orders:
-            if (order.order_id == ticket["order_id"]
-                    or ticket["ref"] in {str(order.raw.get(key)) for key in ("ref_id", "client_order_id", "client_id")}):
-                reasons.append("The broker has an order with this reference; start trading to reconcile it")
-            elif (order.symbol == ticket["symbol"] and order.side == ticket["side"] and order.order_id not in bound
-                  and (not order_is_terminal(order) or recent and (
-                      order.created_at is None or order.created_at.tzinfo is None or order.created_at >= since))):
-                reasons.append(f"A {order.state} {order.side} order for {order.symbol} at the broker may be this one")
-        inventory = ledger.inventory(account)
-        if len({position.symbol for position in positions}) != len(positions):
-            reasons.append("The broker returned duplicate holdings")
-        actual = {position.symbol: position.quantity for position in without_cash_funds(positions, inventory)}
-        reasons.extend(f"{symbol} holdings differ from the recorded fills" for symbol in sorted(set(inventory) | set(actual))
-                       if not math.isclose(inventory.get(symbol, 0), actual.get(symbol, 0), abs_tol=1e-8, rel_tol=1e-8))
-        return reasons
 
     async def cleanup_report(self, state: WorkerState) -> dict:
         """Report what is still known after a stop without claiming cancellation."""
@@ -654,6 +637,8 @@ class BrokerSessionRuntime:
             self._running = True
             try:
                 async def observed_snapshot() -> dict:
+                    if self.approvals_required and asyncio.get_running_loop().time() - self._approvals_read >= SETTING_READ_SECONDS:
+                        await self._read_approvals(scope.account_number)
                     snapshot = await source.snapshot()
                     self.coverage = snapshot["coverage"]
                     self.last_data_at = utc_now().isoformat()
@@ -664,6 +649,7 @@ class BrokerSessionRuntime:
                     if str(before.get("at"))[:10] != now[:10]:  # Only an outage of the same trading day goes on. The exchange
                         before = {}  # opens and closes within one UTC day.
                     without, state = before.get("without") or {}, self.coverage.get("rule_state") or "ready"
+                    failed = engine.failures()
                     lacks = result.get("unsold", {}) | dict.fromkeys(() if state in {"ready", "later"} else ("signal", "QQQ") if state == "no_prices" else ("signal",), "")
                     self.last_cycle = {
                         "status": str(result.get("status", "COMPLETED")),
@@ -674,6 +660,8 @@ class BrokerSessionRuntime:
                         # Kept until the next order, so that a desktop that asks rarely still sees it.
                         "order": engine.last_order,
                         "holdings": ledger.inventory(scope.account_number),
+                        # Only Details on this device show what Robinhood itself said; interfaces/cli leaves it out.
+                        "failed": failed and failed | {"said": engine.said},
                         "unread_since": (before.get("unread_since") or now) if unread else None,
                         # What has been missing, since when and why: a way to sell a holding, a price of QQQ, a signal of the rule.
                         "without": without if unread else {name: [without.get(name, [now])[0], cause] for name, cause in lacks.items()},

@@ -45,8 +45,12 @@ def left_behind(connection: sqlite3.Connection) -> dict[str, Any]:
         return {"order_unresolved": False, "held": []}
     states = {state for state, in connection.execute(
         "SELECT DISTINCT state FROM equity_v1_intents WHERE state IN ('submitting','unknown','open')")}
+    # The next session settles an order without an answer itself, unless one has looked and could not tell.
+    unclear = connection.execute("SELECT 1 FROM sqlite_master WHERE name='equity_v1_unanswered'").fetchone() and connection.execute(
+        "SELECT 1 FROM equity_v1_intents i JOIN equity_v1_unanswered u ON u.ref=i.ref WHERE i.state='unknown' AND u.unclear").fetchone()
     return {
         "order_unresolved": bool(states),
+        "order_unclear": bool(unclear),
         "order_open": states == {"open"},  # Robinhood had answered: it only has not ended yet.
         "held": [f"{quantity:.6f} {symbol}" for symbol, quantity in connection.execute(
             "SELECT symbol,SUM(held) FROM (SELECT symbol,SUM(CASE side WHEN 'buy' THEN quantity ELSE -quantity END) AS held "

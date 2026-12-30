@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from grande_alpha import __version__
 from grande_alpha.cli import build_parser
@@ -251,7 +252,13 @@ async def check_transport(directory: Path) -> None:
     import httpx
 
     from grande_alpha.broker import oauth, robinhood_transport
-    from grande_alpha.broker.base import BrokerError, BrokerReadUnavailable, LocalBrokerError, TicketRefused
+    from grande_alpha.broker.base import (
+        BrokerError,
+        BrokerReadUnavailable,
+        LocalBrokerError,
+        PlacementUnanswered,
+        TicketRefused,
+    )
     from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
     from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
     from grande_alpha.execution.standing import REQUIRED_TOOL_ARGUMENTS
@@ -488,20 +495,21 @@ async def check_transport(directory: Path) -> None:
                         await placement
                     except (BrokerError, asyncio.CancelledError) as error:
                         message = str(error)
-                        require(not broker.connected, f"{tool} after {case} returned with its connection open")
+                        require(broker._worker.done(), f"{tool} after {case} returned with its connection open")
                     else:
                         raise AssertionError(f"{tool} after {case} was sent")
                     require(case == "cancel" or "outcome is unknown" in message, f"{tool} after {case}: {message}")
                 if refresh_delay:
                     await asyncio.sleep(.6)  # Outlive the refresh that the order was waiting for.
                 require(not calls, f"{tool} was sent after {case}")
-                require(len(browser) == prompts and not broker.connected,
-                        f"{tool} after {case} asked for a sign-in or left the connection open")
+                # What became of it may be looked up over a new connection, but not after a STOP.
+                require(len(browser) == prompts and broker.connected is (case not in {"cancel", "stop"}),
+                        f"{tool} after {case} asked for a sign-in, or a read may use the wrong connection")
                 refresh_status, refresh_delay = 200, 0.0
                 await broker.connect()  # An explicit Connect may sign in again, at the first attempt.
 
             # A lost read or review reopens the connection and is asked again. A placement is never
-            # repeated, and after it only Connect opens the connection.
+            # repeated, and after a lost one the connection opens again only for a read.
             robinhood_transport.TOOL_TIMEOUT_SECONDS.update(dict.fromkeys(("place_equity_order", "review_equity_order"), .3))
 
             async def failure(action, lost=None):
@@ -533,8 +541,8 @@ async def check_transport(directory: Path) -> None:
                     require(error is not None and not calls and len(opened) == before,
                             f"A placement used a connection lost by {lost}: {error}")
                     error = await failure(broker.get_accounts)
-                    require(calls == ["get_accounts"] * read and broker.connected is (error is None) is read
-                            and len(opened) - before == int(read), f"{tool} lost by {lost} left the wrong connection: {error}")
+                    require(error is None and calls == ["get_accounts"] and broker.connected and len(opened) - before == 1,
+                            f"{tool} lost by {lost} left the wrong connection: {error}")
 
             broker, fault = await connected(interactive=True), "hang"
             reading = asyncio.create_task(broker._call("get_accounts", {}))
@@ -566,6 +574,21 @@ async def check_transport(directory: Path) -> None:
                         f"An invalid answer to {tool} was described wrongly: {error}")
                 require(("answered the order with an error" in failure_text("live session", error)) is (lost is busy),
                         f"A refused order was described wrongly: {error}")
+            # What Robinhood says about an order that it refuses reaches only `said`, without long numbers, and the connection stays.
+            broker = await connected(interactive=True)
+            for number, (said, kind) in enumerate((
+                    ("Order needs approval in the app, account 123456789", "approval"), ("Not enough buying power: $1234.56", "buying_power"),
+                    ("TQQQ is not tradable", "not_tradable"), ("The market is closed", "closed"), ("You exceeded a limit", "limits"),
+                    ("PRIVATE " + "x" * 300, ""))):
+                before = len(opened)
+                refusal = {"code": -32000, "message": said} if number % 2 else {"isError": True, "content": [{"type": "text", "text": said}]}
+                error = await failure(lambda broker=broker: broker._call("place_equity_order", {}), refusal)
+                require(isinstance(error, PlacementUnanswered) and error.refused and error.kind == kind and calls == ["place_equity_order"]
+                        and str(error) == "Robinhood answered the order with an error" and len(error.said) <= 160
+                        and not re.search(r"[0-9]{4}", error.said) and error.said[:8] == said[:8], f"A refusal was read wrongly: {error.said}")
+                require(await failure(broker.get_accounts) is None and len(opened) == before, "A refused order closed the connection")
+            error = await failure(lambda broker=broker: broker._call("place_equity_order", {}), {"code": -32000, "message": "503 bad gateway"})
+            require(isinstance(error, PlacementUnanswered) and not error.refused, "A gateway's error counted as a refusal of the order")
 
             # An outage or a restarting server is waited out. A refusal, a needed sign-in, changed tools
             # or a server that stays away end the connection.
@@ -852,10 +875,11 @@ async def check_control(directory: Path) -> None:
             async def get_accounts(kind=kind, state=state):
                 return [Account(scope.account_number, "", kind, True, state)]
 
-            with patch.object(runtime, "broker", SimpleNamespace(connected=True, get_accounts=get_accounts,
-                                                                  allow_reopen=lambda _allowed: None)):
+            with patch.object(runtime, "broker", SimpleNamespace(connected=True, get_accounts=get_accounts, allow_reopen=lambda _allowed: None,
+                                                                  approvals_required=AsyncMock(return_value=kind == "cash"))):
                 reviewed = await request("review", paths)
             require(needed in str(reviewed) if needed else reviewed["scope_digest"], f"A {state} {kind} account was reviewed wrongly: {reviewed}")
+        require(reviewed["approvals_required"] is worker.status()["approvals_required"] is True, "The review hides that Robinhood asks about each order")
         over = {**draft, "scope": {**draft["scope"], "expires_at": "2026-01-05T10:30:00-05:00"}}
         ended = save_candidate_document(directory / "ended.json", over)
         require("time window" in await request("review", {**paths, "candidate_path": str(ended)}), "An ended setup passed the review")
@@ -1018,6 +1042,13 @@ async def check_control(directory: Path) -> None:
                     "An earlier approval was withdrawn without a word, or not withdrawn")
             require("a check every 0 seconds" in str(shown.call_args_list) and ("It buys nothing before it ends" in str(shown.call_args_list)) is not replaces
                     and [payload["poll_seconds"] for operation, payload in requests if operation == "review"][-1] == 0, "The approval hides its rhythm, or that it cannot buy")
+
+        # An AI client may read the command line, so Robinhood's own sentence on a failed order never stands there.
+        reply |= {"last_cycle": {"failed": {"count": 2, "said": "PRIVATE"}}}
+        for words in (("session", "status"), ("session", "connect")):
+            with patch("builtins.print") as shown, patch.object(worker_cli, "LocalControlClient", launch):
+                run(*words)
+            require('"count": 2' in str(shown.call_args_list) and "PRIVATE" not in str(shown.call_args_list), f"{words} quotes Robinhood")
 
         def frozen(*_args, **_options):  # STOP is on disk long before a frozen worker has not answered.
             at = time.monotonic()
@@ -1193,7 +1224,7 @@ async def check_exit(directory: Path) -> None:
                 window._apply_disconnected_status(disconnected_worker_status(stopped, absent=absent))
                 shown = window.desk.situation
                 require(shown.trouble is not calm and told in window.connect_detail.text()
-                        and {trouble.key for trouble in shown.troubles} & {"order", "remains"} == {"filled": set(), "open": {"remains"}}.get(state, {"order"}),
+                        and {trouble.key for trouble in shown.troubles} & {"unsettled", "remains"} == {"filled": set(), "open": {"remains"}}.get(state, {"unsettled"}),
                         f"The next start after {name} was shown wrongly: {shown.spoken} {window.connect_detail.text()}")
                 require(window.close() is quiet and asked.called is not quiet, f"Closing the window after {name} asked wrongly")
             window._closing = True
@@ -1220,6 +1251,11 @@ async def check_exit(directory: Path) -> None:
         window._update_monitor({"running": True, "last_cycle": {"status": "WAITING_ON_ORDER",
                                                                 "reasons": ["TQQQ buy is pending_approval"]}})
         require("TQQQ buy is waiting for your yes" in window.monitor_cycle.text(), "The monitor hid why a session waits")
+        with patch.object(window, "_log") as log:
+            window._apply_status({"version": __version__, "running": True, "connected": True, "phase": "Running", "research": {}, "last_cycle": {
+                "at": datetime.now(UTC).isoformat(), "status": "WAITING_TO_RETRY", "reasons": ["x"], "failed": {"count": 1, "said": "Not now"}}})
+            require("Robinhood said: Not now" in window.monitor_records.text() and "Not now" not in str(log.call_args_list),
+                    "Details hide what Robinhood said, or the log quotes it")
 
         dialog = StartApprovalDialog(window, {"scope_digest": "a" * 64, "evidence": "PAST RESULTS"})
         require(any("PAST RESULTS" in label.text() for label in dialog.findChildren(QLabel)),

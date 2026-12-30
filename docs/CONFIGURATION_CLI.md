@@ -216,7 +216,8 @@ stop fence even if worker communication fails. `research mcp enable|disable|stat
 separate read-only research bridge.
 Use `session revoke` to stop and revoke the exact account permit. `session recovery-ack` clears a
 manual recovery pause; it does not reset that trading day's loss.
-`session resolve-order` lists orders whose outcome is unresolved; run `session connect` first. With
+`session resolve-order` lists orders whose outcome is unresolved; run `session connect` first. A
+session settles such an order itself, so you need this only if it ended because the signs stayed unclear. With
 a reference, it records an uncertain order as absent at the broker, after trading is
 stopped, a typed phrase in an interactive terminal, and a fresh check of broker orders and holdings.
 Exit `1` means the broker evidence did not allow it; the reasons are printed and nothing changes.
@@ -226,7 +227,7 @@ a crash or restart: they refuse to start the worker until you use `session stop`
 `session resume` shows the saved account and scope, requires a typed phrase in an interactive
 terminal, then starts the worker with recovery. If a worker is already reachable it only reports
 status. Exit `0` means a live session is marked running; follow it with `session status`, because the
-permit, account lease and unresolved orders are still checked after the worker starts. While Robinhood cannot
+permit and account lease are still checked, and an unresolved order is settled, after the worker starts. While Robinhood cannot
 be reached, the worker waits and tries again until `session stop` or the end of the approved time.
 
 Worker errors show GRANDE Alpha's own guidance, including which broker field it could not use. A

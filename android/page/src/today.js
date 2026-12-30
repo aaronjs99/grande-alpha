@@ -40,11 +40,11 @@ const resumeSheet = () => ["Resume", h`
 /** An order without an answer: first the look at Robinhood, then the owner's word that it is not there. */
 function orderSheet() {
   const name = order => `${capital(order.side)} ${order.symbol}, ${order.dollar_amount ? usd(order.dollar_amount) : `${shares(order.quantity)} shares`}`, one = unresolved?.length === 1;
-  return [one ? name(unresolved[0]) : "Order without an answer", stuck() || live() ? h`<p>Stop live trading first.</p>` : h`${unresolved ? !unresolved.length && h`<p>${wrong("order") ? "It is in another account. Review that account again, then look here." : "There is none."}</p>`
+  return [one ? name(unresolved[0]) : "Order without an answer", stuck() || live() ? h`<p>Stop live trading first.</p>` : h`${unresolved ? !unresolved.length && h`<p>${wrong("order") ? "It is in another account. Review that account again." : "There is none."}</p>`
       : h`<p>Nothing trades until it is clear.</p>${row(button("lookUp", "Look it up", { kind: "slip" }))}`}
     ${unresolved?.map(order => h`<div class="trouble" data-k="${order.ref}"><p>${!one && h`<b>${name(order)}</b>, `}${when(ms(order.submitted_at || order.created_at))}</p>
       <p><b>Look into Robinhood's order history first.</b></p>${rows([["live", "It is there", "Approve again"]])}<p>It is not there</p>${wordField("resolve", "RESOLVE", "Record as absent", { extra: order.ref, off: !status.connected })}${!status.connected && h`<p>Connect Robinhood first.</p>`}<small>It still counts for its day.</small>
-      ${more(`full-${order.ref}`, "In full", h`<p>After a new approval GRANDE finds the order at Robinhood. GRANDE refuses to record it as absent if an order or holding at Robinhood could be this one.</p><p>Reference: ${order.ref}</p>`)}</div>`)}`];
+      ${more(`full-${order.ref}`, "In full", h`<p>After a new approval GRANDE looks for it. It is not recorded as absent if an order or holding there could be this one.</p><p>Reference: ${order.ref}</p>`)}</div>`)}`];
 }
 
 /** How much of a limit is used up. Sales go on above it. */
@@ -63,7 +63,7 @@ function todaySheet() {
     ${day && lines([
       ["Held", worst && !told.troubles.some(({ text }) => text.includes(told.held)) && told.held], ["Bought", mine && `${day.since ? time(ms(day.since)) : "on an earlier day"}, for ${paid()}`], ["Worth now", told.held && "see Robinhood"],
       [at ? `Checked ${clock(at)}` : "Last check", working && (at ? told.check : "none yet")], ["Rule", live() && ruleNow()],
-      ["Signal", working && told.signal], together ? ["Until", `${time(ms(day.closes_at))}, market close`] : ["Market", told.market], ...together ? [] : ends, ["Time", elsewhere(now()) && time(now())],
+      ["Robinhood said", status.last_cycle?.failed?.said], ["Signal", working && told.signal], together ? ["Until", `${time(ms(day.closes_at))}, market close`] : ["Market", told.market], ...together ? [] : ends, ["Time", elsewhere(now()) && time(now())],
       ["Used today", used?.orders > 0 && (most ? `${spent(used.orders, most.max_orders, String, " orders")}; ${spent(used.traded, most.max_daily_notional_usd, cap)}` : `${count(used.orders, "order")}, ${cap(used.traded)}`)],
     ])}
     ${day && events()}

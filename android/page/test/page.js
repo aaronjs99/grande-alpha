@@ -832,6 +832,24 @@ const dist = name => pathToFileURL(path.join(__dirname, "../dist", name)).href;
   await app.page.waitForFunction(() => !document.getElementById("sheet").innerText.includes("another account"), null, { timeout: 5e3 });
   await app.close();
 
+  // Else GRANDE looks for it itself, so a new approval is enough. What Robinhood said stands in Details only.
+  const trouble = (key, words, text) => ({ key, words, lines: [], troubles: [{ key, words, told: words, text }] });
+  app = await open("connected");
+  await app.change("app_now", { told: trouble("unsettled", "One order has no answer", ". It finds out by itself.") });
+  await app.has("#page .acts", "Approve again");
+  assert.equal(await app.page.locator("#do-lookUp").count(), 0);
+  await app.change("app_now", { told: trouble("approvals", "Robinhood asks you", ". Trade approvals off.") });
+  await app.has("h1", "Robinhood asks you");
+  await app.has("#page .acts", "Set limits");
+  await app.close();
+  app = await open("holding");
+  await app.change("app_now", { status: { last_cycle: { failed: { said: "Not <b>now</b>" } } }, told: trouble("failing", "Robinhood takes no orders", ". Not enough buying power.") });
+  await app.has("h1", "Robinhood takes no orders");
+  assert.ok(!(await app.page.innerText("#page")).includes("<b>now"), "The first level shows Robinhood's own words");
+  await app.sheet("today/details");
+  await app.has("#sheet", "Robinhood said Not <b>now</b>");
+  await app.close();
+
   // ---------- Checks that stop, Android's own limits, and purchases without a sale ----------
   app = await open("stalled");
   await app.has("h1", "No checks");

@@ -5,7 +5,7 @@ const BRIEF = [
   [/^The approved time window has ended/, "Approved time is over"],
   [/^The time window of this setup has ended/, "Time is over"],
   [/^The approval was withdrawn|^Authorization has been revoked|^No saved approval|^The approval, its time/, "No valid approval"],
-  [/the reply was lost|answered the order with an error|^Outstanding order/, "One order has no answer"],
+  [/^(Order to|Outstanding)/, "One order has no answer"],
   [/^Robinhood lists an open order/, "Foreign order open at Robinhood"],
   [/^GRANDE still holds (\w+)/, "Setup does not allow held $1"],
   [/^Robinhood account number: none/, "Wrong account number"],

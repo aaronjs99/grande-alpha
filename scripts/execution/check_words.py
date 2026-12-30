@@ -17,6 +17,9 @@ CHECKS = {
     "WAITING_ON_DATA": "Waiting for prices",
     "HOLDING_WITHOUT_DATA": "No signal, still holding",
     "READ_UNAVAILABLE": "Robinhood did not answer",
+    "SETTLING": "Checking the last order",
+    "WAITING_FOR_YES": "Robinhood wants your yes",
+    "WAITING_TO_RETRY": "Last order failed",
     "BUSY": "Last check still running",
 }
 REASONS = {
@@ -35,6 +38,16 @@ REASONS = {
     "INSUFFICIENT_SETTLED_BUYING_POWER": "not enough settled cash; SGOV, BIL and unsettled money do not count",
     "OPPOSING_LEVERAGED_POSITION": "opposite fund still held",
     "UNMANAGED_INVENTORY": "a rest of another fund is held",
+    "LAST_ORDER_FAILED": "the last order failed",
+}
+# Why Robinhood does not take an order, by the kinds that broker/robinhood_contract.py tells apart.
+FAILURES = {
+    "approval": "it needs your approval",
+    "buying_power": "not enough buying power",
+    "not_tradable": "not tradable now",
+    "closed": "the market is closed",
+    "limits": "a limit of Robinhood",
+    "": "no reason given",
 }
 
 

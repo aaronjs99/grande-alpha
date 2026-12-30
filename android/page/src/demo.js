@@ -12,7 +12,7 @@
   };
   const random = chance((Number(query.get("seed")) || Math.random() * 2 ** 32) >>> 0);
   const bell = (draw = random) => Math.sqrt(-2 * Math.log(1 - draw())) * Math.cos(2 * Math.PI * draw());
-  const MIN = 6e4, STEP = 3e4, GAP = 7 * MIN, ACCOUNT = "5550004821", MASKED = "••••4821", LOST = ": the reply was lost (TimeoutError), so it may be at the broker";
+  const MIN = 6e4, STEP = 3e4, GAP = 7 * MIN, ACCOUNT = "5550004821", MASKED = "••••4821", LOST = ": Robinhood's list of approvals could not be understood. Choose Resolve the order on the Today page";
   const iso = at => new Date(at).toISOString(), no = text => { throw Error(text); };
   const hex = () => Array.from({ length: 64 }, () => (random() * 16 | 0).toString(16)).join("");
 
@@ -231,7 +231,7 @@
   };
   const seconds = still ? 0 : 1e3, wait = time => new Promise(done => setTimeout(done, time * seconds));
   const limitsOf = scope => Object.fromEntries(Object.entries(scope).filter(([key]) => key.startsWith("max_")));
-  const left = () => ({ order_unresolved: orders.some(item => /open|unknown/.test(item.state)), held: held ? [`${held.quantity.toFixed(6)} ${held.symbol}`] : [] });
+  const left = () => ({ order_unresolved: orders.some(item => /open|unknown/.test(item.state)), order_unclear: orders.some(item => item.state === "unknown"), held: held ? [`${held.quantity.toFixed(6)} ${held.symbol}`] : [] });
   const status = () => ({
     version: device.version, running: engine.running, phase: engine.running && (closed || now < open || now >= close()) ? "Waiting for market" : engine.phase, account: engine.account, account_masked: engine.account && MASKED, scope_digest: engine.scope,
     connected: engine.connected, generation: engine.generation, error: engine.error, data_coverage: engine.running ? { ...engine.coverage, clock_slow: engine.clockSlow } : {}, last_cycle: engine.account ? cycle : {}, research: research(),
@@ -240,9 +240,9 @@
   const listen = () => { last = status(); seen = iso(now); unconfirmed = false; };
   /** What is on record while the engine does not answer. */
   const saved = () => {
-    const missing = engine.recorded === "missing", { order_unresolved, held } = left(), absent = engine.life === "none";
+    const missing = engine.recorded === "missing", { order_unresolved, order_unclear, held } = left(), absent = engine.life === "none";
     return { worker_reachable: false, absent, connected: null, running: null, phase: "", control_record: engine.recorded, recorded_running: missing ? null : engine.saved, generation: missing ? null : engine.generation, local_stop_recorded: !missing && !engine.saved,
-      order_unresolved, held, idle: missing || !engine.saved && absent && !order_unresolved, guidance: "", control_error: "", broker_verified: false, orders_cancelled: false };
+      order_unresolved, order_unclear, held, idle: missing || !engine.saved && absent && !order_unresolved, guidance: "", control_error: "", broker_verified: false, orders_cancelled: false };
   };
   const day = () => ({ now: iso(now), opens_at: closed ? null : iso(open), closes_at: closed ? null : iso(close()), next_opens_at: iso(!closed && now < open ? open : next), poll_seconds: null, approval: null, limits: null, prices: quotes, held: [], used: null, unread: "",
     last_order_at: orders.length ? iso(orders[orders.length - 1].at) : lots.length ? "2026-12-22T19:00:00Z" : engine.bought || null, account: engine.account || null, loss: loss?.paused || lossDay() ? { at: iso(loss.at), today: lossDay(), paused: loss.paused, until: null } : null,
@@ -532,7 +532,7 @@
   const lose = () => {
     const item = { at: now, side: "buy", symbol: "TQQQ", dollars: 10, quantity: null, price: null, state: "unknown", reasons: [] };
     orders.push(item);
-    halt("Error", `Order to buy TQQQ, about $10.00${LOST}`);
+    halt("Error", `Order to buy TQQQ${LOST}`);
   };
   const page = (name, ...buttons) => async () => {
     location.hash = name;

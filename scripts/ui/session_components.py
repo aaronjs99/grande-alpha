@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from grande_alpha.domain.policy import session_bounds
-from grande_alpha.execution.situation import instant
+from grande_alpha.execution.situation import ALONE, instant
 from grande_alpha.strategy.base import SETTINGS
 from grande_alpha.strategy.mixed_portfolio import ETFS
 from grande_alpha.strategy.registry import STRATEGY_NAMES
@@ -67,6 +67,8 @@ def review_text(review: dict[str, Any]) -> str:
         "Limits" if review.get("can_buy") is not False else "Limits, though it buys nothing before it ends",
         *(f"  {line}" for line in limit_lines(review.get("limits") or {})),
     ]
+    if review.get("approvals_required"):
+        lines.extend(("", "Robinhood asks you about each order", f"  {ALONE}"))
     recovery = review.get("loss_recovery") or {}
     if recovery.get("unit") == "manual":
         recovery_text = "  Purchases stay off until you run `session recovery-ack` in the command line"

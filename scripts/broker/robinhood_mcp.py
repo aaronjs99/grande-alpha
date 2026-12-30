@@ -6,10 +6,20 @@ import itertools
 from datetime import timedelta
 from typing import Any
 
-from grande_alpha.broker.base import Broker, BrokerError, LocalBrokerError, TicketRefused, order_is_terminal
+from grande_alpha.broker.base import (
+    Broker,
+    BrokerError,
+    BrokerReadUnavailable,
+    LocalBrokerError,
+    PlacementUnanswered,
+    TicketRefused,
+    TradeApproval,
+    order_is_terminal,
+)
 from grande_alpha.broker.discovery import RobinhoodDiscovery
 from grande_alpha.broker.oauth import CredentialTokenStorage
 from grande_alpha.broker.robinhood_contract import (
+    _approval_id,
     _datetime,
     _next_cursor,
     _number,
@@ -19,6 +29,7 @@ from grande_alpha.broker.robinhood_contract import (
     _required_datetime,
     _required_number,
     _required_text,
+    _trade_approval,
 )
 from grande_alpha.broker.robinhood_transport import RobinhoodTransport
 from grande_alpha.configuration.config import MCP_URL
@@ -45,6 +56,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         self._accepting_calls = False
         self._lost = False
         self._reopen_contract: str | None = None
+        self._reading_contract: str | None = None
         self._lifecycle_lock = asyncio.Lock()
         self._order_history: dict[str, dict[str, BrokerOrder]] = {}
 
@@ -282,7 +294,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
                 execution_id=str(raw_execution.get("id", "")).strip(),
                 quantity=_required_number(raw_execution.get("quantity"), field="execution quantity"),
                 price=_required_number(raw_execution.get("price"), field="execution price"),
-                fees=_required_number(raw_execution.get("fees"), field="execution fees"),
+                fees=_required_number(raw_execution.get("fees") or 0, field="execution fees"),
                 timestamp=_required_datetime(
                     raw_execution.get("timestamp"), field="execution timestamp"
                 ),
@@ -290,7 +302,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             try:
                 execution.validate()
             except ValueError as exc:
-                raise LocalBrokerError(str(exc)) from exc
+                raise BrokerReadUnavailable(str(exc)) from exc
             executions.append(execution)
         order = BrokerOrder(
             order_id=order_id,
@@ -310,7 +322,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             ),
             last_transaction_at=(
                 _required_datetime(row.get("last_transaction_at"), field="last transaction timestamp")
-                if row.get("last_transaction_at") is not None
+                if row.get("last_transaction_at")
                 else None
             ),
         )
@@ -319,8 +331,8 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
                 require_snapshot=(raw_executions is not None and cumulative_value is not None),
                 observed_at=utc_now(),
             )
-        except ValueError as exc:
-            raise LocalBrokerError(str(exc)) from exc
+        except ValueError as exc:  # An order may be listed halfway through its fill. The next look shows it whole.
+            raise BrokerReadUnavailable(str(exc)) from exc
         return order
 
     async def get_orders(self, account_number: str) -> list[BrokerOrder]:
@@ -366,6 +378,35 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         self._order_history[account_number] = {order.order_id: order for order in orders} if newest_first else {}
         return orders
 
+    async def get_approvals(self, account_number: str, approval_id: str = "") -> list[TradeApproval]:
+        if self._tools and "get_trade_approvals" not in self._tools:
+            return []  # A server without this tool asks for no approvals.
+        arguments = {"account_number": account_number} | ({"approval_ids": [approval_id]} if approval_id else {})
+        rows: list[TradeApproval] = []
+        for _page in range(MAX_LIST_PAGES):
+            data = await self._call("get_trade_approvals", arguments)
+            if "approvals" not in data:
+                raise LocalBrokerError("Robinhood approval page omitted the approvals field")
+            page = data["approvals"] or []
+            if not isinstance(page, list) or any(not isinstance(row, dict) for row in page):
+                raise LocalBrokerError("Robinhood approval page must contain an object array")
+            # Without an id it lists only what still waits.
+            rows += [_trade_approval(row, state="unknown" if approval_id else "pending") for row in page]
+            cursor = _next_cursor(data, resource="approval")
+            if cursor is None:
+                return rows
+            if arguments.get("cursor") == cursor:
+                break
+            arguments = arguments | {"cursor": cursor}
+        raise LocalBrokerError("Robinhood approval pagination has no end")
+
+    async def approvals_required(self, account_number: str) -> bool | None:
+        if self._tools and "get_trade_approval_setting" not in self._tools:
+            return None
+        setting = (await self._call("get_trade_approval_setting", {"account_number": account_number})).get("setting")
+        required = setting.get("human_must_approve_trades") if isinstance(setting, dict) else None
+        return required if isinstance(required, bool) else None
+
     async def review_order(self, account_number: str, intent: OrderIntent) -> OrderReview:
         arguments = intent.broker_arguments(account_number)
         data = await self._call("review_equity_order", arguments)
@@ -390,15 +431,15 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
         arguments = intent.broker_arguments(account_number)
         arguments["ref_id"] = intent.ref_id
         data = await self._call("place_equity_order", arguments)
-        row = data.get("order")
+        row, approval_id = data.get("order"), _approval_id(data)
         if not isinstance(row, dict):
-            raise LocalBrokerError("Robinhood did not return the submitted order")
-        _require_placement_echo(row, intent)
-        echoed_ref = next(
-            (row.get(key) for key in ("ref_id", "client_order_id", "client_id") if row.get(key)),
-            None,
-        )
-        if echoed_ref is not None and str(echoed_ref) != intent.ref_id:
-            raise LocalBrokerError("Robinhood placement echoed a different reference id")
-        # This answers our own request, so the order is ours even if the broker leaves the reference out.
-        return self._parse_order({**row, "ref_id": intent.ref_id})
+            raise PlacementUnanswered("Robinhood did not return the submitted order", approval_id=approval_id,
+                                      kind="approval" if approval_id else "")
+        try:
+            _require_placement_echo(row, intent)
+            # This answers our own request, so the order is ours. Its own reference is that of the approval under which
+            # Robinhood placed it, by itself or after a yes, or it is left out.
+            return self._parse_order({**row, "ref_id": intent.ref_id})
+        except BrokerError as exc:
+            raise PlacementUnanswered(str(exc) if isinstance(exc, LocalBrokerError) else "Robinhood's answer to the order is not readable",
+                                      approval_id=approval_id or str(row.get("ref_id") or "")) from exc

@@ -56,6 +56,9 @@ class _EngineBroker:
         self._fail("orders")
         return list(self.orders)
 
+    async def get_approvals(self, _account, _approval_id=""):
+        return []
+
     async def get_quotes(self, symbols):
         from grande_alpha.domain.market_models import Quote
         self.clock[0] += timedelta(seconds=self.latency)
@@ -103,12 +106,12 @@ class _EngineBroker:
 class _EngineFixture:
     """The real ledger, engine and quote service driven by a synthetic broker and clock."""
 
-    def __init__(self, directory: Path, clock: list, *, symbols=("TQQQ", "SQQQ"), events=(), strategy=None, **limits) -> None:
+    def __init__(self, directory: Path, clock: list, *, symbols=("TQQQ", "SQQQ"), events=(), strategy=None, broker=None, **limits) -> None:
         from grande_alpha.execution.equity_execution import EquityScope
         from grande_alpha.execution.equity_ledger import EquityLedger
 
         directory.mkdir()
-        self.directory, self.clock, self.broker = directory, clock, _EngineBroker(clock)
+        self.directory, self.clock, self.broker = directory, clock, broker or _EngineBroker(clock)
         clock[0] = datetime(2026, 11, 4, 16, 0, tzinfo=UTC)  # Wednesday, 11:00 Eastern
         self.scope = EquityScope(**{
             "account_number": "FIXTURE-1234", "allowed_symbols": symbols, "starts_at": clock[0] - timedelta(days=9),
@@ -820,6 +823,7 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
     from grande_alpha.domain.order_models import BrokerOrder
     from grande_alpha.execution.equity_execution import EquityOrderIntent
     from grande_alpha.execution.mixed_engine import run_cycles
+    from grande_alpha.execution.settling import presence_evidence
     from grande_alpha.execution.worker_ipc import failure_text
 
     # Stopping during a placement leaves it unknown: the broker may already have it.
@@ -861,14 +865,13 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
     try:
         desk.trend(.006)
         broker.place_error = BrokerError("Order placement timed out; outcome is unknown")
-        require("buy TQQQ, about $200" in (told := await desk.stops("A placement timeout was treated as a wait")),
-                f"The order whose outcome is unknown was not named: {told}")
+        await desk.cycle("SETTLING", "A placement timeout ended the session")
+        require(desk.engine.last_order["text"] == "buy TQQQ, about $200.00", "The order whose outcome is unknown was not named")
         broker.place_error = None
         pending = desk.ledger.unresolved("FIXTURE-1234")
         require([row["state"] for row in pending] == ["unknown"] and not broker.orders, "An uncertain placement was not kept")
         require(worker.status()["order_unresolved"], "A worker that answers hid an order without a known outcome")
-        desk.engine.arm()
-        await desk.stops("An unknown order did not block the next session")
+        await desk.stops("An order went out beside one whose fate is unknown")
 
         ref = pending[0]["ref"]
         approved = {"ref": ref, "phrase": f"RESOLVE {ref}"}
@@ -905,7 +908,7 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
         ticket = runtime.unresolved_orders(control.current())[0]
         clock[0] += timedelta(days=1)
         for state, held, clear in (("filled", {}, True), ("filled", {"TQQQ": 2.5}, False), ("queued", {}, False)):
-            evidence = runtime._presence_evidence(ticket, [replace(candidate, state=state)], [
+            evidence = presence_evidence(ticket, [replace(candidate, state=state)], [
                 SimpleNamespace(symbol=symbol, quantity=quantity) for symbol, quantity in held.items()], desk.ledger, "FIXTURE-1234")
             require((not evidence) is clear, f"A {state} order a day old with {held} held was judged wrongly: {evidence}")
         clock[0] -= timedelta(days=1)
@@ -1123,6 +1126,7 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
                 require(bool(last["unread_since"]) is unread and last["holdings"] == {"TQQQ": 1.5}
                         and last["order"] == running.last_order, f"The last check was recorded wrongly: {last}")
             require("sell TQQQ" in last["order"], "The last order was gone before a desktop could show it")
+            require(last["failed"] == {"count": 3, "said": "Not now"}, "The status hides that Robinhood takes no orders")
             began = clock[0].isoformat()
             for _ in range(2):
                 cycle_reporter({"status": "READ_UNAVAILABLE"})
@@ -1143,7 +1147,8 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         digest = mixed_candidate_digest(*validate_candidate(draft))
         control.review(account="FIXTURE-1234", candidate_path=str(candidate), scope_digest=digest, poll_seconds=5,
                        authorization_path=str(directory / "unused.json"), earnings_database=str(directory / "unused.db"))
-        engine, service = SimpleNamespace(spare_cash=None, last_order=None, arm=lambda: None, authorization_gate=None), MagicMock()
+        engine, service = SimpleNamespace(spare_cash=None, last_order=None, failures=lambda: {"count": 3}, said="Not now", arm=lambda: None,
+                                          authorization_gate=None), MagicMock()
         with patch.multiple("grande_alpha.execution.session_runtime", run_cycles=one_check, LiveDataService=service,
                             EquityLedger=MagicMock(return_value=SimpleNamespace(inventory=lambda _account: {"TQQQ": 1.5}, close=lambda: None,
                                                                                 blind_minutes=lambda _account: {"TQQQ": 12})),
@@ -1158,6 +1163,16 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
     finally:
         await worker.close()
         control.close()
+
+
+@contextlib.contextmanager
+def set_clock(clock: list):
+    """One synthetic time for every module that asks for it."""
+    with contextlib.ExitStack() as patches:
+        for name in ("broker.robinhood_mcp", "data.live_data", "execution.mixed_engine", "execution.session_runtime",
+                     "execution.settling", "persistence.store"):
+            patches.enter_context(patch(f"grande_alpha.{name}.utc_now", new=lambda: clock[0]))
+        yield patches
 
 
 def _engine_limits() -> None:
@@ -1218,10 +1233,7 @@ async def check_engine(directory: Path) -> None:
     async def immediate(_seconds):
         return None
 
-    modules = ("broker.robinhood_mcp", "data.live_data", "execution.mixed_engine", "execution.session_runtime", "persistence.store")
-    with contextlib.ExitStack() as patches:
-        for name in modules:
-            patches.enter_context(patch(f"grande_alpha.{name}.utc_now", new=lambda: clock[0]))
+    with set_clock(clock) as patches:
         patches.enter_context(patch("grande_alpha.execution.read_retry.asyncio", new=SimpleNamespace(sleep=immediate)))
         for scenario in (_engine_guards, _engine_position, _engine_open_order, _engine_reads, _engine_missing_data, _engine_unknown_order,
                          _engine_interruptions):

@@ -179,7 +179,7 @@ function liveSheet() {
   const recovery = given?.loss_recovery, policy = !live() && (review || setup?.document)?.allocation_policy, rule = setup && (review?.strategy || savedRule("f")), poll = (live() ? day : setup)?.poll_seconds;
   if (signIn && !status.connected) return ["Sign in on a PC", h`<p>Open the link on your PC and sign in. Decline margin if Robinhood offers it: GRANDE needs a cash account.</p>
     <p>The last page cannot open. Send its whole address to this phone and paste it within 15 minutes. It works once, and only here.</p><p>Then GRANDE runs without the PC.</p>${row(button("connect", "New link"))}`];
-  return [given ? "Terms" : "Real money", h`${spelled(day?.loss ? [{ ...day.loss, key: "loss", text: `. ${day.loss.text}` }] : [], () => day.loss.paused && clearPause())}
+  return [given ? "Terms" : "Real money", h`${spelled([wrong("approvals")].filter(Boolean))}${spelled(day?.loss ? [{ ...day.loss, key: "loss", text: `. ${day.loss.text}` }] : [], () => day.loss.paused && clearPause())}
     ${lines(given ? [["Account", (review?.account_masked || status.account_masked || scope?.account_number)?.slice(-4)], ["Funds", given.allowed_symbols?.join(" and ")], ["Rule", plainRule(review?.strategy_label) || ruleNow()],
       ["Starts", given.starts_at && until(ms(given.starts_at))], ...agreed(given.limits, given), ["Buys again", recovery && (recovery.unit === "manual" ? "when you clear the pause" : `after ${recovery.delay} ${recovery.unit}`)], ["Checks", poll && `every ${count(poll, "second")}`],
       ["Replaces", review?.replaces_approval && "your earlier approval"]]

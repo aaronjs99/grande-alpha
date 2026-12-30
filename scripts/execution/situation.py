@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from grande_alpha.domain.policy import EASTERN, next_opening, session_bounds
+from grande_alpha.execution.check_words import FAILURES
 from grande_alpha.execution.check_words import why as worded
 from grande_alpha.execution.worker_status import (
     OUTAGE,
@@ -32,15 +33,20 @@ CYCLES_A_MINUTE = 2
 DEMO_MINUTES = DEMO_CYCLES // CYCLES_A_MINUTE
 ASKING = "GRANDE asks again until it answers, your approved time ends or you press STOP."
 AGAIN = "If you cancel it, GRANDE sends it again while it is due; to prevent that, press STOP first."
-UNRESOLVED = ("One order has no answer", "Look for it in the Robinhood app", "", "Until this is clear, GRANDE sends no other order in that "
-              "account. If the order is there, approve again and GRANDE takes it over. If Robinhood never got it, run `session resolve-order` "
-              "in the command line first.")
+ALONE = "For GRANDE to trade alone: Robinhood app, your agent, Safety Controls, Trade approvals off."
+UNSETTLED = ("One order has no answer", "GRANDE looks for it when it runs again", "", "Approve again, or resume. It finds out by itself what "
+             "became of the order before it sends any other.")
+UNRESOLVED = ("One order has no answer", "Look for it in the Robinhood app", "", "GRANDE has looked for it and cannot tell what became of "
+              "it. Until this is clear, it sends no other order in that account. If the order is there, approve again and GRANDE takes it "
+              "over. If Robinhood never got it, run `session resolve-order` in the command line first.")
 LEFT_OPEN = ("One order was left open", "To cancel it, use the Robinhood app", "", "It may have filled meanwhile. A new approval looks at it "
              "again and sends no other order before it has ended.")
 CHECK_GAP = 420  # Seconds. The slowest rhythm is six minutes.
 FIRST_CHECK = 180  # Seconds. The first check of a session may take two and a half minutes.
 SENDING = timedelta(minutes=1)  # An order that went out this recently is news, not yet trouble.
 ON_ITS_WAY = {"RESPONSE_RECORDED", "WAITING_ON_POSITION", "WAITING_ON_ORDER"}  # A check that sent an order or found the last one unsettled.
+HELD_BACK = {"WAITING_ON_ORDER", "SETTLING", "WAITING_FOR_YES"}  # Nothing else is sent, and no check looks at a price.
+MANY_FAILURES = 3  # So many orders in a row that Robinhood did not take are no accident.
 UNKNOWN = {"stop", "records", "silent", "saved"}  # Nobody knows what GRANDE does now.
 UNATTENDED = {"interrupted", "left", "ended", "differs"}  # Nobody watches.
 BLIND = {"open", "sell", "broker", "waiting", "checks", "prices", "judging", "clock", "day"}  # It runs, but does not see or cannot act.
@@ -74,7 +80,7 @@ class Situation:
         """What the troubles do to the light: "unknown" when nobody knows what GRANDE does, "gone" when nobody watches what is
         left, and "veiled" when it waits, as before the first check."""
         keys = {trouble.key for trouble in self.troubles} | ({"checks"} if self.key == "starting" else set())
-        return ("unknown" if keys & UNKNOWN else "gone" if keys & (UNATTENDED | {"order", "remains"}) and self.left else "veiled" if keys & BLIND else "")
+        return ("unknown" if keys & UNKNOWN else "gone" if keys & (UNATTENDED | {"order", "unsettled", "remains"}) and self.left else "veiled" if keys & BLIND else "")
 
     @property
     def spoken(self) -> str:
@@ -289,7 +295,7 @@ def rule_waits(status: dict[str, Any], held: Any, now: datetime, day: dict[str, 
 
 def _lacking(cycle: dict[str, Any], least: timedelta | None = None) -> dict[str, str]:
     """What is missing, or has been for at least so long, and why: a way to sell a holding, a price of QQQ, a signal of the rule."""
-    seen = (cycle.get("order") or {}).get("at") if cycle.get("status") == "WAITING_ON_ORDER" else None  # Since then no check has looked at a price.
+    seen = (cycle.get("order") or {}).get("at") if cycle.get("status") in HELD_BACK else None  # Since then no check has looked at a price.
     return {name: cause for name, (since, cause) in (cycle.get("without") or {}).items() if least is None or instant(seen or cycle["at"]) - instant(since) >= least}
 
 
@@ -334,16 +340,23 @@ def _live_troubles(status, day, held, unchecked, now):
     # With a slow clock every quote seems to come from the future; then that clock is the trouble, and nothing trades until it is set.
     lacks, lasting = (_lacking(cycle), {} if _begins(day, instant(cycle["at"]) - OUTAGE) else _lacking(cycle, OUTAGE)) if held and not closed and not slow and _seen_today(status, now) else ({}, {})
     refused, stuck = refused_order(status), {symbol: quantity for symbol, quantity in (held or {}).items() if symbol in lasting}
-    if code == "WAITING_ON_ORDER" and "pending_approval" in reasons:
+    failed = cycle.get("failed") or {}
+    if code == "WAITING_FOR_YES":
+        yield Trouble("approve", "Robinhood wants your yes", "Approve or decline the order in the Robinhood app",
+                      text=f"Until then no other order is sent, not even a sale. {ALONE}")
+    elif code == "WAITING_ON_ORDER" and "pending_approval" in reasons:
         yield Trouble("approve", "Order needs your yes", "Approve or cancel it in the Robinhood app", text=f"Until it ends, no other order is sent, not even a sale. {AGAIN}")
     elif code == "WAITING_ON_ORDER" and not _just_sent(cycle):
         yield Trouble("open", "Order still open", "when the market closed. Look in the Robinhood app" if closed else "It holds back all others, even a sale",
                       "An open order holds back all others", f"Look in the Robinhood app. {AGAIN}" if not closed else "")
+    if failed.get("count", 0) >= MANY_FAILURES and not closed:
+        yield _failing(failed, now)
     if stuck:
         yield _cannot_sell(cycle, stuck, {lasting[symbol] for symbol in stuck})
     if loss.get("today") or loss.get("paused") or "DAILY_LOSS_STOP" in reasons:
         yield loss_trouble(loss if loss.get("today") or loss.get("paused") else {"today": True}, now, closed=closed, sells=not (
-            silent or waiting or slow or _begins(day, now) or lacks.keys() & (held or {}).keys() or unchecked >= CHECK_GAP or code in {"READ_UNAVAILABLE", "WAITING_ON_ORDER"}))
+            silent or waiting or slow or _begins(day, now) or lacks.keys() & (held or {}).keys() or unchecked >= CHECK_GAP
+            or code in {"READ_UNAVAILABLE", "WAITING_TO_RETRY"} | HELD_BACK))
     if unchecked >= CHECK_GAP:
         yield Trouble("checks", "No checks", f"for {span(unchecked)}. Nothing is sold meanwhile", f"No checks for {span(unchecked)}",
                       "Not even to limit a loss. If this lasts, use the Robinhood app.")
@@ -366,6 +379,27 @@ def _live_troubles(status, day, held, unchecked, now):
         yield Trouble("refused", "Order refused", "by Robinhood. GRANDE asks again", "Robinhood refused an order", f"{refused}. If this lasts, open the Robinhood app.")
     if "UNMANAGED_INVENTORY" in reasons:
         yield Trouble("foreign", "Nothing is bought", "while a rest of another fund is held", "A rest of another fund blocks buying")
+    if code != "WAITING_FOR_YES":
+        yield from _asked(status)
+
+
+def _asked(status):
+    """Robinhood's Trade approvals are on, so GRANDE cannot trade alone. Only the owner may change that."""
+    if status.get("approvals_required") is True:
+        yield Trouble("approvals", "Robinhood asks you", "about each order", "Robinhood asks you about each order", ALONE)
+
+
+def _next_try(failed, now):
+    """When the next order after a failed one may go out, if that is still to come."""
+    ahead = [at for at in map(instant, (failed.get("again") or {}).values()) if at and at > now]
+    return clock(min(ahead)) if ahead else ""
+
+
+def _failing(failed, now):
+    kind, again = FAILURES.get(failed.get("kind"), FAILURES[""]), _next_try(failed, now)
+    return Trouble("failing", "Robinhood takes no orders", f"{kind[:1].upper()}{kind[1:]}", "", " ".join(filter(None, (
+        f"{failed['count']} orders in a row did not go through.", again and f"The next try is at {again}.",
+        ALONE if failed.get("kind") == "approval" else "If this lasts, look at the Robinhood app."))))
 
 
 def _silent_troubles(status, last, day, held, stop_requested, seen):
@@ -398,7 +432,8 @@ def _silent_troubles(status, last, day, held, stop_requested, seen):
 def _order_left(status):
     """An order of an earlier session that has not ended for all GRANDE knows: Robinhood never answered it, or it was still open."""
     if status.get("order_unresolved") is True:
-        yield Trouble("remains", *LEFT_OPEN) if status.get("order_open") is True else Trouble("order", *UNRESOLVED)
+        yield (Trouble("remains", *LEFT_OPEN) if status.get("order_open") is True else
+               Trouble("order", *UNRESOLVED) if status.get("order_unclear") is True else Trouble("unsettled", *UNSETTLED))
 
 
 def _just_sent(cycle):
@@ -447,6 +482,8 @@ def find_troubles(status, last, day, held, *, now, stop_failed=False, stop_reque
             found.append(end_trouble(status, held))
         elif held:
             found.append(_left(held, day))
+        if status.get("connected") is True and _paper_of(status, last)[1].get("active") is not True:
+            found += _asked(status)
     if status.get("worker_reachable") is not False and outdated_worker(status):
         found.append(Trouble("version", "Older version", "still runs. Stop and exit, then start again", "An older version still runs"))
     return tuple(found)
@@ -506,6 +543,8 @@ def _live_situation(status, day, held, now, mark, unchecked):
     code, reasons = cycle.get("status"), " ".join(map(str, cycle.get("reasons") or ()))
     unsettled = any(order.get("state") in {"open", "unknown"} for order in (day or {}).get("orders") or ())
     holding = f"{shares(held)} held" if held else "Holdings not known" if held is None else "One order is still open" if unsettled else "Nothing held"
+    if code == "SETTLING":
+        return Situation("settling", mark, "Checking the last order", f"{shares(held)} held" if held else "Nothing else is sent meanwhile")
     if status.get("phase") == "Waiting for market" and (hours := market(now))[0] != "Ready":
         return Situation("closed", mark, hours[0], f"{hours[1]}. {holding}" if held else hours[1])
     if code == "READ_UNAVAILABLE" or status.get("phase") == "Waiting for Robinhood":
@@ -525,6 +564,7 @@ def _live_situation(status, day, held, now, mark, unchecked):
     stuck = " and ".join(sorted(lacks.keys() & (held or {}).keys()))
     note = (f"Cannot sell {stuck} right now" if stuck else
             pace if pace.startswith("Selling") else
+            f"Order failed. Next try {again}" if code == "WAITING_TO_RETRY" and (again := _next_try(cycle.get("failed") or {}, now)) else
             waits if held and "signal" in lacks else  # It says more of a holding than that nothing more is bought.
             "No more buys today" if _used_up(day) else
             "Not enough settled cash" if "INSUFFICIENT_SETTLED_BUYING_POWER" in reasons and "_CAP" not in reasons else
