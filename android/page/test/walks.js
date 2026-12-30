@@ -605,14 +605,14 @@ test("years and refusals come down to words that are true", async open => {
 });
 
 // ---------- The built page ----------
-test("the built page reaches no network and suits the oldest web view", () => {
+test("the built page reaches no network and suits the oldest web view", async () => {
   const built = fs.readFileSync(path.join(__dirname, "../dist/index.html"), "utf8");
   assert.match(built, /<meta http-equiv="Content-Security-Policy" content="default-src 'none';/);
   assert.doesNotMatch(built, /fetch\(|XMLHttpRequest|WebSocket|sendBeacon|EventSource|importScripts|<iframe|<img|@import|\beval\(/);
   assert.deepEqual([...new Set(built.match(/https?:\/\/[^\s"'`<]+/g))], ["https://github.com/aaronjs99/grande-alpha"]);  // A link that the owner taps.
   assert.doesNotMatch(built, /made.up engine|SITUATIONS|5550004821|\{\{/);
   // What Chromium 83 does not know, one of each: build.py must refuse it.
-  assert.deepEqual(python("oldest.py", {
+  assert.deepEqual(await python("oldest.py", {
     style: ["a{display:flex;gap:4px}", ":is(a,b){}", ":where(a){}", "a:has(b){}", "a:focus-visible{}", "a{inset:0}", "a{inset-inline:0}", "a{aspect-ratio:1}", "a{height:100dvh}", "a{color:color-mix(in srgb,red,blue)}", "a{overflow:clip}", "a{overflow-x: clip}", "a{rotate:4deg}", "a{scale:2}", "a{translate:1px}", "@layer a;", "@container (width>1px){}", "a{color:red;& b{color:blue}}"],
     script: ["a.replaceAll(b, c)", "a ||= b", "a &&= b", "a ??= b", "a.at(-1)", "Object.hasOwn(a, b)", "structuredClone(a)", "pen.roundRect(1, 2)", "a.findLast(b)", "a.toSorted()", "h`<div inert>`"],
   }), []);

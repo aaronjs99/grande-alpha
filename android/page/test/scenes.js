@@ -92,8 +92,8 @@ test("the engine knows no other states of a rule", () => {
 /** Numbers to a millionth, times to a thousandth of a second, and one kind of space. */
 const plain = value => Array.isArray(value) ? value.map(plain) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([name, value]) => [name, plain(value)]))
   : typeof value === "number" ? +value.toFixed(6) : /^\d{4}-\d\d-\d\dT/.test(value) ? Date.parse(value) : typeof value === "string" ? value.replace(/\s+/g, " ") : value;
-finish("the demo says what situation.py says", () => {
-  const answers = python("judge.py", moments.map(([, asked]) => asked)).map(({ told, day, android }) => plain({ told, day, android })), other = moments.filter(([, , said], i) => !isDeepStrictEqual(plain(said), answers[i]));
+finish("the demo says what situation.py says", async () => {
+  const answers = (await python("judge.py", moments.map(([, asked]) => asked))).map(({ told, day, android }) => plain({ told, day, android })), other = moments.filter(([, , said], i) => !isDeepStrictEqual(plain(said), answers[i]));
   if (other.length) assert.deepEqual(plain(other[0][2]), answers[moments.indexOf(other[0])], `The demo says something else in ${other.length} of ${moments.length} moments: ${other.slice(0, 9).map(([name]) => name).join("; ")}`);
   console.log(`${moments.length} moments compared. Words: ${Object.entries(said).map(([name, count]) => `${name} ${count}`).join(", ")}`);
 });

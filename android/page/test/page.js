@@ -1,17 +1,17 @@
 // The page of the phone app in a real browser, with the made-up engine. Build it first: python3 build.py, then node test/page.js [part of a test's name].
 // Needs Playwright with Chromium, and Python for judge.py and oldest.py. scenes.js looks at every situation, watch.js at what a session waits for; walks.js, setup.js and orders.js use the page as its owner does.
-const assert = require("node:assert/strict"), path = require("node:path"), { spawnSync } = require("node:child_process"), { pathToFileURL } = require("node:url");
+const assert = require("node:assert/strict"), path = require("node:path"), { execFile } = require("node:child_process"), { pathToFileURL } = require("node:url"), { promisify } = require("node:util");
 const { chromium } = require("playwright");
 
 const tests = [], last = [], moments = [], only = (process.argv[2] || "").toLowerCase();
 const test = (name, job) => tests.push([name, job]);
 /** What can only be said when all the others are done. */
 const finish = (name, job) => last.push([name, job]);
-/** Runs a Python file of this folder with JSON as its input and output. */
-function python(file, input) {
-  const { stdout, stderr } = spawnSync("python3", [path.join(__dirname, file)], { input: JSON.stringify(input), env: { ...process.env, TZ: "America/New_York" }, encoding: "utf8", maxBuffer: 1e9 });
-  assert.ok(stdout, stderr);
-  return JSON.parse(stdout);
+/** Runs a Python file of this folder with JSON as its input and output. The other tests go on meanwhile: building the pages again takes a while. */
+async function python(file, input) {
+  const running = promisify(execFile)("python3", [path.join(__dirname, file)], { env: { ...process.env, TZ: "America/New_York" }, maxBuffer: 1e9 });
+  running.child.stdin.on("error", () => {}).end(JSON.stringify(input));  // If it ends before it has read this, it says itself why.
+  return JSON.parse((await running).stdout);
 }
 
 /** Runs in the browser between the page and the made-up engine: notes what is asked, holds requests back, and changes answers or whole moments for a test. */
@@ -88,7 +88,7 @@ async function open(contexts, scene, { at, zone = "America/New_York", size = [41
     async real(alter) {
       const asked = JSON.parse(await page.evaluate("GrandeHost.asked"));
       alter(...asked);
-      const [{ status, told, day, android }] = python("judge.py", [asked]);
+      const [{ status, told, day, android }] = await python("judge.py", [asked]);
       await page.evaluate(answer => { GrandeHost.view = () => answer; window.alter = () => {}; }, { status, told, day, android });
       await app.refresh();
     },

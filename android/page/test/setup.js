@@ -74,7 +74,7 @@ test("sign-in: another link takes the place of the old one without a word", asyn
   assert.equal(await app.count("#address"), 0);
   // An answer that was asked for before a new link says nothing of it.
   await app.hold(/^(connect|app_send_link|app_signed_in|app_now)$/);
-  await app.read(() => { signIn = ""; busy = ""; refresh(); });
+  await app.read(() => { signIn = busy = ""; draw(); refresh(); });
   await app.until("Nothing is asked", () => held.app_now?.length);
   await app.press("#do-connect");
   await app.answer("app_now");
