@@ -12,7 +12,7 @@
   };
   const random = chance((Number(query.get("seed")) || Math.random() * 2 ** 32) >>> 0);
   const bell = (draw = random) => Math.sqrt(-2 * Math.log(1 - draw())) * Math.cos(2 * Math.PI * draw());
-  const MIN = 6e4, STEP = 3e4, GAP = 7 * MIN, ACCOUNT = "5550004821", MASKED = "••••4821", LOST = ": Robinhood's list of approvals could not be understood. Choose Resolve the order on the Today page";
+  const MIN = 6e4, STEP = 3e4, GAP = 7 * MIN, ACCOUNT = "5550004821", MASKED = "••••4821", LOST = ": TQQQ holdings differ from the recorded fills. Choose Resolve the order on the Today page";
   const iso = at => new Date(at).toISOString(), no = text => { throw Error(text); };
   const hex = () => Array.from({ length: 64 }, () => (random() * 16 | 0).toString(16)).join("");
 
@@ -67,7 +67,7 @@
     if (what !== "stale" && what?.[0] !== "READ_UNAVAILABLE") quote();
     if (now < Date.parse(terms.starts_at)) return record("NO_TICKET", "Authorization scope expired or not started");
     const sent = orders[orders.length - 1], blind = what === "blind";
-    if (sent?.state === "open" && !Array.isArray(what)) fill(sent);
+    if (/open|unknown/.test(sent?.state) && !Array.isArray(what)) fill(sent);
     const state = judge(blind || what === "stale");
     lacks = [...blind && held ? [[held.symbol, "QUOTE_NOT_EXECUTABLE"]] : [], ...state === "ready" || state === "later" ? [] : [["signal", ""]], ...state === "no_prices" ? [["QQQ", ""]] : []];
     if (Array.isArray(what)) return record(...what);
@@ -296,6 +296,7 @@
     if (live) {
       const quiet = isOpen && cycle.unread_since ? at - ms(cycle.unread_since) : 0, blind = quiet > 5 * MIN;
       const unchecked = isOpen && cycle.at ? at - ms(cycle.at) : 0, refused = (cycle.reasons || []).filter(reason => /: The broker/.test(reason)).join("; ");
+      if (cycle.status === "WAITING_FOR_YES") add("approve", "Robinhood wants your yes", `Answer in the Robinhood app${held ? `. Until then ${held} cannot be sold` : ""}`, `Until then no other order is sent, not even a sale to limit a loss. ${ENGINE.alone}`);
       if (stuck.length) add("sell", "Cannot sell", `No usable price for ${held}`, "Not even to limit a loss. If this lasts, use the Robinhood app.", `Cannot sell ${held}`);
       if (day.loss) add("loss", day.loss.words, `${day.loss.today ? "No more buys today" : "since the loss stop"}${phase === "Waiting for market" ? ". Market closed" : blind || slow || begins > at || stuckNow.length || unchecked >= GAP || cycle.status === "READ_UNAVAILABLE" ? "" : day.loss.today ? ", sales still run" : ". Sales still run"}`, day.loss.text);
       if (unchecked >= GAP) add("checks", "No checks", `for ${lasting(unchecked)}. Nothing is sold meanwhile`, "Not even to limit a loss. If this lasts, use the Robinhood app.", `No checks for ${lasting(unchecked)}`);
@@ -337,6 +338,7 @@
     const calm = () => {
       if (!live) return run?.active ? ["paper", "No real money trades", "", "Demo"] : status.connected ? ["connected", phase === "Stopped" ? "Stopped" : "Connected", "Not trading"] : ["ready", ...market];
       const { status: code, reasons } = cycle, { used, limits } = day, spent = used.orders >= limits.max_orders || used.traded + limits.max_order_usd > limits.max_daily_notional_usd;
+      if (code === "SETTLING") return ["settling", "Checking the last order", held ? holds : "Nothing else is sent meanwhile"];
       if (!isOpen) return ["closed", market[0], held ? `${market[1]}. ${holds}` : market[1]];
       if (!code) return ["starting", "Starting", `The first check is running${held ? `. ${holds}` : ""}`];
       if (code === "READ_UNAVAILABLE") return ["asking", "Asking again", `Robinhood did not answer${held ? `. ${holds}` : ""}`];
@@ -469,15 +471,17 @@
       return { revoked: true, orders_cancelled: false };
     },
     recovery_ack() { launch(); const cleared = !!loss?.paused; if (loss) loss.paused = false; return { recovery_pause_cleared: cleared, daily_loss_reset: false }; },
-    resolve_order({ ref, phrase }) {
+    resolve_order({ ref, phrase, order_id }) {
       launch();
       const lost = orders.filter(item => item.state === "unknown");
       if (!ref) return { unresolved: lost.map(item => ({ ref: "7b0f4c52-demo", state: "unknown", order_id: null, submitted_at: iso(item.at), created_at: iso(item.at), symbol: item.symbol, side: item.side, dollar_amount: item.dollars, quantity: null })) };
       if (!engine.connected) no("Connect the broker before resolving an order");
       idle("Stop trading before resolving an order");
-      if (phrase !== `RESOLVE ${ref}`) no("Exact resolution was declined");
-      for (const item of lost) item.state = "absent";
-      return { resolved: true, ref, state: "resolved_absent", counts_toward_daily_limits: true };
+      const [{ at, symbol, side, dollars }] = lost, offer = { order_id: "order-demo", symbol, side, state: "filled", dollar_amount: dollars, quantity: dollars / price[symbol], created_at: iso(at) };
+      if (!phrase) return { resolved: false, ref, reasons: ["TQQQ holdings differ from the recorded fills"], offer };
+      if (phrase !== `${order_id ? "TAKE" : "RESOLVE"} ${ref}`) no("Exact resolution was declined");
+      if (order_id) fill(lost[0]); else lost[0].state = "absent";
+      return { resolved: true, ref, state: order_id ? "taken_over" : "resolved_absent", doubt: "", counts_toward_daily_limits: true };
     },
     research_paper_start({ initial_cash, trade_cash, strategy }) {
       idle("Paper research cannot run alongside the live trading session");
@@ -529,10 +533,12 @@
   };
   const pass = until => { while (now < open + until * MIN) step(); };
   const rise = (from, to, speed = .00008) => minute => minute > from && minute < to ? speed : 0;
-  const lose = () => {
-    const item = { at: now, side: "buy", symbol: "TQQQ", dollars: 10, quantity: null, price: null, state: "unknown", reasons: [] };
-    orders.push(item);
-    halt("Error", `Order to buy TQQQ${LOST}`);
+  /** The answer to a purchase does not say what became of it, and for some minutes the checks say this of it. */
+  const lose = (minute, status, lasts) => {
+    trade(minute);
+    orders.push({ at: now, side: "buy", symbol: "TQQQ", dollars: 10, quantity: null, price: null, state: "unknown", reasons: [] });
+    trouble = at => at < minute + lasts ? [status, "TQQQ buy"] : "";
+    pass(minute + 2);
   };
   const page = (name, ...buttons) => async () => {
     location.hash = name;
@@ -576,7 +582,9 @@
     stalled: ["GRANDE has stopped checking", () => { bought(); trouble = minute => minute > 170 ? "silent" : ""; trade(190); }],
     noanswer: ["Engine does not answer", () => { bought(); trade(190); listen(); engine.life = "mute"; }],
     interrupted: ["Android ended the app", () => { bought(); trade(190); engine.life = "none"; now += 26 * MIN; }],
-    uncertain: ["Order without an answer", () => { trade(84); lose(); now += 3 * MIN; }],
+    uncertain: ["Order without an answer", () => lose(84, "SETTLING", 8)],
+    asked: ["Robinhood asks you first", () => lose(84, "WAITING_FOR_YES", 1e3)],
+    unclear: ["Only you can tell", () => { lose(84, "SETTLING", 8); halt("Error", `Order to buy TQQQ${LOST}`); now += 3 * MIN; }],
     over: ["Approved time is over", () => { bought(); trade(200, {}, 180); }],
     stopped: ["Stopped while holding", () => { bought(); trade(180); halt("Stopped"); now += 4 * MIN; }],
     held: ["Opened again, still holding", () => { bought(); trade(180); halt("Stopped"); engine.life = "none"; now += 70 * MIN; }],

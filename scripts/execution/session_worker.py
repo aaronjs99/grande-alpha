@@ -62,6 +62,8 @@ class SessionWorker:
             if hasattr(self.runtime, "allow_reopen"):
                 self.runtime.allow_reopen(True)
         if operation == "status":
+            if hasattr(self.runtime, "recheck_approvals"):
+                self.runtime.recheck_approvals()
             return self.status()
         if operation == "connect":
             if payload and set(payload) != {"authenticate"}:
@@ -138,13 +140,15 @@ class SessionWorker:
             state = self.control.current()
             if not payload:
                 return {"unresolved": self.runtime.unresolved_orders(state)}
-            if set(payload) != {"ref", "phrase"} or not isinstance(payload["ref"], str):
+            if set(payload) not in ({"ref"}, {"ref", "phrase"}, {"ref", "phrase", "order_id"}) or any(
+                    not isinstance(value, str) or not value for value in payload.values()):
                 raise ValueError("Resolving an order requires its reference and the exact phrase")
             if state.running or (self._task is not None and not self._task.done()):
                 raise RuntimeError("Stop trading before resolving an order")
-            if payload["phrase"] != f"RESOLVE {payload['ref']}":
+            ref, order_id = payload["ref"], payload.get("order_id", "")
+            if "phrase" in payload and payload["phrase"] != f"{'TAKE' if order_id else 'RESOLVE'} {ref}":
                 raise RuntimeError("Order resolution was declined")
-            return await self.runtime.resolve_order(state, payload["ref"])
+            return await self.runtime.resolve_order(state, ref, absent="phrase" in payload and not order_id, order_id=order_id)
         if operation == "research_enable":
             if payload:
                 raise ValueError("Research enable does not accept extra fields")

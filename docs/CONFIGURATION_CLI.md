@@ -218,8 +218,9 @@ Use `session revoke` to stop and revoke the exact account permit. `session recov
 manual recovery pause; it does not reset that trading day's loss.
 `session resolve-order` lists orders whose outcome is unresolved; run `session connect` first. A
 session settles such an order itself, so you need this only if it ended because the signs stayed unclear. With
-a reference, it records an uncertain order as absent at the broker, after trading is
-stopped, a typed phrase in an interactive terminal, and a fresh check of broker orders and holdings.
+a reference, it looks at broker orders and holdings afresh while trading is stopped. It shows the one
+order that fits, which you take over by typing `TAKE <ref>`, or records that the broker has none after
+`RESOLVE <ref>`. Both need an interactive terminal.
 Exit `1` means the broker evidence did not allow it; the reasons are printed and nothing changes.
 
 `session connect`, `session review` and `session run` never continue a live session left running by

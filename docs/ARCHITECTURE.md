@@ -217,16 +217,22 @@ the id of its approval, so the order is found by our reference, by that id, or a
 agent made at that moment for the same symbol, side and amount and that no other ticket claims.
 A request that waits for the owner's yes is waited for. Two complete looks at least a minute apart
 (15 seconds after an explicit refusal) without a sign of it, and matching holdings, record it as
-`resolved_absent`. If it is listed later after all, it is taken over and not sent twice. Anything
-unclear for ten minutes ends the session. An order whose listed fills contradict each other counts as
-not read, and the next check reads it again.
+`resolved_absent`. A request for a yes that Robinhood named but does not show is no proof of absence.
+If the order is listed later after all, it is taken over and not sent twice. Whatever stays
+unclear for ten minutes ends the session, whether an order, a list that cannot be read, or an accepted
+order that is not listed. An order whose listed fills contradict each other counts as
+not read, and the next check reads it again. A failed order, whether it never arrived or was rejected,
+puts off the next purchase, or the next sale of that symbol.
 
 An order that stays unclear, or one that the broker accepted but does not list, blocks the account
 until broker records identify it or a user resolves it with `session resolve-order`. That needs
-stopped trading, a typed phrase and fresh broker orders and positions, and is refused if any of them
-could be the order. Without our reference, that means any unfinished order for the same symbol and
+stopped trading, a typed phrase and fresh broker orders and positions. If exactly one order fits the
+ticket and explains the holdings, the user can recognise it, and it is bound to the ticket. Recording the
+ticket as absent is refused if any order or holding
+could be it. Without our reference, that means any unfinished order for the same symbol and
 side, or a finished one dated later than five minutes before the ticket. An accepted order must also
-be a day old, because it may only be listed late. The resulting
+be a day old, because it may only be listed late, and so must a ticket whose request for a yes cannot be
+read. A request that still waits always blocks. The resulting
 state, `resolved_absent`, still counts toward daily limits and writes an audit receipt. Approval
 does not expand when a strategy or limit changes. Loss recovery deadlines are stored separately
 from the daily loss latch, so restarting cannot shorten a delay or erase that day's loss. Alpha

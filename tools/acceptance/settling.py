@@ -18,7 +18,8 @@ from grande_alpha.broker.permissions import VerifiedBrokerEligibility
 from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
 from grande_alpha.execution.mixed_engine import run_cycles
 from grande_alpha.execution.session_runtime import BrokerSessionRuntime
-from grande_alpha.execution.settling import CLOCK_SKEW, MINIMUM_AGE, UNCLEAR_FOR, own_order
+from grande_alpha.execution.session_worker import SessionWorker
+from grande_alpha.execution.settling import ACCEPTED_AGE, CLOCK_SKEW, MINIMUM_AGE, UNCLEAR_FOR, own_order
 from grande_alpha.execution.standing import REQUIRED_TOOL_ARGUMENTS, ROBINHOOD_URL
 from grande_alpha.execution.worker_control import WorkerControlStore, left_behind
 
@@ -214,9 +215,12 @@ async def _settling_ways(directory: Path, clock: list) -> None:
 
     for name, setup, soonest, latest in (
             ("null", {"answer": "null"}, 120, 150), ("timeout", {"answer": "timeout"}, 120, 150), ("lost", {"answer": "lost"}, 120, 150),
-            ("busy", {"answer": "error", "words": "503 Service Unavailable"}, 120, 150),
-            ("error", {"answer": "error"}, 30, 60), ("broken", {"answer": "broken"}, 30, 60)):
-        async with _trading(directory, clock, f"absent-{name}") as desk:
+            *((f"gateway-{number}", {"answer": answer, "words": words}, 120, 150) for number, words in enumerate((
+                PRIVATE, "503 Service Unavailable", "upstream connect error or disconnect/reset before headers", "rpc error: code = Unavailable",
+                "context canceled", "unexpected EOF", "request canceled while waiting for response")) for answer in ("error", "broken")),
+            ("error", {"answer": "error", "words": "Not enough buying power."}, 30, 60),
+            ("broken", {"answer": "broken", "words": "The market is closed."}, 30, 60)):
+        async with _trading(directory, clock, f"absent-{name}-{setup['answer']}") as desk:
             server = desk.server
             vars(server).update(setup, arrives=False)
             await desk.cycle("SETTLING", f"An order with the answer {name} ended the session")
@@ -317,6 +321,10 @@ async def _settling_approvals(directory: Path, clock: list) -> None:
                     looked = await desk.engine.settle()
                     require(looked["status"] == "WAITING_FOR_YES" and len(server.placed) == 1, f"It did not wait for the owner: {looked}")
                     desk.advance(seconds=15)
+                # One check cannot read the approvals. They wait all the same, so the owner is not called anew after it.
+                asked, server.get_trade_approvals = server.get_trade_approvals, lambda **_arguments: "Internal error"
+                require((await desk.engine.settle())["status"] == "WAITING_FOR_YES", "A failed read ended the wait for the owner")
+                server.get_trade_approvals = asked
                 request = server.approvals[0]
                 request["state"] = end
                 ticket = server.placed[0]
@@ -340,11 +348,19 @@ async def _settling_approvals(directory: Path, clock: list) -> None:
             began = clock[0]
             await _unclear(desk, f"An unknown answer about an approval ({name}) counted as absent")
             require(clock[0] - began >= UNCLEAR_FOR, "GRANDE gave up too early")
-    async with _trading(directory, clock, "approval-unreadable") as desk:
-        desk.server.answer, desk.server.arrives = "null", False
-        desk.server.get_trade_approvals = lambda **_arguments: {"something": "else"}
-        await desk.cycle("SETTLING", "An order without an answer ended the session")
-        await _unclear(desk, "A list of approvals that cannot be read counted as empty")
+    # Robinhood named a request and then never shows it, or cannot tell of any. That proves nothing, and no second order may follow.
+    for name, tools, answer, listed in (("no-tool", ("get_trade_approval_setting",), "approval", None),
+                                        ("left-out", ("get_trade_approvals",), "approval", {"approvals": [], "next": None}),
+                                        ("unreadable", ("get_trade_approvals",), "null", {"something": "else"}),
+                                        ("failing", ("get_trade_approvals",), "timeout", "Internal error")):
+        async with _trading(directory, clock, f"approval-{name}", tools=tools) as desk:
+            vars(desk.server).update(answer=answer, arrives=False)
+            if listed is not None:
+                desk.server.get_trade_approvals = lambda listed=listed, **_arguments: listed
+            await desk.cycle("SETTLING", "An order without an answer ended the session")
+            began = clock[0]
+            told = await _unclear(desk, f"A request that Robinhood does not show ({name}) counted as absent")
+            require(clock[0] - began >= UNCLEAR_FOR and "approvals" in told or "your yes" in told, f"GRANDE gave up too early or without the reason: {told}")
     # A server without these tools asks for no approvals, so the lists of orders decide alone.
     async with _trading(directory, clock, "approval-no-tools", tools=()) as desk:
         desk.server.answer, desk.server.arrives = "timeout", False
@@ -415,6 +431,118 @@ async def _settling_doubts(directory: Path, clock: list) -> None:
                 server.positions["TQQQ"] = float(server.orders[0]["cumulative_quantity"])
                 desk.start()
                 require(await _settle(desk) == [] and _state(desk) == ["terminal"] and _matches(desk), "A new session did not look again")
+
+
+async def _settling_unreadable(directory: Path, clock: list) -> None:
+    """One row that cannot be read tells nothing. The next list may be whole, so only a lasting one ends the session."""
+    changes = {
+        "no zone": lambda row: row.update(created_at=row["created_at"][:19]), "amount": lambda row: row.update(dollar_based_amount="200.00"),
+        "no id": lambda row: row["executions"][0].pop("id"), "behind": lambda row: row.update(cumulative_quantity="0"),
+        "no price": lambda row: row.update(average_price=None), "no fills": lambda row: row.update(executions=None)}
+    for name, change in changes.items():
+        async with _trading(directory, clock, f"unreadable-{name}") as desk:
+            server, whole = desk.server, {}
+            vars(server).update(answer="null", reference="another-reference")
+            await desk.cycle("SETTLING", "An order without an answer ended the session")
+            whole.update(json.loads(json.dumps(server.orders[0])))
+            change(server.orders[0])
+            for _ in range(int(UNCLEAR_FOR.total_seconds()) // 15 - 1):
+                looked = await desk.engine.settle()
+                require(looked is not None and looked["status"] == "SETTLING", f"A row that cannot be read ({name}) was decided: {looked}")
+                desk.advance(seconds=15)
+            server.orders[0] = whole
+            require(await _settle(desk) == [] and _state(desk) == ["terminal"] and _matches(desk), f"The whole row ({name}) was not taken over")
+    async with _trading(directory, clock, "unreadable-for-good") as desk:
+        vars(desk.server).update(answer="null", reference="another-reference")
+        await desk.cycle("SETTLING", "An order without an answer ended the session")
+        changes["no id"](desk.server.orders[0])
+        await _unclear(desk, "A row that can never be read was waited for without an end")
+
+
+async def _settling_owner(directory: Path, clock: list) -> None:
+    """What the engine must not decide, the owner can: the one order that fits is shown, or none is there. No doubt lasts for good."""
+    @contextlib.asynccontextmanager
+    async def left(name, tools=("get_trade_approvals",), **setup):
+        """A session that has ended with an order without an answer, and what `session resolve-order` asks and says of it."""
+        async with _trading(directory, clock, name, tools=tools) as desk:
+            vars(desk.server).update({"answer": "null", "arrives": False} | setup)
+            await desk.cycle("SETTLING", "An order without an answer ended the session")
+            desk.engine.stop()
+            control = WorkerControlStore(desk.directory / "grande_alpha.db")
+            control.review(account=ACCOUNT, scope_digest="fixture", candidate_path="fixture", authorization_path="fixture",
+                           earnings_database="fixture", poll_seconds=5)
+            runtime = BrokerSessionRuntime(desk.directory, control=control)
+            runtime.broker, ref = desk.broker, desk.ledger.unresolved(ACCOUNT)[0]["ref"]
+            try:
+                yield desk, lambda **asked: runtime.resolve_order(control.current(), ref, **asked)
+            finally:
+                runtime.broker = None
+                await runtime.close()
+                control.close()
+
+    # The yes to a request that GRANDE never saw came later than the engine may assume. The owner recognises the order, and it can be sold.
+    async with left("offered", reference="approval-of-its-own") as (desk, ask):
+        server = desk.server
+        desk.advance(minutes=9)
+        server.book("approval-of-its-own", server.placed[0], placed_by="user")
+        desk.advance(minutes=1)
+        desk.start()
+        await _unclear(desk, "The engine took over an order that only the owner can recognise")
+        found = await ask(absent=False)
+        offer = found["offer"]
+        require(not found["resolved"] and offer["order_id"] == "order-0" and offer["dollar_amount"] == float(server.placed[0]["dollar_amount"])
+                and _state(desk) == ["unknown"], f"The order that fits was not offered: {found}")
+        require(not (await ask())["resolved"], "An order that Robinhood lists was recorded as absent")
+        require(not (await ask(order_id="order-1"))["resolved"] and _state(desk) == ["unknown"], "Another order than the one shown was taken over")
+        require((await ask(order_id="order-0"))["state"] == "taken_over" and _state(desk) == ["terminal"] and _matches(desk), "It was not taken over")
+        vars(server).update(answer="order", arrives=True, reference=None)
+        desk.start()
+        desk.trend(-.006)
+        await desk.cycle("RESPONSE_RECORDED", "What the owner recognised could not be sold")
+        require(_matches(desk) and len(server.placed) == 2 and server.positions["TQQQ"] == 0, "The sale was wrong")
+    # Nothing is offered that does not fit in everything, or that is not the only one.
+    for name in ("two", "amount", "side", "holdings", "bound", "waits"):
+        async with left(f"offered-{name}") as (desk, ask):
+            server, ticket = desk.server, desk.server.placed[0]
+            desk.advance(minutes=9)
+            server.book("one", ticket | {"amount": {"dollar_amount": "33.00"}, "side": {"side": "sell"}}.get(name, {}), placed_by="user")
+            if name == "two":
+                server.book("two", ticket, placed_by="user")
+            elif name == "holdings":
+                server.positions["TQQQ"] += 1
+            elif name == "bound":
+                with desk.audit.transaction() as db:
+                    db.execute("INSERT INTO equity_v1_intents SELECT 'other',account,authority,payload,'terminal','order-0' FROM equity_v1_intents")
+            elif name == "waits":
+                server.approvals.append({"approval_id": "approval-9", "state": "pending"})
+            desk.advance(minutes=2)
+            found = await ask(absent=False)
+            require(not found["resolved"] and found["offer"] is None, f"An order that does not fit ({name}) was offered: {found}")
+            require(not (await ask(order_id="order-0"))["resolved"], f"An order that does not fit ({name}) was taken over")
+
+    # A doubt about a request holds the record back for a day, and is told then. A request that waits holds it back for good.
+    ended = "Internal error"
+    for name, tools, listed, words in (("failing", ("get_trade_approvals",), ended, "could not be read"),
+                                       ("unknown", ("get_trade_approvals",), {"approvals": [{"approval_id": "approval-1", "state": "new-word"}]}, "does not say"),
+                                       ("approved", ("get_trade_approvals",), {"approvals": [{"approval_id": "approval-1", "state": "approved"}]}, "as approved"),
+                                       ("no-tool", (), None, "does not say"),
+                                       ("pending", ("get_trade_approvals",), {"approvals": [{"approval_id": "approval-1", "state": "pending"}]}, "")):
+        async with left(f"doubt-{name}", tools=tools, answer="approval") as (desk, ask):
+            if listed is not None:
+                desk.server.get_trade_approvals = lambda listed=listed, **_arguments: listed
+            desk.advance(minutes=30)
+            found = await ask()
+            require(not found["resolved"] and (words in found["reasons"][0] and "a day after" in found["reasons"][0] if words
+                                               else "still waits" in found["reasons"][0]), f"The doubt ({name}) is not told: {found}")
+            clock[0] += ACCEPTED_AGE
+            found = await ask()
+            require(found["resolved"] is bool(words) and words in found.get("doubt", ""), f"A day later ({name}): {found}")
+            require(_state(desk) == ["resolved_absent" if words else "unknown"], "It was recorded wrongly")
+            if words:
+                desk.server.answer = "order"
+                desk.start()
+                desk.trend(.006)
+                require((await desk.engine.settle()) is None, "The account stayed blocked")
 
 
 async def _settling_later(directory: Path, clock: list) -> None:
@@ -541,11 +669,13 @@ async def _settling_retries(directory: Path, clock: list) -> None:
     async with _trading(directory, clock, "purchases", max_order_usd=100.0) as desk:
         server = desk.server
         vars(server).update(answer="error", arrives=False, words=f"Not enough buying power. {PRIVATE}")
+        kept = desk.engine.order_told
         for turn, minutes in enumerate((5, 15, 60, 60), 1):
             desk.trend(.006)
             await desk.cycle("SETTLING", "A refused order ended the session")
             await _settle(desk)
             failed, since = desk.engine.failures(), clock[0]
+            require(kept()["taken"] is False, "An order that never reached Robinhood is told as sent")
             require(failed["count"] == turn and failed["kind"] == "buying_power", f"The failures were counted wrongly: {failed}")
             for ahead in (timedelta(seconds=1), timedelta(minutes=minutes, seconds=-20)):
                 clock[0] = since
@@ -564,6 +694,7 @@ async def _settling_retries(directory: Path, clock: list) -> None:
         vars(server).update(answer="order", arrives=True)
         desk.trend(.006)
         await desk.cycle("RESPONSE_RECORDED", "The next order did not go out after its wait")
+        require(desk.engine.order_told()["taken"] is True, "An order that Robinhood has is not told as sent")
         require(desk.engine.failures() is None and desk.engine.said == "", "A success did not reset the failures")
         require(all("PRIVATE" not in json.dumps(row, default=str) for row in desk.audit.recent_receipts()), "A receipt quotes Robinhood")
 
@@ -602,6 +733,33 @@ async def _settling_retries(directory: Path, clock: list) -> None:
         await desk.cycle("RESPONSE_RECORDED", "A due sale did not go out after its wait")
         require(_matches(desk) and not any(desk.ledger.inventory(ACCOUNT).values()), "The sale was recorded wrongly")
 
+    # An answer that names a rejected order is a failure as well. Otherwise the same order would go out at every check.
+    for side, waits in (("buy", (5, 15, 60)), ("sell", (1, 2, 5))):
+        for state in ("rejected", "failed", "voided"):
+            async with _trading(directory, clock, f"rejected-{side}-{state}", max_order_usd=100.0) as desk:
+                server, before = desk.server, 0
+                if side == "sell":
+                    await desk.cycle("RESPONSE_RECORDED", "Entry failed")
+                    desk.advance(minutes=1)
+                    before = 1
+                vars(server).update(fills=False, changes={"state": state})
+                book = server.book
+                server.book = lambda *arguments, book=book, state=state, **options: book(*arguments, **options) | {"state": state}
+                for turn, minutes in enumerate(waits, 1):
+                    desk.trend(.006 if side == "buy" else -.006)
+                    await desk.cycle("RESPONSE_RECORDED", "A rejected order ended the session")
+                    server.orders[-1]["state"] = state
+                    since = clock[0]
+                    for later in (15, minutes * 60 - 20):
+                        clock[0] = since
+                        desk.advance(seconds=later)
+                        desk.trend(.006 if side == "buy" else -.006)
+                        await desk.cycle("WAITING_TO_RETRY", f"An order that Robinhood rejected was repeated after {later} seconds")
+                    failed = desk.engine.failures()
+                    require(failed["count"] == turn and failed["kind"] == "rejected" and len(server.placed) == turn + before, f"Counted wrongly: {failed}")
+                    clock[0] = since
+                    desk.advance(minutes=minutes)
+
     # An absent purchase uses up the day's limits all the same.
     async with _trading(directory, clock, "limits", max_orders=1) as desk:
         vars(desk.server).update(answer="timeout", arrives=False)
@@ -626,15 +784,29 @@ async def _settling_session(directory: Path, clock: list) -> None:
 
         session = asyncio.create_task(run_cycles(desk.engine, desk.source.snapshot, poll_seconds=.01, cycle_reporter=report))
         async with asyncio.timeout(10):
-            while _state(desk) != ["resolved_absent"]:
+            while "SETTLED" not in told:  # No check follows that would tell it: the market is closed.
                 await asyncio.sleep(.05)
-        require(not session.done() and set(told) == {"SETTLING"} and len(told) > 3, f"A session did not settle its order after the close: {told}")
+            await asyncio.sleep(.2)
+        require(not session.done() and _state(desk) == ["resolved_absent"] and set(told[:-1]) == {"SETTLING"} and len(told) > 4 and told[-1] == "SETTLED",
+                f"A session did not settle its order after the close, or did not say so once: {told}")
         session.cancel()
         await asyncio.gather(session, return_exceptions=True)
+
+    # The status says when the order is in another account than the one approved last, for GRANDE looks nowhere else.
+    async with _trading(directory, clock, "elsewhere") as desk:
+        vars(desk.server).update(answer="timeout", arrives=False)
+        await desk.cycle("SETTLING", "An order without an answer ended the session")
+        control = WorkerControlStore(desk.directory / "grande_alpha.db")
+        for account in (ACCOUNT, "FIXTURE-5678"):
+            control.review(account=account, scope_digest="fixture", candidate_path="x", authorization_path="x", earnings_database="x", poll_seconds=5)
+            with contextlib.closing(sqlite3.connect(desk.directory / "grande_alpha.db")) as db:
+                require(left_behind(db)["order_elsewhere"] is (account != ACCOUNT), "The status names the wrong account of an order without an answer")
+        control.close()
 
     # Robinhood's Trade approvals are read at Connect. They hold nothing up, and GRANDE only ever reads them.
     control = WorkerControlStore(directory / "approvals.db")
     runtime = BrokerSessionRuntime(directory, control=control)
+    worker = SessionWorker(control, runtime)
     try:
         for tools, required, expected in (((), True, False), (("get_trade_approval_setting",), True, True),
                                           (("get_trade_approval_setting",), False, False), (("get_trade_approval_setting",), "yes", False)):
@@ -644,6 +816,15 @@ async def _settling_session(directory: Path, clock: list) -> None:
             await runtime.broker.connect()
             await runtime._accounts()
             require(runtime.approvals_required is expected, f"Trade approvals were read wrongly: {tools}, {required}")
+            # The owner turns them off while nothing trades. The status sees it a few minutes later, and one failed read changes nothing.
+            for answer, later, still in (({"setting": None}, 301, expected), ("Internal error", 301, expected), (None, 0, expected), (None, 301, False)):
+                server.required, runtime._approvals_read = False, runtime._approvals_read - later
+                server.get_trade_approval_setting = (lambda account_number, answer=answer: answer) if answer else (
+                    lambda account_number, server=server: _Robinhood.get_trade_approval_setting(server, account_number))
+                await worker.handle("status", {})
+                if runtime._approvals_task is not None:
+                    await runtime._approvals_task
+                require(runtime.approvals_required is still, f"Trade approvals that were turned off are told wrongly: {answer}, {later}")
             await runtime.broker.disconnect()
     finally:
         await runtime.close()
@@ -652,6 +833,10 @@ async def _settling_session(directory: Path, clock: list) -> None:
 
 async def check_settling(directory: Path) -> None:
     clock = [datetime(2026, 11, 4, 16, 0, tzinfo=UTC)]
-    with set_clock(clock):
-        for scenario in (_settling_ways, _settling_approvals, _settling_doubts, _settling_later, _settling_retries, _settling_session):
+
+    async def immediate(_seconds):
+        pass
+
+    with set_clock(clock), patch("grande_alpha.execution.read_retry.asyncio", new=SimpleNamespace(sleep=immediate)):
+        for scenario in (_settling_ways, _settling_approvals, _settling_doubts, _settling_unreadable, _settling_owner, _settling_later, _settling_retries, _settling_session):
             await scenario(directory, clock)

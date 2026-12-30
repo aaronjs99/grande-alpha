@@ -43,15 +43,20 @@ def left_behind(connection: sqlite3.Connection) -> dict[str, Any]:
     """What GRANDE's own records call open or held at the broker. While no session runs, nothing manages it."""
     if connection.execute("SELECT 1 FROM sqlite_master WHERE name='equity_v1_fills'").fetchone() is None:
         return {"order_unresolved": False, "held": []}
-    states = {state for state, in connection.execute(
-        "SELECT DISTINCT state FROM equity_v1_intents WHERE state IN ('submitting','unknown','open')")}
+    states, accounts = ({row[i] for row in connection.execute(
+        "SELECT state,account FROM equity_v1_intents WHERE state IN ('submitting','unknown','open')")} for i in (0, 1))
     # The next session settles an order without an answer itself, unless one has looked and could not tell.
     unclear = connection.execute("SELECT 1 FROM sqlite_master WHERE name='equity_v1_unanswered'").fetchone() and connection.execute(
         "SELECT 1 FROM equity_v1_intents i JOIN equity_v1_unanswered u ON u.ref=i.ref WHERE i.state='unknown' AND u.unclear").fetchone()
+    # Whoever approves an account lets GRANDE look there, and nowhere else.
+    reviewed = connection.execute("SELECT 1 FROM sqlite_master WHERE name='worker_control'").fetchone() and connection.execute(
+        "SELECT account FROM worker_control WHERE id=1").fetchone()
+    elsewhere = bool(accounts and reviewed and reviewed[0] and reviewed[0] not in accounts)
     return {
         "order_unresolved": bool(states),
         "order_unclear": bool(unclear),
         "order_open": states == {"open"},  # Robinhood had answered: it only has not ended yet.
+        "order_elsewhere": elsewhere,
         "held": [f"{quantity:.6f} {symbol}" for symbol, quantity in connection.execute(
             "SELECT symbol,SUM(held) FROM (SELECT symbol,SUM(CASE side WHEN 'buy' THEN quantity ELSE -quantity END) AS held "
             "FROM equity_v1_fills GROUP BY account,symbol HAVING held*MAX(price)>?) GROUP BY symbol", (RESIDUE_USD,))],

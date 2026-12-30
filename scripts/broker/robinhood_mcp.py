@@ -8,8 +8,8 @@ from typing import Any
 
 from grande_alpha.broker.base import (
     Broker,
+    BrokerAnswerUnclear,
     BrokerError,
-    BrokerReadUnavailable,
     LocalBrokerError,
     PlacementUnanswered,
     TicketRefused,
@@ -302,7 +302,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
             try:
                 execution.validate()
             except ValueError as exc:
-                raise BrokerReadUnavailable(str(exc)) from exc
+                raise BrokerAnswerUnclear(str(exc)) from exc
             executions.append(execution)
         order = BrokerOrder(
             order_id=order_id,
@@ -332,7 +332,7 @@ class RobinhoodMCPBroker(RobinhoodTransport, Broker):
                 observed_at=utc_now(),
             )
         except ValueError as exc:  # An order may be listed halfway through its fill. The next look shows it whole.
-            raise BrokerReadUnavailable(str(exc)) from exc
+            raise BrokerAnswerUnclear(str(exc)) from exc
         return order
 
     async def get_orders(self, account_number: str) -> list[BrokerOrder]:

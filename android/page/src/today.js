@@ -37,14 +37,13 @@ const resumeSheet = () => ["Resume", h`
   <p>GRANDE checks everything again first. ${ONE_DEVICE}</p>
   ${permissions()}${wordField("resume", "RESUME", "Resume", { off: !wrong("interrupted") })}`];
 
-/** An order without an answer: first the look at Robinhood, then the owner's word that it is not there. */
+/** An order without an answer: the one at Robinhood that fits, for the owner to recognise, or his word that none is there. An account has at most one. */
 function orderSheet() {
-  const name = order => `${capital(order.side)} ${order.symbol}, ${order.dollar_amount ? usd(order.dollar_amount) : `${shares(order.quantity)} shares`}`, one = unresolved?.length === 1;
-  return [one ? name(unresolved[0]) : "Order without an answer", stuck() || live() ? h`<p>Stop live trading first.</p>` : h`${unresolved ? !unresolved.length && h`<p>${wrong("order") ? "It is in another account. Review that account again." : "There is none."}</p>`
-      : h`<p>Nothing trades until it is clear.</p>${row(button("lookUp", "Look it up", { kind: "slip" }))}`}
-    ${unresolved?.map(order => h`<div class="trouble" data-k="${order.ref}"><p>${!one && h`<b>${name(order)}</b>, `}${when(ms(order.submitted_at || order.created_at))}</p>
-      <p><b>Look into Robinhood's order history first.</b></p>${rows([["live", "It is there", "Approve again"]])}<p>It is not there</p>${wordField("resolve", "RESOLVE", "Record as absent", { extra: order.ref, off: !status.connected })}${!status.connected && h`<p>Connect Robinhood first.</p>`}<small>It still counts for its day.</small>
-      ${more(`full-${order.ref}`, "In full", h`<p>After a new approval GRANDE looks for it. It is not recorded as absent if an order or holding there could be this one.</p><p>Reference: ${order.ref}</p>`)}</div>`)}`];
+  const [order] = unresolved || [], { offer, reasons } = order?.looked || {}, look = row(button("lookUp", "Look it up", { kind: "slip" })), sign = (word, text) => wordField("resolve", word, text, { extra: order.ref });
+  return [order ? `${capital(order.side)} ${order.symbol}, ${order.dollar_amount ? usd(order.dollar_amount) : `${shares(order.quantity)} shares`}` : "Order without an answer",
+    !order ? unresolved ? h`<p>There is none.</p>` : look : h`<p>${when(ms(order.submitted_at || order.created_at))}</p>
+      ${!status.connected ? h`<p>Connect Robinhood first.</p>` : offer ? h`<p>One order at Robinhood fits, of ${when(ms(offer.created_at))}. If you did not place it, it is GRANDE's.</p>${sign("TAKE", "It is GRANDE's")}`
+        : reasons?.length === 0 ? h`<p><b>Look into Robinhood's order history first.</b></p><p>It is not there</p>${sign("RESOLVE", "Record as absent")}` : h`${reasons && h`<p>${sentence(reasons.join(". "))}</p>`}${look}`}`];
 }
 
 /** How much of a limit is used up. Sales go on above it. */

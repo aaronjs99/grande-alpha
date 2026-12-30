@@ -79,6 +79,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, SetupPa
         self._last_worker_status: dict[str, Any] = {}
         self._refusal_day = ""  # The trading day of the last reported refusal.
         self._logged_order = None  # The last order named in Activity.
+        self._called: set[str] = set()  # The troubles of CALLS that Activity has named since they began.
         self._day: dict[str, Any] = {}  # Today's records of a live session.
         self._day_check, self._day_read, self._day_in_flight = None, 0.0, False
         self._checked_at = monotonic()  # When the last check changed, for a check whose own time cannot be used.

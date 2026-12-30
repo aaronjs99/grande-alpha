@@ -7,7 +7,7 @@ from grande_alpha import __version__
 from grande_alpha.data.live_data import LiveDataService
 from grande_alpha.execution.candidate_profile import BOUNDS, OTHER, USD, check_live_rule
 from grande_alpha.execution.check_words import CHECKS, REASONS
-from grande_alpha.execution.situation import AGAIN, ASKING, UNRESOLVED
+from grande_alpha.execution.situation import AGAIN, ALONE, ASKING, UNRESOLVED
 from grande_alpha.interfaces.phone_view import rules
 from grande_alpha.research.paper.etf import DEMO_DAYS, demo_quotes, demo_timestamps
 from grande_alpha.strategy.mixed_portfolio import (
@@ -72,7 +72,7 @@ def behaviour(name: str) -> dict:
 
 def rehearsal() -> dict:
     own, *others = rules()
-    return {"version": __version__, "checks": CHECKS, "reasons": REASONS, "again": AGAIN, "asking": ASKING, "unresolved": UNRESOLVED,
+    return {"version": __version__, "checks": CHECKS, "reasons": REASONS, "again": AGAIN, "alone": ALONE, "asking": ASKING, "unresolved": UNRESOLVED,
             "rules": [own, *(rule | behaviour(rule["profile"]["name"]) for rule in others)], "outdated": OUTDATED,
             "untested": approval_evidence({"TQQQ"}, strategy_profile("opening_breakout", opening_range_minutes=60)),
             "stale": LiveDataService._rule_state(None, None, None, None, set()), "blind": [MAX_BLIND_HOLD_MINUTES, MAX_WARMING_HOLD_MINUTES],

@@ -115,13 +115,16 @@ const DO = {
 
   lookUp: () => run("lookUp", async () => {
     unresolved = (await ask("resolve_order")).unresolved;
+    // Only a connected engine sees whether one order at Robinhood fits.
+    if (status.connected) for (const order of unresolved) order.looked = await ask("resolve_order", { ref: order.ref });
     go("today/order");
   }),
   resolve: ref => run("resolve", async () => {
-    const result = await ask("resolve_order", { ref, phrase: `${word(`resolve-${ref}`)} ${ref}` });
+    const { offer } = unresolved[0].looked, order_id = offer?.order_id;
+    const result = await ask("resolve_order", { ref, phrase: `${word(`resolve-${ref}`)} ${ref}`, ...offer && { order_id } });
     if (!result.resolved) throw Error(result.reasons.join(". "));
     unresolved = undefined;
-    return "Recorded as absent. It still counts for its day.";
+    return offer ? "Taken over. Approve again." : `${result.doubt ? `${result.doubt}. ` : ""}Recorded as absent. It still counts for its day.`;
   }),
   clearPause: () => run("clearPause", async () => (await ask("recovery_ack")).recovery_pause_cleared
     ? "Pause cleared. Today's loss still counts." : "There was no pause."),

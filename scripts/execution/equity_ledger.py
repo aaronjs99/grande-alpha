@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import itertools
 import json
 import math
 import sqlite3
@@ -279,15 +278,26 @@ class EquityLedger:
                 raise ValueError("Only an order recorded as absent can be looked for again")
 
     def failures(self, account: str, since: datetime) -> list[dict]:
-        """The orders sent since then that proved absent, the newest first, back to the last one that Robinhood took."""
+        """The orders sent since then that proved absent or that Robinhood rejected, the newest first, back to the last one it took."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT i.state,i.payload,u.kind,u.absent_at FROM equity_v1_intents i JOIN equity_v1_dispatch d ON d.ref=i.ref "
                 "LEFT JOIN equity_v1_unanswered u ON u.ref=i.ref WHERE i.account=? AND d.submitted_at>=? "
                 "ORDER BY d.submitted_at DESC,i.rowid DESC", (account, since.astimezone(UTC).isoformat())).fetchall()
-        taken = itertools.takewhile(lambda row: row["state"] not in {"open", "terminal"}, rows)
-        return [{"side": json.loads(row["payload"])["side"], "kind": row["kind"], "at": datetime.fromisoformat(row["absent_at"])}
-                for row in taken if row["state"] == "resolved_absent" and row["absent_at"]]
+        found = []
+        for row in rows:
+            if row["state"] == "open" or row["state"] == "terminal" and not row["absent_at"]:
+                break
+            if row["state"] in {"resolved_absent", "terminal"} and row["absent_at"]:
+                ticket = json.loads(row["payload"])
+                found.append({"side": ticket["side"], "symbol": ticket["symbol"], "kind": row["kind"], "at": datetime.fromisoformat(row["absent_at"])})
+        return found
+
+    def taken(self, ref: str) -> bool:
+        """Whether Robinhood has this order for all that is known."""
+        with self._lock:
+            row = self._db.execute("SELECT 1 FROM equity_v1_intents WHERE ref=? AND state IN ('open','terminal')", (ref,)).fetchone()
+        return row is not None
 
     def unresolved(self, account: str) -> list[dict]:
         with self._lock:
@@ -368,7 +378,7 @@ class EquityLedger:
         Creation times never decide identity: the two clocks may differ. Returns True when a
         newly bound order is dated before its ticket, which means this computer's clock is ahead.
         """
-        from grande_alpha.broker.base import order_is_terminal
+        from grande_alpha.broker.base import REJECTED_ORDER_STATES, normalized_order_state, order_is_terminal
 
         order.validate_execution_provenance(require_snapshot=True, observed_at=observed_at)
         if not isinstance(order.order_id, str) or not order.order_id.strip():
@@ -444,6 +454,12 @@ class EquityLedger:
                 "UPDATE equity_v1_intents SET order_id=?,state=? WHERE ref=?",
                 (order.order_id, "terminal" if terminal else "open", ref),
             )
+            if row["state"] != "terminal":  # Rejected, it failed like one that never arrived. Taken after all, it did not fail.
+                failed = normalized_order_state(order.state) in REJECTED_ORDER_STATES and not order.executions
+                if failed:
+                    self.note_unanswered(ref, kind="rejected")
+                self._db.execute("UPDATE equity_v1_unanswered SET absent_at=? WHERE ref=?",
+                                 (observed_at.astimezone(UTC).isoformat() if failed else None, ref))
         return (row["order_id"] is None
                 and order.created_at < datetime.fromisoformat(intent["created_at"]) - timedelta(seconds=5))
 

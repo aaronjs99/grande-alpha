@@ -458,8 +458,17 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
                 "The owner's own open order was not named")
         desk.engine.arm()
         desk.advance(seconds=30)
-        desk.broker.orders = []
-        await desk.stops("An order that the broker never listed was waited for")
+        listed, desk.broker.orders = desk.broker.orders[:1], []
+        for _ in range(2):  # Looked for like an order without an answer. A list that shows it again begins the ten minutes anew.
+            for _ in range(9):
+                await desk.cycle("SETTLING", "An order that the broker does not list yet ended the session")
+                desk.advance(minutes=1)
+            desk.broker.orders = listed
+            await desk.cycle("WAITING_ON_ORDER", "An order that the broker lists again was not waited for")
+            desk.broker.orders = []
+        await desk.cycle("SETTLING", "An order that the broker does not list yet ended the session")
+        desk.advance(minutes=10)
+        require("resolve-order" in await desk.stops("An order that the broker never listed was waited for"), "The way out is not named")
         # Only an order that is still missing a day later can be recorded as absent, and then trading goes on.
         control = WorkerControlStore(directory / "foreign" / "grande_alpha.db")
         control.review(account="FIXTURE-1234", scope_digest="fixture", candidate_path="fixture", authorization_path="fixture",
@@ -892,6 +901,7 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
         await blocked(approved, "Resolved an order without a broker connection")
         runtime.broker = broker
         await blocked({**approved, "phrase": "RESOLVE"}, "Resolved an order without the exact phrase")
+        await blocked({**approved, "order_id": "maybe"}, "Took an order over without the exact phrase")
         await blocked(approved, "Resolved an order the broker may not list yet")
         desk.advance(minutes=5)
         running = control.start("fixture", expected_generation=control.current().generation)
@@ -918,6 +928,9 @@ async def _engine_unknown_order(directory: Path, clock: list) -> None:
         broker.reported = {"SGOV": 7.0}  # The owner's Treasury-bill fund is no sign of an order.
         require(len(desk.ledger.unresolved("FIXTURE-1234")) == 1, "A refusal changed the durable record")
         used = desk.ledger.daily_usage("FIXTURE-1234", "2026-11-04")
+        await blocked({"ref": ref, "phrase": f"TAKE {ref}", "order_id": "maybe"}, "Took an order over that does not fit")
+        result = await worker.handle("resolve_order", {"ref": ref})
+        require(result == {"resolved": False, "ref": ref, "reasons": [], "offer": None}, f"A look at an order decided something: {result}")
         result = await worker.handle("resolve_order", approved)
         require(result["resolved"] is True and not desk.ledger.unresolved("FIXTURE-1234"), f"Resolution failed: {result}")
         require(used["orders"] == 1 and desk.ledger.daily_usage("FIXTURE-1234", "2026-11-04") == used,
@@ -1118,6 +1131,9 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
 
         async def one_check(running, _source, *, poll_seconds, cycle_reporter):
             running.spare_cash = 850.0  # Known only from the first check on.
+            for status, waits in (("WAITING_FOR_YES", True), ("READ_UNAVAILABLE", True), ("SETTLING", False), ("READ_UNAVAILABLE", False)):
+                cycle_reporter({"status": status})
+                require(runtime.last_cycle["wants_yes"] is waits, "A check that could not read ended the wait for the owner's yes")
             for status, order, unread in (("READ_UNAVAILABLE", None, True), ("RESPONSE_RECORDED", "sell TQQQ, about $9.91", False),
                                           ("READ_UNAVAILABLE", None, True), ("NO_TICKET", None, False)):
                 running.last_order = order or running.last_order
@@ -1147,7 +1163,7 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
         digest = mixed_candidate_digest(*validate_candidate(draft))
         control.review(account="FIXTURE-1234", candidate_path=str(candidate), scope_digest=digest, poll_seconds=5,
                        authorization_path=str(directory / "unused.json"), earnings_database=str(directory / "unused.db"))
-        engine, service = SimpleNamespace(spare_cash=None, last_order=None, failures=lambda: {"count": 3}, said="Not now", arm=lambda: None,
+        engine, service = SimpleNamespace(spare_cash=None, last_order=None, order_told=lambda: engine.last_order, failures=lambda: {"count": 3}, said="Not now", arm=lambda: None,
                                           authorization_gate=None), MagicMock()
         with patch.multiple("grande_alpha.execution.session_runtime", run_cycles=one_check, LiveDataService=service,
                             EquityLedger=MagicMock(return_value=SimpleNamespace(inventory=lambda _account: {"TQQQ": 1.5}, close=lambda: None,

@@ -113,6 +113,7 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
 
     refused = {"status": "RISK_BLOCKED", "reasons": ["TQQQ: The broker refused it"]}
     order = {"order": {"text": "buy TQQQ, about $10", "at": moment(1)}}
+    sending = {"order": {"text": "buy TQQQ, about $10", "at": moment(1507), "taken": False}}
     lost = {"status": "READ_UNAVAILABLE", "unread_since": moment(350)}  # Ten minutes before the close.
 
     def lacks(at, since, *names, **cycle):
@@ -159,7 +160,12 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
                 (1504, status(1504, running=False) | {"held": ["0.328200 TQQQ", "2.000000 SQQQ"]}, [], "Nobody is watching | 0.3282 TQQQ and 2 SQQQ still held"),
                 (1505, status(1505, running=False) | {"order_unresolved": True}, [], "One order has no answer | GRANDE looks for it when it runs again"),
                 (1506, status(1506, running=False) | {"order_unresolved": True, "order_unclear": True}, [], "One order has no answer | Look for it in the Robinhood app"),
-                (1507, status(1507, status="SETTLING"), [], "Live | Last check"), (1508, status(1508, status="WAITING_FOR_YES"), ["Robinhood wants your yes"], "Robinhood wants your yes |"),
+                # An order is told as sent once Robinhood has it: not while its fate is unknown, while it waits for the owner's yes, or if it never arrived.
+                (1507, status(1507, status="SETTLING", **sending), [], "Live | Last check"), (1507.1, status(1507.1, status="WAITING_FOR_YES", **sending), [], "Live |"),
+                (1508.2, status(1508.2, status="WAITING_FOR_YES", **sending, holdings={"TQQQ": .3282}), ["Robinhood wants your yes"], "Robinhood wants your yes |"),
+                (1508.4, status(1508.4, status="READ_UNAVAILABLE", unread_since=moment(1508.4), wants_yes=True, **sending), [], "Robinhood wants your yes |"),
+                (1508.6, status(1508.6, status="WAITING_FOR_YES", **sending), [], "Robinhood wants your yes |"), (1508.7, status(1508.7, **sending), [], "Live |"),
+                (1508.8, status(1508.8, order=sending["order"] | {"taken": True}), ["Order sent"], "Live |"),
                 (1509, status(1509, status="WAITING_TO_RETRY", failed=failed(2)), [], "Live |"),
                 (1510, status(1510, status="WAITING_TO_RETRY", failed=failed(3)), ["Robinhood takes no orders"], "takes no orders |")):
             answer.side_effect = [answered]
@@ -167,6 +173,7 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
             watch.look()
             require(shell.alerts == told and line in f"{shell.shown[-1]}\n",
                     f"Minute {minute}: the owner would hear {shell.alerts} instead of {told}, and read {shell.shown[-1]}")
+            require("Robinhood wants your yes" not in told or "0.3282 TQQQ cannot be sold" in shell.text, f"The alarm hides what cannot be sold: {shell.text}")
         with patch.multiple("grande_alpha.interfaces.phone", open_records=lambda _directory: contextlib.nullcontext(), loss_stop=lambda *_: None,
                             read_day=lambda _directory: {"approval": {"starts_at": None, "expires_at": moment(1530)}}):
             for minute in (1510, 1515):
@@ -174,7 +181,7 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
                 watch.look()
         require("The approval may end before TQQQ is sold" in shell.text, f"The owner hears of a sale after the approval: {shell.text}")
         # What the engine says for a PC is said for a phone, in the alarm and to the page.
-        account = SimpleNamespace(scope=SimpleNamespace(account_number="TEST-1"), ledger=SimpleNamespace(
+        account = SimpleNamespace(_unlisted=None, scope=SimpleNamespace(account_number="TEST-1"), ledger=SimpleNamespace(
             unresolved=lambda _account: [{"ref": "1", "order_id": None, "state": "unknown"}], bound_order_ids=lambda _account: set()))
         try:
             MixedExecutionEngine._require_no_open_order(account, [])
@@ -206,9 +213,10 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
         require(shell.alerts == ["Android holds GRANDE back"], f"Android's setting was not told: {shell.alerts}")
         shell.hindered = ""
         with patch.object(app, "app_day", return_value={"orders": [
-                {"at": moment(at), "side": "sell", "symbol": "TQQQ", "dollars": 10} for at in (1, 1507, 1508)], "loss": None}):
+                {"at": moment(at), "side": "sell", "symbol": "TQQQ", "dollars": 10, "state": state}
+                for at, state in ((1, "filled"), (2, "absent"), (3, "unknown"), (1507, "open"), (1508, "filled"))], "loss": None}):
             watch = _Watch(app, None)
-            watch.known.remove(moment(1508))
+            watch.known -= {moment(at) for at in (2, 3, 1508)}
             for at in (1508, 1508, 1499):  # The last one was sent after the phone's clock had been set back.
                 watch.tell_orders({"at": moment(at), "text": "sell"})
             require(shell.alerts[1:] == ["Order sent"] * 2, f"Two new orders were told as {shell.alerts[1:]}")

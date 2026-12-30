@@ -42,9 +42,9 @@ def lacks(minutes, *names, cause="QUOTE_NOT_EXECUTABLE") -> dict:
     return {name: [(NOW - timedelta(minutes=minutes)).isoformat(), cause if name in HELD else ""] for name in names}
 
 
-def failed(count, kind="buying_power") -> dict:
+def failed(count, kind="buying_power", said="PRIVATE") -> dict:
     """So many orders in a row that Robinhood did not take, and when the next purchase may go out."""
-    return {"count": count, "kind": kind, "at": NOW.isoformat(), "again": {"buy": (NOW + timedelta(minutes=5)).isoformat()}, "said": "PRIVATE"}
+    return {"count": count, "kind": kind, "at": NOW.isoformat(), "again": {"buy": (NOW + timedelta(minutes=5)).isoformat()}, "said": said}
 
 
 def paper(phase="Waiting", cycle=48, *, source="demo", points=2, stage="Idle", **more) -> dict:
@@ -165,8 +165,15 @@ TABLE = (
     ("last order looked for beside a loss stop", live("SETTLING", "TQQQ sell", held=HELD), {"day": {**DAY, "loss": {"today": True}}}, "Live 4821",
      "Loss stop reached", "No more buys today. 0.3282 TQQQ held", "loss"),
     ("Robinhood waits for a yes", live("WAITING_FOR_YES", "TQQQ buy") | {"approvals_required": True}, {}, "Live 4821", "Robinhood wants your yes",
-     "Approve or decline the order in the Robinhood app", "approve"),
-    ("Robinhood asks about each order", live() | {"approvals_required": True}, {}, "Live 4821", "Robinhood asks you", "about each order", "approvals"),
+     "Answer in the Robinhood app", "approve"),
+    ("Robinhood waits for a yes while something is held", live("WAITING_FOR_YES", "TQQQ sell", held=HELD), {"day": DAY}, "Live 4821", "Robinhood wants your yes",
+     "Answer in the Robinhood app. Until then 0.3282 TQQQ cannot be sold", "approve"),
+    ("Robinhood waits for a yes, and one check failed", live("READ_UNAVAILABLE", unread_since=NOW.isoformat(), wants_yes=True), {}, "Live 4821",
+     "Robinhood wants your yes", "Answer in the Robinhood app", "approve"),
+    ("Robinhood asks about each order", live() | {"approvals_required": True}, {}, "Live 4821", "Watching",
+     "Nothing held. Robinhood asks you about each order", "approvals"),
+    ("Robinhood asks about each order, held", live(held=HELD) | {"approvals_required": True}, {"day": DAY}, "Live 4821", "$20.00",
+     f"put into 0.3282 TQQQ at {clock(BOUGHT)}. Robinhood asks you about each order", "approvals"),
     ("Robinhood asks before the approval", {**READY, "approvals_required": True}, {}, "GRANDE Alpha", "Robinhood asks you", "about each order", "approvals"),
     ("one order failed", live("WAITING_TO_RETRY", "not enough buying power", failed=failed(1)), {}, "Live 4821", "Watching",
      f"Order failed. Next try {clock(NOW + timedelta(minutes=5))}", ""),
@@ -174,6 +181,10 @@ TABLE = (
      f"put into 0.3282 TQQQ. Order failed. Next try {clock(NOW + timedelta(minutes=5))}", ""),
     ("two orders failed", live(failed=failed(2)), {}, "Live 4821", "Watching", "Nothing held", ""),
     ("three orders failed", live("WAITING_TO_RETRY", "x", failed=failed(3)), {}, "Live 4821", "Robinhood takes no orders", "Not enough buying power", "failing"),
+    ("three orders failed, in Robinhood's own words", live("WAITING_TO_RETRY", "x", failed=failed(3, "")), {}, "Live 4821", "Robinhood takes no orders",
+     "See Details for what Robinhood said", "failing"),
+    ("three orders failed without a word", live("WAITING_TO_RETRY", "x", failed=failed(3, "", "")), {}, "Live 4821", "Robinhood takes no orders",
+     "No reason given", "failing"),
     ("three orders failed for a yes", live("WAITING_TO_RETRY", "x", held=HELD, failed=failed(3, "approval")), {}, "Live 4821", "Robinhood takes no orders",
      "It needs your approval. 0.3282 TQQQ held", "failing"),
     ("three orders failed, closed", live("WAITING_TO_RETRY", "x", failed=failed(3), phase="Waiting for market"), {"now": NOW.replace(hour=22)}, "Live 4821",
@@ -223,6 +234,10 @@ TABLE = (
      "GRANDE looks for it when it runs again", "unsettled"),
     ("order that only the owner knows", {**READY, **LEFT, "order_unresolved": True, "order_unclear": True}, {}, "GRANDE Alpha", "One order has no answer",
      "Nobody manages 0.3282 TQQQ", "order left"),
+    ("order left in another account", {**READY, "order_unresolved": True, "order_unclear": True, "order_elsewhere": True}, {}, "GRANDE Alpha",
+     "One order has no answer", "in another account", "unsettled"),
+    ("order left open in another account", {**READY, "order_unresolved": True, "order_open": True, "order_elsewhere": True}, {}, "GRANDE Alpha",
+     "One order was left open", "in another account", "unsettled"),
     ("order left open", {**READY, **LEFT, "order_unresolved": True, "order_open": True}, {}, "GRANDE Alpha", "One order was left open",
      "Nobody manages 0.3282 TQQQ", "remains left"),
     ("only an order left open", {**READY, "order_unresolved": True, "order_open": True}, {}, "GRANDE Alpha", "One order was left open",
@@ -247,7 +262,7 @@ TABLE = (
 
 
 # The sky is an eclipse in these alone: something is held or an order is open, and nobody watches it. Fog says that nobody knows.
-ECLIPSED = {"sign-in beside an order", "paper beside an order", "paper beside a holding", "paper over beside a holding", "ended with a holding", "order left", "order left, nothing held", "order that only the owner knows", "order left, worker ended", "order left open", "only an order left open", "crash", "not continued", "sold by the owner",
+ECLIPSED = {"sign-in beside an order", "paper beside an order", "paper beside a holding", "paper over beside a holding", "ended with a holding", "order left", "order left, nothing held", "order that only the owner knows", "order left, worker ended", "order left open", "only an order left open", "order left in another account", "order left open in another account", "crash", "not continued", "sold by the owner",
             "left in another account"}
 
 
@@ -392,6 +407,20 @@ async def check_safety(directory) -> None:
     await window._authorize_and_start("AUTHORIZE a")
     require(sent == ["authorize", "start", "status"] and window.desk.situation.words == "Watching" and not window._failure,
             f"A session that runs is shown as not started: {window.desk.situation.spoken}")
+    # Trade approvals hinder no play money, and are quiet while a session runs. What needs the owner is said in the tray, once each time it begins.
+    for state, action in (({**READY, "approvals_required": True}, "Try play money"), ({**status, "approvals_required": True}, "")):
+        window._apply_status(state)
+        shown = "" if window.desk.action.isHidden() else window.desk.action.text()
+        require("Robinhood asks you" in window.desk.situation.spoken and shown == action, f"With Trade approvals on, the desk offers {shown!r}")
+    window._activity_log.clear()
+    order = {"text": "buy TQQQ, about $10.00", "at": NOW.isoformat()}
+    for change in (("SETTLING", False), ("WAITING_FOR_YES", False), ("WAITING_FOR_YES", False), ("NO_TICKET", False), ("WAITING_FOR_YES", False), ("NO_TICKET", True)):
+        window._apply_status({**status, "last_cycle": live(change[0], order=order | {"taken": change[1]})["last_cycle"]})
+    window._apply_status({**status, "last_cycle": live("WAITING_TO_RETRY", "x", failed=failed(3))["last_cycle"]})
+    told = [(shade, line.split("  ", 1)[1].split(".")[0]) for shade, line in reversed(window._activity_log)]
+    require(told == [("gold", "Robinhood wants your yes")] * 2 + [("ink", f"Order sent on {NOW.astimezone():%b %d} at {clock(NOW)}: buy TQQQ, about $10"),
+                                                                  ("gold", "Robinhood takes no orders")], f"Activity and the tray say {told}")
+    window._apply_status(status)
     window._show_error("Fixture", "Live did not start")
     window._apply_status({**status, "running": False, "phase": "Connected", "error": "Fixture of the worker"})
     require("Live did not start" in window.desk.situation.spoken, f"A failed start is no longer told: {window.desk.situation.spoken}")
