@@ -68,7 +68,8 @@ def main() -> None:
     refuse_too_new(source("style.css"), "style", "style.css")
     for name in SCRIPTS:
         refuse_too_new(source(f"{name}.js"), "script", f"{name}.js")
-    for target, names in PAGES.items():
+    for target in sys.argv[1:] or PAGES:  # Gradle asks for the app's page alone: the demo needs the whole engine.
+        names = PAGES[target]
         built = page(*names).encode()
         if target == "index.html" and len(built) > MAX_BYTES:
             raise SystemExit(f"The app's page has {len(built)} bytes; the limit is {MAX_BYTES}")
