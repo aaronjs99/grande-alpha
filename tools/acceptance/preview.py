@@ -271,7 +271,7 @@ def _costs(directory: Path, clock: list) -> None:
     """What a choice costs, with the prices that a new session finds: none, or those of today and of the last close."""
     close, ended = datetime(2026, 12, 24, 17, 45, tzinfo=UTC), OPENED + timedelta(minutes=32)
     day = [(at + timedelta(seconds=20 * i + 1), 600.0 + i % 7, 1.0) for at, count in ((close, 45), (OPENED, 1170)) for i in range(count)]
-    tomorrow, night, off, on = "Buys from tomorrow.", "Day only. The night goes off.", "The night goes off.", "The night goes on."
+    tomorrow, night, off, on = "Buys from tomorrow.", "Day only. Turns off night trading.", "Turns off night trading.", "Turns on night trading."
 
     def before(minutes: int, opened: datetime = OPENED) -> str:
         return f"Start before {told_clock(opened + timedelta(minutes=minutes))}."
@@ -410,7 +410,7 @@ def _own_night(directory: Path) -> None:
     for own in (True, False):
         form = save(day_only, False, own)
         require(form["night"] is own and form["document"]["scope"]["night"] is False, f"With a rule for the day the owner's choice {own} is told as {form['night']}")
-        require(("The night goes on." in cost("qqq_momentum", own)) is own, f"The owner chose {own}, and the change costs {cost('qqq_momentum', own)}")
+        require(("Turns on night trading." in cost("qqq_momentum", own)) is own, f"The owner chose {own}, and the change costs {cost('qqq_momentum', own)}")
         form = save(document["strategy"], own, own)
         require(form["night"] is own and form["document"]["scope"]["night"] is own, f"The choice {own} is lost: {form['night']}")
     (app.directory / "phone.json").write_text("[]")

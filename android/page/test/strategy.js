@@ -104,14 +104,14 @@ check("What was saved stays until it is changed, and is asked for as a whole rul
   assert.equal(await page.evaluate(() => JSON.stringify(setup.document.strategy)), saved, "An untouched rule was saved differently");
   await open("savedrule");
   const costs = await pick("opening_breakout");
-  assert.equal(costs.note, "Day only. The night goes off. Buys from tomorrow. Needs your approval.");
+  assert.equal(costs.note, "Day only. Turns off night trading. Buys from tomorrow. Needs your approval.");
   await page.press("#slide-breakout_buffer_bps", "ArrowRight");
   await state();
   await page.click("#do-save");
   await page.waitForFunction(() => setup.document.strategy.name === "opening_breakout");
   assert.deepEqual(await page.evaluate(() => [setup.document.strategy.parameters, setup.document.scope.night, setup.night]), [{ opening_range_minutes: 30, breakout_buffer_bps: 4 }, false, true], "Not what was chosen is saved, or the night was forgotten");
   await page.evaluate(() => { location.hash = "limits/rule"; });
-  assert.equal((await pick("qqq_momentum")).note, "The night goes on. Needs your approval.");
+  assert.equal((await pick("qqq_momentum")).note, "Turns on night trading. Needs your approval.");
 });
 
 check("Limits may stop a purchase, never a sale", async ({ page, open, pick }) => {
@@ -255,6 +255,23 @@ check("Trying a slider chooses nothing, and what is approved is named with its n
   await page.click("#do-review");
   await page.waitForSelector("#word-approve");
   assert.match(await page.innerText("#page .facts"), /Recent move, 120 min, 0\.60%/, "The approval does not name the numbers");
+});
+check("A setup saved by an earlier version is not changed by looking, though the night still has to be saved", async ({ page, open, pick, answers, go }) => {
+  await open("savedrule");
+  await answers("app_setup_read", answer => ({ ...answer, ready: false }));  // As Python reads a setup from before the night.
+  await page.evaluate(() => { setup = undefined; });  // It is read anew.
+  await go("limits", RULE);
+  await page.waitForFunction(() => setup?.ready === false);
+  await go("limits/rule", ".strat");
+  await pick("opening_breakout");
+  await page.evaluate(() => DO.leave());
+  await page.waitForSelector(RULE);
+  assert.deepEqual(await page.evaluate(() => Object.keys(form)), [], "Looking at another rule chose it for the next approval");
+  assert.match(await page.innerText(RULE), /Recent move, 120 min, 0\.30%/);
+  await go("limits/rule", ".strat");
+  await pick("opening_breakout");
+  await page.click("#do-save");  // The page's own button still chooses it.
+  await page.waitForFunction(() => setup.document.strategy.name === "opening_breakout");
 });
 check("All terms tell the numbers of the sliders, not those that are stored for them", async ({ page, open, state, pick, go }) => {
   await open("savedrule");

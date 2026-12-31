@@ -10,10 +10,14 @@ PAGES.home = () => {
   const orders = all.sort((a, b) => unended(b) - unended(a)).slice(0, wide() ? 8 : 3);  // What waits comes first.
   const account = h`${money?.value != null && h`<p class="value"><span class="sr">Account value</span> ${usd(money.value)}</p>`}${money && result(money)}${picture()}`;
   const quiet = told.troubles.filter(({ key, words }) => QUIET.test(key) && !/^Sale/.test(words) && !(awaited() && words === told.watch.why)).map(({ words, line }) => row({ to: "home/trouble", icon: "clock", look: "later", title: words, small: line.slice(0, -1) }));
-  const rest = h`${have && h`${group(awaited() && !money?.held?.length ? told.holding : "You have")}${have}`}${quiet}${orders.length > 0 && h`${group("Orders", link("activity", "All activity"))}${orders.map(order => orderRow(order))}`}`;
+  const rest = h`${have && h`${group(awaited() && !money?.held?.length ? told.holding : "You have")}${have}`}${quiet}${dayOnly()}${orders.length > 0 && h`${group("Orders", link("activity", "All activity"))}${orders.map(order => orderRow(order))}`}`;
   return { title, sky: true, paint, body: wide() ? cols(account, h`${trouble}${rest}`) : h`${trouble}${account}${rest}`,
     foot: !trouble && told.free && told.key !== "stopping" && !paperOn() && link("limits", setup?.ready ? "Use real money" : "Set limits", "filled") };
 };
+
+/** A session approved before there was a night goes on without it. Only a new approval adds it, and nothing else would say so. */
+const dayOnly = () => live() && setup?.document.schema_version < 3 && ruleOf(savedRule("f").name)?.night
+  && row({ to: "limits?change", icon: "moon", look: "later", title: "Trades by day only", small: "Approve again for the night" });
 
 /** What GRANDE made today, or since it last could count it. An old figure has its time beside it, and without a time it is left out. */
 function result({ value_old, value_at, today, today_at, today_old, today_since }) {

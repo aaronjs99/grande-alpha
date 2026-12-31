@@ -305,7 +305,7 @@
   function costOf({ profile: { name }, night, misses }, wanted) {
     const on = setup.scope.max_order_usd ? setup.scope.night : wanted, opened = openingOf(now), next = nextOpening(now), open = marketAt(now, false)[0].kind === "day", late = open && now > opened + misses * MIN;
     const day = new Date(next).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" }), latest = new Date((open ? opened : next) + misses * MIN).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-    return [on && !(night && wanted) && (night || name === "cash" ? "The night goes off." : "Day only. The night goes off."), night && wanted && !on && "The night goes on.",
+    return [on && !(night && wanted) && (night || name === "cash" ? "Turns off night trading." : "Day only. Turns off night trading."), night && wanted && !on && "Turns on night trading.",
       misses !== null && (late ? `Buys from ${next - opened === DAY ? "tomorrow" : day}.` : `Start before ${latest}.`)].filter(Boolean);
   }
   async function lookAt({ name, day, mode, positions, prices, rule, night, form }) {

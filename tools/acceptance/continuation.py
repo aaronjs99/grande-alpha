@@ -627,10 +627,15 @@ def _check_resting(directory: Path) -> None:
         return {"night": True, "held_without_data": {}, "wide_quotes": [], "rebalance_reviews": [
             {"symbol": "TQQQ", "review_rebalance": True, "delta_usd": 160.0, "target_usd": 160.0, "exit_reason": ""}] if wanted else []}
 
+    # "unnumbered": the answer got lost, so GRANDE has no order number, and Robinhood lists the order only after the app has ended.
     for name, how, cancelling in (("continued", "go", "cancelled"), ("after a restart", "restart", "cancelled"),
-                                  ("that Robinhood keeps", "restart", "error"), ("after STOP", "stop", "cancelled")):
+                                  ("that Robinhood keeps", "restart", "error"), ("after STOP", "stop", "cancelled"),
+                                  ("unnumbered after a restart", "restart", "cancelled"), ("unnumbered after STOP", "stop", "cancelled"),
+                                  ("unnumbered and never listed", "stop", "unlisted")):
         clock = _Time("11-04 22:00")
         server = _server(clock, _NightRobinhood)
+        if name.startswith("unnumbered"):
+            server.answer, server.listed = "lost", False
         with (_robinhood(server), _at(clock), patch.object(MixedExecutionEngine, "_plan", planned),
               patch.object(MixedExecutionEngine, "_ticket", lambda *_arguments, clock=clock: replace(_ticket("buy", 2.0), created_at=clock[0])),
               patch("grande_alpha.execution.session_runtime.NIGHT_ORDER_END_SECONDS", 1.0),
@@ -640,7 +645,10 @@ def _check_resting(directory: Path) -> None:
             server.phones.append(phone)
             phone.until(lambda server=server: server.resting(), f"No night order rests: {phone.status().get('last_cycle')}")
             time.sleep(.3)
-            phone.kill(at_once=lambda server=server, cancelling=cancelling: setattr(server, "cancelling", cancelling))
+            def meanwhile(server=server, cancelling=cancelling) -> None:
+                server.cancelling, server.listed = cancelling, cancelling != "unlisted"
+
+            phone.kill(at_once=meanwhile)
             server.cancels.clear()
             if how == "go":
                 require(not phone.go_on(), "It did not go on")
@@ -651,7 +659,11 @@ def _check_resting(directory: Path) -> None:
                 with contextlib.closing(sqlite3.connect(phone.directory / "grande_alpha.db")) as db, db:
                     db.execute("UPDATE worker_control SET running=0, generation=generation+1")
                 told = phone.go_on()
-                require(told == "nothing to continue" and not server.resting() and server.cancels, f"After STOP it still rests: {told}")
+                if cancelling == "unlisted":
+                    require(phone.call and phone.call["title"] == "Night order may be open" and not phone.call["quiet"],
+                            f"An order that may rest and cannot be found is told as {told}: {phone.call}")
+                    continue
+                require(told == "nothing to continue" and not server.resting() and server.cancels, f"{name}: it still rests: {told}")
                 continue
             with patch("grande_alpha.interfaces.phone._elapsed", lambda: 1.0):
                 told = phone.go_on()

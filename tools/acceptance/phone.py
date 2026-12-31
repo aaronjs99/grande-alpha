@@ -300,6 +300,7 @@ def _check_night_alarms(app: PhoneApp, shell: _Shell, status) -> None:
     refused, held = {"status": "RISK_BLOCKED", "reasons": ["TQQQ: The broker refused it"]}, ["0.328200 TQQQ"]
     kept = {"status": "WAITING_ON_ORDER", "reasons": ["NIGHT_ORDER_STAYS_OPEN"]}
     waiting, stopped = {"slow": True, "status": "WAITING_ON_ORDER"}, {"running": False, "phase": "Stopped"}
+    unnumbered = {"night_open": True, "order_unresolved": True, "held": []}
     elsewhere = {"night_order": {"text": "buy 3 SQQQ at $17.70", "until": "2026-12-30T01:00:00+00:00"}, "order_unresolved": True, "order_open": True}
     with (patch.object(app.client, "request") as answer, patch("grande_alpha.interfaces.phone._elapsed", lambda: minute * 60),
           patch("grande_alpha.execution.day_records.utc_now", now),
@@ -330,6 +331,12 @@ def _check_night_alarms(app: PhoneApp, shell: _Shell, status) -> None:
                 # A night order that Robinhood keeps open by day is no order that waits for a yes: also now it rings after ten minutes, and once.
                 (516, 514.9, checked(516, **kept), "", [], "Live, order open | Since"), (521, 514.9, checked(521, **kept), "", [], "Live, order open | Since"),
                 (526.1, 514.9, checked(526.1, **kept), "", ["Night order may be open"], "Live, order open | Since"), (530, 514.9, checked(530, **kept), "", [], "Live, order open | Since"),
+                # A night order without a number after STOP: the day does not name it, and it may rest all the same. One that
+                # waits for the owner's yes is not at the market.
+                (531, None, checked(531), "", [], "Live, watching |"), (532, None, checked(532, **stopped) | unnumbered, "", [], ""),
+                (542.1, None, checked(542.1, **stopped) | unnumbered, "", ["Night order may be open"], ""), (543, None, checked(543), "", [], "Live, watching |"),
+                (544, None, checked(544, **stopped) | unnumbered | {"order_look": "WAITING_FOR_YES"}, "", [], ""),
+                (555, None, checked(555, **stopped) | unnumbered | {"order_look": "WAITING_FOR_YES"}, "", [], ""),
                 # A new night begins at the close, and on the eve of New Year's Day the market closes: now everything rings as by day.
                 (899.95, None, checked(899.95), "", [], "Live, watching |"), (900.03, None, checked(900.03, **order(900.02, "buy")), "", [], "Live, watching |"),
                 (4019, None, checked(4019), "Restricted", [], "Live, watching |"),

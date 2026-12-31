@@ -3,6 +3,7 @@
 ## 0.31.0 - 2026-12-30
 
 **Review and approve your live setup again after this update.** An earlier approval covers only the day.
+Until then Home says **Trades by day only**.
 
 **GRANDE trades at night too**, in Robinhood's 24 Hour Market from Sunday 8 PM to Friday 8 PM in New York. This is on by default;
 **Trade at night** in **Limits** turns it off. [How it works](docs/USER_GUIDE.md#at-night)

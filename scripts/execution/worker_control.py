@@ -66,7 +66,8 @@ def left_behind(connection: sqlite3.Connection, besides: str = "") -> dict[str, 
         # It may fill until then, although nothing manages it.
         "night_order": {"text": waiting[0].text, "until": waiting[0].until.isoformat(),
                         "asked": waiting[0].asked_at and waiting[0].asked_at.isoformat()} if waiting else None,
-        "night_open": bool(waiting) or any(order.order_id is None for order in nights),
+        # An order of the night that may still fill, also one without a number. `night_order` names only one with a number.
+        "night_open": any(order.until > now for order in nights),
         "order_open": answered,  # Robinhood had answered: it only has not ended yet.
         "order_over": answered and not waiting and len(nights) == len(rows),  # Its time has run out; whether it filled is not known.
         "order_elsewhere": bool(accounts and reviewed and reviewed[0] and reviewed[0] not in accounts),

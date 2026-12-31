@@ -38,6 +38,9 @@ const endings = () => accounts.map(({ masked }) => masked.slice(-4));
 /** Only a review finds out whether it is a cash account. */
 const named = ending => `${ending}${status.account_masked?.endsWith(ending) ? ", cash account" : ""}`;
 const chosenFunds = () => Object.keys(FUNDS).filter(entry);
+/** A rule is saved that could be approved again, also while the night that a newer version adds still has to be saved. Only a saved
+    setup has amounts. Where the saved rule has to be replaced anyway, the choice of another one is kept as before the first save. */
+const stored = () => setup.ready || !!setup.document.scope.max_order_usd && !!current("f");
 /** The five amounts, only while they do not contradict each other. */
 function amounts() {
   const values = Object.fromEntries(AMOUNTS.map(key => [key, amount(entry(key))]));
@@ -102,8 +105,9 @@ DIALOGS.change = () => ({ title: "Change limits?", text: `This stops trading.${t
 /** What frames a step. When everything was saved once, each change is saved by itself; until then it leads to the next step. `need` holds it up. */
 function stepOf(id, need) {
   const at = STEPS.findIndex(([name]) => name === id), next = at >= 0 && STEPS[at + 1];
-  return { title: at < 0 ? "Fine limits" : STEPS[at][1], step: at >= 0 && !setup.ready && [at + 1, STEPS.length],
-    foot: setup.ready || need ? button("save", setup.ready ? "Save" : "Next", "filled", { need }) : next ? link(`limits/${next[0]}`, "Next", "filled") : link("limits", "Done", "filled") };
+  const saves = setup.ready || id === "rule" && stored();  // The rule is only tried until it is saved, so its own button has to save it.
+  return { title: at < 0 ? "Fine limits" : STEPS[at][1], step: at >= 0 && !saves && [at + 1, STEPS.length],
+    foot: saves || need ? button("save", saves ? "Save" : "Next", "filled", { need }) : next ? link(`limits/${next[0]}`, "Next", "filled") : link("limits", "Done", "filled") };
 }
 const stepPage = (id, body) => () => live() || stuck() || !setup ? PAGES.limits() : { ...stepOf(id), beside: "limits", loose: /^(funds|amounts)$/.test(id), body: body() };
 const plain = value => typeof value === "number" ? value.toLocaleString("en-US", { maximumFractionDigits: 8 }) : value;  // Not what is being typed.

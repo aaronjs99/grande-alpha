@@ -148,7 +148,7 @@ const soon = () => { framed = framed || requestAnimationFrame(() => { framed = 0
 /** Another page was opened: what the last one knew may have changed. Once a setup is saved, trying a rule without Save chooses nothing; only what
     was refused with something else of that setup waits for the correction. */
 function forgetLook() {
-  const tried = shown === "limits/rule" && setup?.ready && refusal?.typed !== typedNow();
+  const tried = shown === "limits/rule" && setup && stored() && refusal?.typed !== typedNow();
   look = {};
   untype();
   for (const id in form) if (id.startsWith("look-") || tried && /^f-(rule|now)/.test(id)) delete form[id];

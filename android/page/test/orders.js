@@ -146,6 +146,19 @@ test("an approval of an older version trades by day only", async open => {
   }
 });
 
+test("a session of an older approval says on Home that it stays out of the night, and leads to approving again", async open => {
+  for (const [version, there] of [[2, 1], [3, 0]]) {
+    const app = await open("holding");
+    await app.until("The setup is not there", () => setup);
+    await app.read(`setup.document.schema_version = ${version}; draw()`);
+    assert.equal(await app.count('#page a[href="#limits?change"]:has-text("Trades by day only")'), there);
+    if (there) {
+      await app.tap('#page a[href="#limits?change"]');
+      await app.has("#dialog", "This stops trading.");
+    }
+  }
+});
+
 /** What a check can say of such an order, at once and after a while, live and stopped, with a holding and without one. */
 function variations(scene) {
   const found = [], start = GrandeHost.asked;

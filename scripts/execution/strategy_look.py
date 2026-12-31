@@ -180,9 +180,9 @@ def costs(profile: StrategyProfile, start: tuple[datetime, list[preview.Check] |
     now, and `wanted` whether its owner chose that: a rule for the day alone switches the night off without a choice of his."""
     found, misses, works = [], choices.CHOICES[profile.name].misses, night_works(symbols, profile)
     if night and not (works and wanted):
-        found.append("The night goes off." if works or profile.name == "cash" else "Day only. The night goes off.")
+        found.append("Turns off night trading." if works or profile.name == "cash" else "Day only. Turns off night trading.")
     elif works and wanted and not night:
-        found.append("The night goes on.")
+        found.append("Turns on night trading.")
     if misses is not None:
         begins = start[0]
         latest = session_bounds(begins, "regular_hours")[0] + timedelta(minutes=misses)

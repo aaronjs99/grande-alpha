@@ -336,7 +336,9 @@ class _Watch(threading.Thread):
         told = self.app.moment(status, day=day)["told"]
         order, bar = told["night_order"], told["bar"]
         # The status knows it also of another account than that of the day. Where neither can be read, nobody knows, and that ends no count.
-        open_order = status.get("night_order") or order and order["state"] != "waiting"
+        # Without a session, also one without a number, which the day does not name. What waits for his yes is not at the market.
+        unnamed = status.get("night_open") is True and not status.get("running") and status.get("order_look") != "WAITING_FOR_YES"
+        open_order = status.get("night_order") or order and order["state"] != "waiting" or unnamed
         if open_order or not day["unread"]:
             self.trouble("cancel", NOT_CANCELLED if open_order else None, minutes=10)
         if not day["unread"]:
@@ -686,7 +688,7 @@ class PhoneApp:
             self._end_night_order()  # Android may have ended the app while it was being cancelled.
             left = disconnected_worker_status(self.directory)
             return {"continued": False} | ({"call": {"title": "Night order may be open", "text": for_phone(leftover_text(left)),
-                                                     "quiet": False, "again": 0}} if left.get("night_order") else {})
+                                                     "quiet": False, "again": 0}} if left.get("night_open") else {})
         self.continued, self.began_at = self._last_check()
         try:
             if ended_by_owner:
@@ -711,7 +713,7 @@ class PhoneApp:
     def _end_night_order(self) -> None:
         """Have a night order cancelled that nobody watches, as STOP would. Where that fails, the call names it."""
         try:
-            if disconnected_worker_status(self.directory).get("night_order"):
+            if disconnected_worker_status(self.directory).get("night_open"):
                 asyncio.run(end_night_orders(self.directory))
         except Exception:
             logging.exception("The night order could not be cancelled")
