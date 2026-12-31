@@ -53,7 +53,7 @@ Until then Home says **Trades by day only**.
 - Before **Stop and exit** and **Withdraw** the page says what that ends and whether an order stays open at Robinhood.
 - You can look up the orders of earlier days. Each sale shows what it brought after costs.
 - In the night market only what cannot wait rings.
-- The sign-in through a PC, a session and real orders have worked on a real phone, the orders with version 0.30.2.
+- The sign-in through a PC works on a real phone. Orders with this version have not been tried with Robinhood.
 
 **Also on the desktop**
 

@@ -516,7 +516,7 @@ Robinhood or a professional. Its confirmations and tax forms count, not GRANDE's
 | Trading at night | Implemented, tested with a simulated broker | A real night order and its cancellation. Past prices showed no extra gain |
 | Recorded orders, partial fills, uncertain orders and recovery | Implemented, tested with a simulated broker | The real answers of Robinhood |
 | Daily loss limit and recovery | Implemented | Changes in the account from outside |
-| Android app with the same worker and alarms | Implemented. The sign-in through a PC, a session and real orders worked on a real phone | A session over several days |
+| Android app with the same worker and alarms | Implemented. The sign-in through a PC works on a real phone. Real orders were placed with 0.30.2, whose answers it did not understand | A session over several days |
 | Trade history from GRANDE's fills or Robinhood files | Implemented, read only | A real file with splits and transfers |
 | Play money, comparison and the AI connection | Implemented, research only | No advantage shown |
 | Daily trend study and decision log (command line) | Implemented, research only | A real Yahoo download or your own prices, and enough decisions |
