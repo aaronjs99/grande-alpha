@@ -1,5 +1,5 @@
 // The page of the phone app in a real browser, with the made-up engine. Build it first: python3 build.py, then node test/page.js [part of a test's name].
-// Needs Playwright with Chromium, and Python for judge.py and oldest.py. scenes.js looks at every situation, watch.js at what a session waits for; walks.js, setup.js and orders.js use the page as its owner does.
+// Needs Playwright with Chromium, and Python for judge.py and oldest.py. scenes.js looks at every situation, watch.js at what a session waits for, strategy.js at the page Strategy; walks.js, setup.js and orders.js use the page as its owner does.
 const assert = require("node:assert/strict"), path = require("node:path"), { execFile } = require("node:child_process"), { pathToFileURL } = require("node:url"), { promisify } = require("node:util");
 const { chromium } = require("playwright");
 
@@ -43,8 +43,7 @@ function between() {
 }
 
 /** Where each situation of the demo begins, if not at Home, and what must have come by then. */
-const BEGINS = { ...Object.fromEntries(["strategy", "savedrule", "ownvalues", "breakout", "norecord", "computing", "liverule"].map(scene => [scene, "limits/rule"])), speed: "practice/rule", bend: "practice/rule",
-  paper: "practice", paperrule: "practice", paperend: "practice", setup: "limits", outdated: "limits", paperonly: "limits", review: "limits", running: "limits", firstbuy: "activity/results",
+const BEGINS = { paper: "practice", paperrule: "practice", paperend: "practice", setup: "limits", outdated: "limits", paperonly: "limits", review: "limits", running: "limits", strategy: "limits/rule", savedrule: "limits/rule", ownvalues: "limits/rule", norecord: "limits/rule", computing: "limits/rule", liverule: "limits/rule", speed: "practice/rule", breakout: ["limits/rule", () => stage("f").spot], bend: ["practice/rule", () => stage("paper").spot], firstbuy: "activity/results",
   approve: ["limits/approve", () => review], restricted: ["limits/approve", () => review], results: ["activity/results", () => reports.month?.totals?.qqq_pnl != null], signin: ["limits/connect", () => sentLink], approved: ["home", () => told.live], stopfailed: ["home", () => failed] };
 
 /** Opens a situation. What comes back are short ways to look at the page and to use it: `tap` waits until a button is ready, `press`
@@ -151,5 +150,6 @@ require("./walks.js");
 require("./setup.js");
 require("./orders.js");
 require("./watch.js");
+require("./strategy.js");
 require("./scenes.js");
 main();

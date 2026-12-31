@@ -126,8 +126,8 @@ class _EngineFixture:
         self.earnings = SimpleNamespace(events_for_symbols=lambda _symbols: list(events))
         self.start(strategy)
 
-    def start(self, strategy=None) -> None:
-        """A new approved session on the same account and records."""
+    def start(self, strategy=None, *, continues: bool = False) -> None:
+        """A new approved session on the same account and records, or the same one in a new process."""
         from grande_alpha.data.earnings import LIMITS
         from grande_alpha.data.live_data import LiveDataService
         from grande_alpha.execution.mixed_engine import MixedExecutionEngine
@@ -135,11 +135,15 @@ class _EngineFixture:
 
         scope, thresholds, policy = self.scope, dict.fromkeys(LIMITS, 10), AllocationPolicy(min_regime_confidence=self.confidence)
         options = {"strategy": strategy} if strategy else {}
+        before = self.engine if continues else None
         self.source = LiveDataService(self.directory / "market.db", self.broker, self.earnings, scope, policy, thresholds,
                                       blind_minutes=lambda: self.ledger.blind_minutes(scope.account_number), **options)
         self.engine = MixedExecutionEngine(self.broker, self.ledger, self.audit, scope, policy, thresholds,
                                            eligibility=self.broker.eligibility, authorization_gate=lambda _digest: True, **options)
-        self.engine.arm()
+        if before is None:
+            return self.engine.arm()
+        self.ledger.release_lease(scope.account_number, before._lease_owner)  # It runs out by itself.
+        self.engine.recover(before.authority_id)
 
     def close(self) -> None:
         self.source.close()
@@ -471,8 +475,10 @@ async def _engine_open_order(directory: Path, clock: list) -> None:
             desk.broker.orders = []
         await desk.cycle("SETTLING", "An order that the broker does not list yet ended the session")
         desk.advance(minutes=10)
-        require("Resolve the order" in await desk.stops("An order that the broker never listed was waited for"), "The way out is not named")
+        told = await desk.cycle("SETTLING", "An order that the broker never listed ended the session")
+        require(told["reasons"] == ["ORDER_NOT_LISTED"] and desk.engine.authority_id, f"After ten minutes the owner is told {told}")
         # Only an order that is still missing a day later can be recorded as absent, and then trading goes on.
+        desk.engine.stop()
         control = WorkerControlStore(directory / "foreign" / "grande_alpha.db")
         control.review(account="FIXTURE-1234", scope_digest="fixture", candidate_path="fixture", authorization_path="fixture",
                        earnings_database="fixture", poll_seconds=5)
@@ -990,7 +996,10 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
             require(("DAILY_LOSS_STOP" in str(blocked["reasons"])) is (name == "loss"), f"A {name} quote was named wrongly: {blocked}")
             desk.broker.prices["TQQQ"], desk.broker.lags["TQQQ"] = usable, .02
             await desk.cycle(after, f"The daily loss stop misread a {name} quote")
-            if name == "loss":  # The stop of the day outlives a cleared pause, and an open pause outlives the day.
+            if name == "loss":  # The stop of the day outlives a cleared pause, and an open pause outlives the day. Both outlive the process.
+                desk.start(continues=True)
+                desk.trend(.006)
+                await desk.cycle("RISK_BLOCKED", "A continued session bought again after the loss stop")
                 desk.audit.acknowledge_loss_recovery("FIXTURE-1234", observed_at=clock[0])
                 await desk.cycle("RISK_BLOCKED", "Clearing the pause ended the stop of the same day")
                 with desk.audit.transaction() as db:
@@ -998,6 +1007,9 @@ async def _engine_interruptions(directory: Path, clock: list) -> None:
                 desk.advance(days=1)
                 desk.trend(.006)
                 await desk.cycle("RISK_BLOCKED", "The pause after a loss stop ended with its day")
+                desk.start(continues=True)
+                desk.trend(.006)
+                await desk.cycle("RISK_BLOCKED", "A continued session cleared the pause after a loss stop")
                 desk.audit.acknowledge_loss_recovery("FIXTURE-1234", observed_at=clock[0])
                 await desk.cycle("RESPONSE_RECORDED", "Buying stayed off after the pause was cleared")
         finally:

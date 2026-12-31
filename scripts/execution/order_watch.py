@@ -43,11 +43,12 @@ class OrderWatch:
         since = utc_now()-NIGHT_LAG_GRACE
         return [order for order in self.ledger.night_orders(self.account, since) if order.ended_at and order.ended_at >= since]
 
-    async def settle(self) -> None:
+    async def settle(self) -> list[BrokerOrder]:
         """Ask for the end of a night order when that is due, then read how it, or an open order of the day, stands."""
         if self.strays or self.ledger.unresolved(self.account):
             await self._cancel_when_due()
-            await self.read()
+            return await self.read()
+        return []
 
     async def read(self) -> list[BrokerOrder]:
         """The broker's order list, with the state of ours recorded, and what should be over by now asked to end."""

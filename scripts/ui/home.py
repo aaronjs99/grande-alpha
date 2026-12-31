@@ -75,6 +75,9 @@ def held_rows(told: dict, day: dict, now: datetime, *, playing: bool) -> list[di
         return [_held_row(item, rests.get(item["symbol"]), sale, now) for item in held if item["symbol"] not in (differs or "")]
     if told["held"] or told["held"] is None or held is None:
         return [] if differs else [{"sign": "question", "title": told["held"] or "Holdings not known"}]
+    if told["holding"] != NOTHING:  # An order's end is not known. Its own row says so, else this one does.
+        waits = any(order["state"] in {"open", "over", "unknown"} for order in day["orders"])
+        return [] if waits else [{"sign": "question", "title": told["holding"]}]
     signal = "" if told["key"] == "settling" else told["signal"].split(". ")[0]
     why = ("Play money runs" if playing else signal or ("" if loud else told["words"]) if told["live"] else
            ("Not trading" if day["account"] else "Not trading yet") if told["free"] else "")

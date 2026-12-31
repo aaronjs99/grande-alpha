@@ -10,6 +10,7 @@ class Shell(private val context: Context) {
     fun show(title: String, text: String, live: Boolean) = EngineService.show(context, EngineService.Line(title, text, live))
     fun rest() = EngineService.rest(context)
     fun alert(title: String, text: String, quiet: Boolean) = EngineService.alert(context, title, text, quiet)
+    fun notice(title: String, text: String) = EngineService.notice(context, title, text)
     /** The setting of Android that no live session may run under, told to the owner; empty without one. */
     fun hindrance(): String = when {
         EngineService.restricted(context) -> "Android's battery setting for GRANDE Alpha is Restricted. That stops its checks. Choose another one."

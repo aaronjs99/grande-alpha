@@ -14,17 +14,10 @@ from grande_alpha.data.earnings import _number, _time, screen
 from grande_alpha.data.earnings import template as earnings_template
 from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.policy import EASTERN
-from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, StrategyProfile, parse_strategy
+from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, parse_strategy
 from grande_alpha.strategy.stream import FUNDS
 
 ETFS = frozenset(FUNDS.values())
-# Shown before each live approval of stocks; see STOCK_RESEARCH, 2026-12-26, in docs/historical.
-STOCK_EVIDENCE = ("GRANDE buys a stock only after you enter its earnings report. A test on seven years of reports, "
-                  "with far fewer price checks than GRANDE makes, showed no clear advantage of that rule over an "
-                  "index fund.")
-NIGHT_EVIDENCE = ("GRANDE trades day and night. At night it orders whole shares at a fixed price, and past prices showed no extra gain. "
-                  "Day and night share the money and the daily limits, which begin anew at 8 PM New York time. If GRANDE is cut off, "
-                  "a night order can stay open until then.")
 # A holding worth this much or less may be too small to sell, so it counts as flat.
 RESIDUE_USD = .01
 # Longest a position is held without usable market data, in regular-session minutes.
@@ -53,15 +46,6 @@ def symbols_without_data(payload: dict[str, Any]) -> set[str]:
     listed, market = payload.get("data_unavailable"), payload.get("market")
     no_regime = isinstance(market, dict) and market.get("regime") == "unavailable"
     return (set(listed) if isinstance(listed, dict) else set()) | (ETFS if no_regime else set())
-
-
-def approval_evidence(symbols, strategy: StrategyProfile = DEFAULT_LIVE_STRATEGY, *, night: bool = False) -> str:
-    """What past prices say about the rules that may trade these symbols, and what the owner approves with the night."""
-    symbols = set(symbols)
-    parts = [strategy.evidence] if symbols & ETFS else []
-    parts += [STOCK_EVIDENCE] if symbols - ETFS - {"QQQ"} else []
-    parts += [NIGHT_EVIDENCE] if night else []
-    return " ".join([*parts, "Every order costs money. Use only money you can afford to lose."])
 
 
 def blind_hold_limit(payload: dict[str, Any], symbol: str, minutes: float) -> int:
@@ -101,6 +85,11 @@ class AllocationPolicy:
                 raise ValueError(f"{item.name} must be at most one")
         if self.volatility_floor > self.max_daily_volatility:
             raise ValueError("Volatility floor exceeds maximum")
+
+    @property
+    def fund_fraction(self) -> float:
+        """The largest part of an account that goes into its funds."""
+        return min(self.max_etf_fraction, self.max_invested_fraction, self.max_gross_leverage_proxy / 3)
 
 
 def template() -> dict[str, Any]:

@@ -42,7 +42,8 @@ properties the file stays unsigned:
     ./gradlew assembleRelease
     adb install -r build/outputs/apk/release/grande-alpha-release.apk
 
-An update ends a running session: choose **Stop and exit** in the app first. Signing in to Robinhood
+An update ends the app. A live session goes on by itself afterwards, unless the update changes the trading rule: then it calls
+you, and nothing manages your holdings until you approve again. Signing in to Robinhood
 [needs a PC](../docs/USER_GUIDE.md#on-an-android-phone).
 
 Keep the key: Android accepts an update only with the same one. An app signed with another key, such as a debug build, must be

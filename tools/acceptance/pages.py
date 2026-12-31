@@ -733,6 +733,8 @@ async def _check_waits(directory: Path) -> None:
             require(not waits.isVisible() and (name.startswith("a loss") or "Right now it waits for no price." in _words(about)), f"Beside {name} Home says {waits.accessibleName()!r}")
     require([figure("move", value, way) for value, way in ((.003, 1), (.0030001, 1), (.0029999, -1), (-.0030001, -1), (0, 1), (-1e-9, 1))]
             == ["+0.30%", "+0.31%", "+0.29%", "−0.31%", "0.00%", "0.00%"], "A move is rounded the wrong way")
+    require([figure("price", value, way) for value, way in ((611.176, -1), (611.184, 1), (611.18, -1), (611.18, 1))] == ["$611.17", "$611.19", "$611.18", "$611.18"],
+            "A price that is not reached looks reached")
     for value in (-1, 1):  # However far QQQ is, its light stays on the line.
         told = _seen(waiting(gauge=MOVE | {"value": value}), bare)["told"]["watch"]
         require(scale(told)[0] in (2, 98), f"The light leaves the line at {scale(told)[0]}")

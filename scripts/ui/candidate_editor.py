@@ -289,12 +289,12 @@ class CandidateEditor(PictureWindow):
         self._fields["strategy"] = "Strategy", form, picker
 
     def choose_strategy(self) -> None:
-        """On the page Strategy, for the funds and the night that stand in this form."""
-        rule, document = self.strategy.profile, copy.deepcopy(self.original)
-        document["scope"]["allowed_symbols"] = self._symbols()
-        if rule:
-            document["strategy"] = rule.as_dict()
-        self.owner.open_live_strategy(rule, self.strategy.set_profile, "Done", document, empty=self.strategy.empty, asker=self, night=self._at_night)
+        """On the page Strategy, for what stands in this form. What cannot be read there counts as missing."""
+        form = copy.deepcopy(self.original)
+        form["scope"] |= {"allowed_symbols": self._symbols()} | {key: self._entered(key) for key in AMOUNT_PRESETS[0]}
+        with suppress(ValueError):
+            form["allocation_policy"] = {key: _numeric(field.text(), key) for key, field in self.policy_inputs.items()}
+        self.owner.open_live_strategy(self.strategy.profile, self.strategy.set_profile, "Done", self.original, form=form, empty=self.strategy.empty, asker=self, night=self._at_night)
 
     def _add_presets(self, form) -> None:
         """Amounts that fit each other. None of them is chosen for the owner."""

@@ -51,8 +51,8 @@ from grande_alpha.strategy.mixed_portfolio import (
     MAX_WARMING_HOLD_MINUTES,
     RESIDUE_USD,
     AllocationPolicy,
-    approval_evidence,
 )
+from grande_alpha.strategy.past_years import CHANGED, LINES, approval_evidence, past
 from grande_alpha.strategy.registry import (
     DEFAULT_LIVE_STRATEGY,
     OUTDATED,
@@ -107,7 +107,7 @@ def behaviour(name: str) -> dict:
         return {"points": points(profile), "refusal": refusal(check_live_rule, profile)}
     bars = {step: strategy_profile(name, interval_seconds=step) for step in profile.rule.intervals}
     wide = {step: strategy_profile(name, interval_seconds=step, opening_range_minutes=120) for step in bars if "opening_range_minutes" in profile.rule.parameters}
-    return {"points": points(profile), "evidence": evidence(profile), "warmup": max(30, profile.warmup_minutes), "day_only": night_refusal(ETFS, profile),
+    return {"points": points(profile), "evidence": evidence(profile), "untried": past(profile, {"TQQQ"}), "warmup": max(30, profile.warmup_minutes), "day_only": night_refusal(ETFS, profile),
             "poll": {step: refusal(bar.check_poll, 1e3) for step, bar in bars.items()}, "range": {step: refusal(check_live_rule, bar) for step, bar in wide.items()},
             "early": told(profile, TAPE[:DAY], {}), "late": told(profile, TAPE[LATE:DAY], {})[-1][1:], "kept": told(profile, TAPE[LATE:DAY], {"TQQQ": 0})[-1][2]}
 
@@ -124,7 +124,8 @@ def answers() -> str:
         positions, found = [*map(list, itertools.product(*steps)), *KEPT.get(name, [])], []
         for start in range(0, len(positions), MAX_POSITIONS):
             found += look(directory, name, day, mode, positions[start:start + MAX_POSITIONS], document=candidate_template())["positions"]
-        return {json.dumps(position["values"], separators=(",", ":")): position for position in found}
+        # The key as JSON.stringify writes it in the page: 2 and not 2.0. What a choice costs names times of this computer; the demo tells those of the phone.
+        return {json.dumps([int(value) if value == int(value) else value for value in position["values"]], separators=(",", ":")): {key: value for key, value in position.items() if key != "cost"} for position in found}
 
     with TemporaryDirectory() as folder, patch("grande_alpha.execution.strategy_look.utc_now", lambda: MONDAY):
         directory = Path(folder)
@@ -144,6 +145,7 @@ def answers() -> str:
 
 def rehearsal() -> dict:
     own, *others = rules(first_candidate())
+    untested = evidence(strategy_profile("opening_breakout", opening_range_minutes=60))
     example = example_candidate()
     example["scope"]["starts_at"] = None  # The demo has a clock of its own, and the page stays the same whenever it is built.
     return {"version": __version__, "checks": CHECKS, "reasons": REASONS, "order_states": ORDER_STATES, "lasting": sorted(LASTING), "alone": ALONE, "asking": ASKING, "unresolved": UNRESOLVED, "unsettled": UNSETTLED, "left_open": LEFT_OPEN, "run_out": RUN_OUT,
@@ -152,7 +154,8 @@ def rehearsal() -> dict:
                 "available", (0, running), absent=absent) for absent in (False, True) for running in (False, True)}},
             "rules": [own, *(rule | behaviour(rule["profile"]["name"]) | {"misses": CHOICES[rule["profile"]["name"]].misses} for rule in others)], "outdated": OUTDATED,
             "order": ORDER, "answers": answers(),
-            "untested": evidence(strategy_profile("opening_breakout", opening_range_minutes=60)),
+            # What an approval says of changed settings, by the line below their picture.
+            "changed": {line: [text.replace(CHANGED[None], CHANGED[reading]) for text in untested] for reading, line in LINES.items()},
             "stale": LiveDataService._rule_state(None, None, None, None, set()), "blind": [MAX_BLIND_HOLD_MINUTES, MAX_WARMING_HOLD_MINUTES],
             "template": candidate_template(), "example": example, "presets": AMOUNT_PRESETS, "fields": SESSION_FIELDS, "bounds": BOUNDS | {"usd": USD, "other": OTHER},
             "prices": {name: [round(quotes[name].mid, 3) for _, quotes in TAPE[PART - 1::PART]] for name in FUNDS.values()}}

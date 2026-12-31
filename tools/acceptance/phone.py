@@ -59,6 +59,7 @@ class _Shell:
 
     def __init__(self) -> None:
         self.services, self.shown, self.alerts, self.text, self.secrets, self.hindered = 0, [], [], "", {}, ""
+        self.notices: list[tuple[str, str]] = []
 
     def serve(self) -> None:
         self.services += 1
@@ -72,6 +73,9 @@ class _Shell:
     def alert(self, title: str, text: str, quiet: bool) -> None:
         self.alerts.append(f"quiet {title}" if quiet else title)
         self.text = text
+
+    def notice(self, title: str, text: str) -> None:
+        self.notices.append((title, text))
 
     def hindrance(self) -> str:
         return self.hindered
@@ -136,11 +140,11 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
           patch("grande_alpha.execution.day_records.utc_now", lambda: now(UTC))):
         watch = _Watch(app, None)
         for minute, answered, told, line in (
-                (0, status(0), [], "LIVE Live, watching | Checked"), (1, status(1, **order), ["Order sent"], "Live, watching |"),
+                (0, status(0), [], "LIVE Live, watching | Checked"), (1, status(1, **order), [], "Live, watching |"),
                 (2, status(2, **order), [], "Live, watching |"),
                 (3, status(3, **refused), ["Order refused"], "LIVE Live, order refused | Asks again"), (3.4, status(3.4, status="HOLDING_WITHOUT_DATA"), [], "Live, watching |"),
                 (3.6, status(3.6), [], "Live, watching |"), (4, status(4, **refused), [], "order refused"),
-                (4.5, status(4.5, order={"text": "sell TQQQ, about $10", "at": moment(4.5)}), ["Order sent"], "Live, watching |"),
+                (4.5, status(4.5, order={"text": "sell TQQQ, about $10", "at": moment(4.5)}), [], "Live, watching |"),
                 (5, status(5, status="READ_UNAVAILABLE", unread_since=moment(-1)), ["Robinhood is silent"], "Live, no answer | Since"),
                 (6, status(6, slow=True), [], "Live, clock is slow | Nothing trades"), (8, status(8, slow=True), ["Phone clock is slow"], "Live, clock is slow |"),
                 (9, status(9, status="WAITING_ON_ORDER"), [], "Live, order open |"),
@@ -171,12 +175,12 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
                 (1505, status(1505, running=False) | {"order_unresolved": True}, [], "One order has no answer | GRANDE looks for it when it runs again\n"),
                 (1506, status(1506, running=False) | {"order_unresolved": True, "order_unclear": True}, [], "One order has no answer | Look for it in the Robinhood app"),
                 (1506, status(1506, running=False) | {"research": paper()["research"]}, [], "\nPlay money | 6 min left\n"),
-                # An order is told as sent once Robinhood has it: not while its fate is unknown, while it waits for the owner's yes, or if it never arrived.
+                # That an order went out is no news. What it bought or sold is, once that is known.
                 (1507, status(1507, status="SETTLING", **sending), [], "Live, checking an order |"), (1507.1, status(1507.1, status="WAITING_FOR_YES", **sending), [], "Live, needs your yes |"),
                 (1508.2, status(1508.2, status="WAITING_FOR_YES", **sending, holdings={"TQQQ": .3282}), ["Robinhood wants your yes"], "Live, needs your yes | In the Robinhood app"),
                 (1508.4, status(1508.4, status="READ_UNAVAILABLE", unread_since=moment(1508.4), wants_yes=True, **sending), [], "Live, needs your yes |"),
                 (1508.6, status(1508.6, status="WAITING_FOR_YES", **sending), [], "Live, needs your yes |"), (1508.7, status(1508.7, **sending), [], "Live, watching |"),
-                (1508.8, status(1508.8, order=sending["order"] | {"taken": True}), ["Order sent"], "Live, watching |"),
+                (1508.8, status(1508.8, order=sending["order"] | {"taken": True}), [], "Live, watching |"),
                 (1509, status(1509, status="WAITING_TO_RETRY", failed=failed(2)), [], "Live, watching |"),
                 (1510, status(1510, status="WAITING_TO_RETRY", failed=failed(3)), ["Robinhood takes no orders"], "Live, orders fail |")):
             answer.side_effect = [answered]
@@ -186,6 +190,7 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
                     f"Minute {minute}: the owner would hear {shell.alerts} instead of {told}, and read {shell.shown[-1]}")
             require("Robinhood wants your yes" not in told or "0.3282 TQQQ cannot be sold" in shell.text, f"The alarm hides what cannot be sold: {shell.text}")
         _check_night_alarms(app, shell, status)
+        _check_told_orders(app, shell, status)
         with patch.multiple("grande_alpha.interfaces.phone", open_records=lambda _directory: contextlib.nullcontext(), loss_stop=lambda *_: None,
                             read_day=lambda _directory: blank_day() | {"approval": {"starts_at": None, "expires_at": moment(1530)}}):
             for minute in (1510, 1515):
@@ -193,10 +198,10 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
                 watch.look()
         require("The approval may end before TQQQ is sold" in shell.text, f"The owner hears of a sale after the approval: {shell.text}")
         # What the engine says for a PC is said for a phone, in the alarm and to the page.
-        account = SimpleNamespace(_unlisted=None, scope=SimpleNamespace(account_number="TEST-1"), ledger=SimpleNamespace(
+        account = SimpleNamespace(scope=SimpleNamespace(account_number="TEST-1"), ledger=SimpleNamespace(
             unresolved=lambda _account: [{"ref": "1", "order_id": None, "state": "unknown"}], bound_order_ids=lambda _account: set()))
         try:
-            MixedExecutionEngine._require_no_open_order(account, [])
+            asyncio.run(MixedExecutionEngine._require_no_open_order(account, []))
         except RuntimeError as error:
             unsettled = error
         for error, needed in ((unsettled, "Choose Resolve the order"), (BrokerError("x"), "sign in again with Connect"),
@@ -224,24 +229,6 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
         watch.look()
         require(shell.alerts == ["Android holds GRANDE back"], f"Android's setting was not told: {shell.alerts}")
         shell.hindered = ""
-        with patch.object(app, "app_day", return_value={"orders": [
-                {"at": moment(at), "side": "sell", "symbol": "TQQQ", "dollars": 10, "state": state}
-                for at, state in ((1, "filled"), (2, "absent"), (3, "unknown"), (1507, "open"), (1508, "filled"))], "loss": None}):
-            watch = _Watch(app, None)
-            watch.known -= {moment(at) for at in (2, 3, 1508)}
-            for at in (1508, 1508, 1499):  # The last one was sent after the phone's clock had been set back.
-                watch.tell_orders({"at": moment(at), "text": "sell"})
-            require(shell.alerts[1:] == ["Order sent"] * 2, f"Two new orders were told as {shell.alerts[1:]}")
-            watch.known = {moment(1)}
-            watch.tell_orders({"at": moment(1508), "text": ""})
-        require(shell.alerts[3:] == ["2 orders sent"], f"Two orders between two looks were told as {shell.alerts[3:]}")
-        # Of an order whose answer was lost nobody knows whether it was ever there.
-        for lost, heading, text in (([1508], "Order without an answer", "Sell TQQQ, about $10.00, no answer. Look for it in the Robinhood app."),
-                                    ([1507, 1508], "2 orders sent", "Sell TQQQ, about $10.00; sell TQQQ, about $10.00, no answer. Look for it in the Robinhood app.")):
-            watch.known.clear()
-            with patch.object(app, "app_day", return_value={"orders": [{"at": moment(at), "side": "sell", "symbol": "TQQQ", "dollars": 10, "state": "unknown" if at == 1508 else "open"} for at in lost]}):
-                watch.tell_orders({"at": moment(1508), "text": ""})
-            require((shell.alerts[-1], shell.text) == (heading, text), f"An order without an answer was told as {shell.alerts[-1]}: {shell.text}")
         # The owner sets a slow clock right between two checks. That is no gap in the checks.
         shell.alerts.clear()
         for minute, ahead in ((1510, 0), (1510.5, 0), (1510.6, 10), (1510.9, 10)):
@@ -256,19 +243,22 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
             minute = 1545
             answer.reset_mock()
             idle = status(1506, running=False, phase="Connected")
-            # While the engine still looks after a night order, it stays.
-            answer.side_effect = [idle | {"night_order": {"text": "fixture", "until": moment(9999)}}, idle, {}]
+            # While the engine still looks after an order, it stays.
+            answer.side_effect = [idle | {"order_look": "SETTLING"}, idle, {}]
             watch.look()
-            require(answer.call_count == 1, "The engine left while it looked after a night order")
+            require(answer.call_count == 1, "The engine left while it looked after an order")
             app.used -= (minute - used) * 60
             watch.look()
             asked = [call.args[0] for call in answer.call_args_list]
             require(asked == ["status", "status", *exits], f"After a last use at minute {used} the watch asked for {asked} at minute 1545")
             require(not exits or answer.call_args.kwargs["timeout_seconds"] == EXIT_ANSWER_SECONDS, "The watch does not wait until the engine has ended")
         shell.alerts.clear()
+        # Without its records the phone cannot tell how an order ended, so the owner is asked to look, once.
         with patch.object(app, "app_day", side_effect=sqlite3.DatabaseError("fixture")):
-            watch.tell_orders({"at": moment(1546), "text": "sell"})
-        require(shell.alerts == ["Order sent"], "Damaged records silenced an alarm")
+            for taken in (False, True, True):
+                answer.side_effect = [status(1546, order={"at": moment(1546), "text": "sell TQQQ, about $10", "taken": taken})]
+                watch.look()
+        require(shell.alerts == ["Order sent"] and "Check the fill" in shell.text, f"With damaged records an order is told as {shell.alerts}: {shell.text}")
         # Equal checks make one line; another result or a silence starts a new one. A damaged file is replaced.
         (app.directory / "phone-checks.db").write_bytes(b"damaged" * 999)
         require(not ask_day(app)["checks"], "A damaged line of checks was shown")
@@ -282,7 +272,7 @@ def _check_watch(app: PhoneApp, shell: _Shell) -> None:
 
 
 def _check_night_alarms(app: PhoneApp, shell: _Shell, status) -> None:
-    """In the night market only what cannot wait rings. An order comes without a sound, and the rest is judged afresh at the opening."""
+    """In the night market only what cannot wait rings, and the rest is judged afresh at the opening."""
     began = datetime(2026, 12, 29, 6, tzinfo=UTC)  # 1 AM in New York, and minute 900 of status(). The market opens at minute 510.
     minute, sent, loss, holding = 0.0, None, None, []  # When the night order that has not ended was sent, the loss stop, and what is held.
 
@@ -299,7 +289,7 @@ def _check_night_alarms(app: PhoneApp, shell: _Shell, status) -> None:
         if sent == "unreadable":
             raise sqlite3.DatabaseError("fixture")
         waits = began + timedelta(minutes=sent or 0)
-        order = {"side": "buy", "symbol": "SQQQ", "shares": 3.0, "price": 17.7, "at": waits.isoformat(), "asked": False,
+        order = {"side": "buy", "symbol": "SQQQ", "shares": 3.0, "price": 17.7, "at": waits.isoformat(), "asked": None,
                  "waits_until": (waits + timedelta(minutes=1)).isoformat(), "until": "2026-12-30T01:00:00+00:00"}
         return blank_day() | {"approval": {"starts_at": None, "expires_at": None, "night": True}, "night_order": None if sent is None else order, "held": holding}
 
@@ -316,7 +306,7 @@ def _check_night_alarms(app: PhoneApp, shell: _Shell, status) -> None:
         watch = _Watch(app, None)
         for minute, sent, answered, hindered, heard, line in (
                 (0, None, checked(0), "", [], "LIVE Live, watching |"),
-                (1, 1, checked(1, order={"text": "buy SQQQ, about $53", "at": now().isoformat()}), "", ["quiet Order sent"], "Live, buying SQQQ | Order waits until"),
+                (1, 1, checked(1, order={"text": "buy SQQQ, about $53", "at": now().isoformat()}), "", [], "Live, buying SQQQ | Order waits until"),
                 (2, None, checked(2, **refused), "Restricted", [], "Live, order refused |"), (3, None, checked(3, slow=True), "Restricted", [], "Live, clock is slow |"),
                 (6, None, checked(6, **waiting), "Restricted", [], "Live, order open |"), (12, None, checked(12, **waiting), "Restricted", [], "Live, order open |"),
                 (13, None, TimeoutError(), "Restricted", [], "LIVE May still trade |"), (15, None, TimeoutError(), "Restricted", [], "LIVE May still trade |"),
@@ -332,15 +322,15 @@ def _check_night_alarms(app: PhoneApp, shell: _Shell, status) -> None:
                 (80, None, checked(80), "", [], "Live, watching |"), (81, "unreadable", TimeoutError(), "", [], "May still trade |"), (83, "unreadable", TimeoutError(), "", [], "May still trade |"),
                 # A session that waits for Robinhood does not say whether it trades at night. While the records do not say it either, what was known last counts.
                 (84, "unreadable", checked(84, **stopped), "", [], "Records unreadable |"), (85, "unreadable", checked(85, phase="Waiting for Robinhood"), "Restricted", [], "Live, waiting | Records unreadable"),
-                # At the opening nothing is left of the night: what is still wrong then has to last again, and an order rings from its first second on.
-                (509.95, None, checked(509.95, slow=True, **order(509.9, "buy")), "Restricted", ["quiet Order sent"], "Live, clock is slow |"),
-                (510.03, None, checked(510.03, slow=True, **order(510.02, "sell")), "Restricted", ["Android holds GRANDE back", "Order sent"], "Live, clock is slow |"),
+                # At the opening nothing is left of the night: what is still wrong then has to last again.
+                (509.95, None, checked(509.95, slow=True, **order(509.9, "buy")), "Restricted", [], "Live, clock is slow |"),
+                (510.03, None, checked(510.03, slow=True, **order(510.02, "sell")), "Restricted", ["Android holds GRANDE back"], "Live, clock is slow |"),
                 (511.9, None, checked(511.9, slow=True), "Restricted", [], "Live, clock is slow |"), (512.1, None, checked(512.1, slow=True), "Restricted", ["Phone clock is slow"], "Live, clock is slow |"),
                 # A night order that Robinhood keeps open by day is no order that waits for a yes: also now it rings after ten minutes, and once.
                 (516, 514.9, checked(516, **kept), "", [], "Live, order open | Since"), (521, 514.9, checked(521, **kept), "", [], "Live, order open | Since"),
                 (526.1, 514.9, checked(526.1, **kept), "", ["Night order may be open"], "Live, order open | Since"), (530, 514.9, checked(530, **kept), "", [], "Live, order open | Since"),
                 # A new night begins at the close, and on the eve of New Year's Day the market closes: now everything rings as by day.
-                (899.95, None, checked(899.95), "", [], "Live, watching |"), (900.03, None, checked(900.03, **order(900.02, "buy")), "", ["quiet Order sent"], "Live, watching |"),
+                (899.95, None, checked(899.95), "", [], "Live, watching |"), (900.03, None, checked(900.03, **order(900.02, "buy")), "", [], "Live, watching |"),
                 (4019, None, checked(4019), "Restricted", [], "Live, watching |"),
                 (4021, None, checked(4019, phase="Waiting for market"), "Restricted", ["Android holds GRANDE back"], "Live, market closed | Opens")):
             answer.side_effect, shell.hindered = [answered], hindered
@@ -429,6 +419,65 @@ def _check_night_alarms(app: PhoneApp, shell: _Shell, status) -> None:
                     watch.look()
         require(not shell.alerts, f"Without the page's judgement the owner hears {shell.alerts} at night")
         shell.hindered = ""
+
+
+def _check_told_orders(app: PhoneApp, shell: _Shell, status) -> None:
+    """The owner hears what was bought and sold, once for all pieces of it, and what only he can do: say yes, or sell what GRANDE could not."""
+    began = datetime(2026, 12, 29, 6, tzinfo=UTC)  # As in the check of the night: 1 AM in New York.
+    minute, orders, holding, watch = 0.0, [], [], None
+
+    def now() -> datetime:
+        return began + timedelta(minutes=minute)
+
+    def order(at, state="filled", symbol="TQQQ", quantity=1.0, side="buy", night=True) -> dict:
+        return {"at": (began + timedelta(minutes=at)).isoformat(), "side": side, "symbol": symbol, "quantity": quantity if state == "filled" else None,
+                "dollars": 80.02 * quantity, "state": state, "night": night, "reasons": []}
+
+    def kept(at_night, unsold=False) -> dict:
+        return {"symbol": "TQQQ", "quantity": 1.0, "cost": 80.0, "at_night": at_night, "unsold": unsold}
+
+    def look(at, *listed, held=(), more=None, **cycle) -> list[str]:
+        """What a look at this minute tells, with these orders and holdings in the records."""
+        nonlocal minute, orders, holding
+        minute, orders, holding = at, [*listed], [*held]
+        cycle = {"holdings": {item["symbol"]: item["quantity"] for item in held}} | cycle
+        answer.side_effect = [status(900 + minute, **cycle) | {"market": {"night": True}} | (more or {})]
+        shell.alerts.clear()
+        watch.look()
+        return [*shell.alerts]
+
+    with (patch.object(app.client, "request") as answer, patch("grande_alpha.interfaces.phone._elapsed", lambda: minute * 60),
+          patch("grande_alpha.execution.day_records.utc_now", now),
+          patch.multiple("grande_alpha.interfaces.phone", utc_now=now, open_records=lambda _directory: contextlib.nullcontext(), loss_stop=lambda *_: None, read_day=lambda *_which: blank_day() | {
+              "approval": {"starts_at": None, "expires_at": None, "night": True}, "orders": orders, "held": holding})):
+        watch, stopped, pieces = _Watch(app, None), {"running": False, "phase": "Stopped"}, (order(1), order(2.1, quantity=2.0))
+        by_day = order(510, side="sell", night=False)
+        for at, listed, heard, more in (
+                (1, [order(1, "open")], "", {}), (2, [order(1)], "", {}), (3, pieces, "", {}), (4.6, [*pieces, order(3.5, "ended")], "quiet Order filled: Bought 3 TQQQ for $240.06.", {}),
+                # One that seemed never to have arrived and fills after all is told as well. One of the night that nobody took is no news.
+                (6, [order(6, "unknown", "SQQQ")], "", {}), (9, [order(6, "absent", "SQQQ")], "", {}), (20, [order(6, symbol="SQQQ")], "", {}), (21.6, [order(6, symbol="SQQQ")], "quiet Order filled: Bought 1 SQQQ for $80.02.", {}),
+                (510.1, [by_day | {"state": "open"}], "", {}), (512, [by_day], "", {}), (513.6, [by_day], "Order filled: Sold 1 TQQQ for $80.02.", {}),
+                (514, [order(514, "ended", night=False)], "", {}), (516, [order(514, "ended", night=False)], "Order not filled: Buy TQQQ did not fill.", {}),
+                (517, [order(517)], "Order filled: Bought 1 TQQQ for $80.02.", stopped), (518, [order(517)], "", stopped)):
+            told = [f"{title}: {shell.text}" for title in look(at, *listed, more=more)]
+            require(told == ([heard] if heard else []), f"At minute {at} the owner hears of his orders {told} instead of {heard!r}")
+        # What fills after STOP is told once, by what is held now.
+        watch, looks, late = _Watch(app, None), stopped | {"order_unresolved": True, "order_look": "SETTLING", "held": []}, stopped | {"order_unresolved": False, "held": ["1.000000 TQQQ"]}
+        heard = look(520) + look(520.1, more=looks) + look(521, more=looks) + look(522, order(519, night=False), more=late) + look(523, order(519, night=False), more=late)
+        require(heard == ["Order filled"] and shell.text.startswith("Nobody manages 1 TQQQ."), f"A late fill after STOP is told as {heard}: {shell.text}")
+        # With Trade approvals the first request of a night comes without a sound. It rings only while it holds back a sale, and what rests has none.
+        for name, held, expected in (("nothing", [], {}), ("what rests", [kept(False)], {}), ("a fund of the night", [kept(True)], {12: ["Robinhood wants your yes"]})):
+            watch = _Watch(app, None)
+            heard = {at: told for at in (0, 1, 2, 9, 12, 20, 30, 31) if (told := look(at, held=held, status="NO_TICKET" if at in {0, 30} else "WAITING_FOR_YES"))}  # A yes came before minute 30.
+            require(heard == {1: ["quiet Robinhood wants your yes"], **expected}, f"While {name} is held, the requests of a night are told as {heard}")
+        # A sale that failed before the close is told with a sound, once: until the opening only the owner can sell.
+        watch = _Watch(app, None)
+        heard = [title for at in (0, 1, 60) for title in look(at, held=[kept(False, unsold=True)])]
+        require(heard == ["TQQQ could not be sold"] and re.match(r"It rests until \d+:\d\d [AP]M\. You can sell it in the Robinhood app\.$", shell.text), f"A fund that could not be sold is told as {heard}: {shell.text}")
+        # An order that Robinhood took and does not list goes to the owner once.
+        watch = _Watch(app, None)
+        heard = [title for at in (520, 521, 522) for title in look(at, status="SETTLING", reasons=["ORDER_NOT_LISTED"] if at > 520 else [], order={"at": now().isoformat(), "text": "buy TQQQ, about $80"})]
+        require(heard == ["Last order not listed"], f"An order that is not listed is told as {heard}")
 
 
 def _check_words() -> None:
@@ -918,10 +967,7 @@ def check_phone(directory: Path) -> None:
             document = form["example"]
             rules = {row["profile"]["name"]: row["profile"] for row in form["strategies"]}
             for row in form["strategies"][1:]:
-                rule, told = STRATEGIES[row["profile"]["name"]], row["told"]
-                require(row["live"] is rule.live and (told == f"For paper only: {rule.paper_only}." if not rule.live else
-                        not rule.parameters or told.startswith(rule.evidence) and "have not been tested" in told and told.endswith(rule.buying)),
-                        f"The page says of {rule.label}: {told}")
+                require(row["live"] is STRATEGIES[row["profile"]["name"]].live, f"The page offers {row['label']} elsewhere")
             document["strategy"] = rules["opening_breakout"]
             document["strategy"]["parameters"]["opening_range_minutes"] = 20
             document["scope"]["night"] = False  # This rule follows bars of the regular session.
@@ -1004,7 +1050,7 @@ def check_phone(directory: Path) -> None:
             require(ask("shutdown")["stopped"] and not ask("app_sign_out")["stored_sign_in_removed"] and not app.working(), "The worker did not exit")
             until(lambda: not shell.services, "Android's visible service stayed on after the worker")
 
-            # A session that Android ended: nothing starts by itself, and going on needs a valid approval.
+            # A session that Android ended: until it goes on, nothing else starts, and going on needs a valid approval.
             refused("app_resume", "No saved session")
             path, now = directory / "grande_alpha.db", datetime.now(UTC)
             _trades(path, "TEST-1", now)
@@ -1014,7 +1060,7 @@ def check_phone(directory: Path) -> None:
                 control.start("a" * 64)
             day = ask_day(app)
             (held,) = day["held"]
-            require((held["symbol"], held["quantity"], held["cost"], held["at_night"]) == ("TQQQ", 1, 80, False) and datetime.fromisoformat(held["sells_by"]) > now and day["used"] == {"orders": 1, "traded": 10}
+            require((held["symbol"], held["quantity"], held["cost"], held["at_night"], held["unsold"]) == ("TQQQ", 1, 80, False, False) and datetime.fromisoformat(held["sells_by"]) > now and day["used"] == {"orders": 1, "traded": 10}
                     and [(order["state"], order["dollars"], order["price"], order["reasons"]) for order in day["orders"]]
                     == [("unknown", 10, None, "fixture")] and day["poll_seconds"] == 7 and day["approval"]["expires_at"]
                     and day["limits"]["max_orders"] == 5 and day["last_order_at"] == now.isoformat() and day["account"] == "TEST-1"
@@ -1025,7 +1071,7 @@ def check_phone(directory: Path) -> None:
             _check_loss_stop(app, shell, now)
             refused("research_paper_start", "End it with STOP, or resume it on Home", **PAPER)
             saved = ask("app_now")["told"]
-            require([trouble["key"] for trouble in saved["troubles"]] == ["unsettled", "interrupted"] and not saved["live"] and not saved["free"], f"The ended session is told as {saved}")
+            require([trouble["key"] for trouble in saved["troubles"]] == ["interrupted", "unsettled"] and not saved["live"] and not saved["free"], f"The ended session is told as {saved}")
             refused("app_setup_save", "press STOP first", document=document, poll_seconds=7)
             shell.hindered = "Notifications are off"
             refused("app_resume", "Notifications are off")

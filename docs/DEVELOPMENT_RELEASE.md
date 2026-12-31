@@ -44,7 +44,11 @@ The checklist covers:
 - The night: its hours, its approval, prices of its own, whole shares, and a night order that comes to a known end whatever
   breaks around it; whole synthetic weeks with a clock that jumps.
 - The Android app's answers from first look to sign-out, with a stand-in for Android: setup, approval, paper run, stop,
-  alarms, the day's record and a session that Android ended. The app itself has [its own build](../android/README.md).
+  alarms and the day's record. The app itself has [its own build](../android/README.md).
+- A session that Android ended goes on by itself, but not after STOP at any step, a fault, sign-out, revocation, another setup,
+  rule or account, the end of the approval or three short lives, nor with damaged records or beside another engine. After a
+  restart or a long gap it asks first. With the real engine and a synthetic broker: it stops when another agent has traded, tells
+  of an order found afterwards, and ends a resting night order.
 - Quiet paper-only exit while uncertain broker context still warns until acknowledged.
 - Bounded Alpaca-history pagination, cache reuse, credential-private failures, incomplete and
   cancelled-save protection, using fake HTTP responses and a fixed clock. Community history needs

@@ -57,7 +57,6 @@ _WORSE = "over ten years it did worse than a steady holding"
 _NIGHTS = "It held the 3x fund on {} of the nights."
 _BUYS = "At a minimum confidence of 0.6, a broker session buys only above {}."
 _NO_EDGE = "Ten years of prices showed no clear advantage of {} over a steady holding of the same average size."
-UNTESTED = "These settings have not been tested. The rule can hold the 3x fund overnight."
 
 STRATEGIES = MappingProxyType({
     "cash": Rule("Cash", "Buys neither fund and sells one that is still held", 1, CashStrategy,
@@ -167,11 +166,6 @@ class StrategyProfile:
     def changed(self) -> bool:
         """Whether its settings are not the ones it came with. The size of the bars is a choice, not a change."""
         return self != strategy_profile(self.name, interval_seconds=self.interval_seconds)
-
-    @property
-    def evidence(self) -> str:
-        """What past prices say about exactly these settings."""
-        return UNTESTED if self.changed else self.rule.evidence
 
     @property
     def warmup_minutes(self) -> int:

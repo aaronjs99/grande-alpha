@@ -13,7 +13,12 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from grande_alpha.broker.base import LocalBrokerError
+from grande_alpha.broker.base import (
+    REJECTED_ORDER_STATES,
+    LocalBrokerError,
+    normalized_order_state,
+    order_is_terminal,
+)
 from grande_alpha.domain.order_models import BrokerOrder
 from grande_alpha.domain.policy import session_bounds, trading_date
 from grande_alpha.execution.equity_execution import NIGHT_ROUTE, EquityOrderIntent
@@ -57,7 +62,9 @@ EQUITY_SCHEMA = """
                 approval_id TEXT NOT NULL DEFAULT '', refused INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT '',
                 unclear INTEGER NOT NULL DEFAULT 0, absent_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS equity_v1_away (account TEXT PRIMARY KEY, since TEXT NOT NULL);
         """
+LEASE_SECONDS = 30  # An engine that lives renews its hold on the account every few seconds, for so long.
 
 
 class ExecutionLeaseBusy(RuntimeError):
@@ -82,6 +89,7 @@ class NightOrder:
     limit_price: float
     submitted_at: datetime
     asks: int  # How often its end was asked for.
+    asked_at: datetime | None  # When that was first done.
     ended_at: datetime | None  # When its end was first seen.
     rejected: bool  # Robinhood took it and then did not let it trade.
     filled: float
@@ -119,16 +127,16 @@ def night_orders(db: sqlite3.Connection, since: datetime, account: str | None = 
     """The night orders sent or ended since then, the latest first, and in any case one whose end is not known yet."""
     found = []
     for owner, ref, state, order_id, payload, *times, asks, failed_at, filled in db.execute(
-            "SELECT i.account,i.ref,i.state,i.order_id,i.payload,d.submitted_at,n.ended_at,n.asks,u.absent_at,TOTAL(f.quantity) "
+            "SELECT i.account,i.ref,i.state,i.order_id,i.payload,d.submitted_at,n.asked_at,n.ended_at,n.asks,u.absent_at,TOTAL(f.quantity) "
             "FROM equity_v1_night_orders n JOIN equity_v1_intents i ON i.ref=n.ref JOIN equity_v1_dispatch d ON d.ref=n.ref "
             "LEFT JOIN equity_v1_unanswered u ON u.ref=n.ref "
             "LEFT JOIN equity_v1_fills f ON f.ref=n.ref WHERE (?1 IS NULL OR i.account=?1) "
             "AND (d.submitted_at>=?2 OR n.ended_at>=?2 OR i.state IN ('submitting','unknown','open')) "
             "GROUP BY n.ref ORDER BY d.submitted_at DESC", (account, since.astimezone(UTC).isoformat())):
         ticket = json.loads(payload)
-        submitted, ended = (at and datetime.fromisoformat(at) for at in times)
+        submitted, asked, ended = (at and datetime.fromisoformat(at) for at in times)
         found.append(NightOrder(owner, ref, state, order_id, ticket["symbol"], ticket["side"], ticket["quantity"], ticket["limit_price"],
-                                submitted, asks, ended, state == "terminal" and failed_at is not None, filled))
+                                submitted, asks, asked, ended, state == "terminal" and failed_at is not None, filled))
     return found
 
 
@@ -226,7 +234,7 @@ class EquityLedger:
     def transaction(self):
         return self._transactions.transaction()
 
-    def acquire_lease(self, account: str, owner: str, *, now: datetime, ttl_seconds: float = 30) -> None:
+    def acquire_lease(self, account: str, owner: str, *, now: datetime, ttl_seconds: float = LEASE_SECONDS) -> None:
         if not all(isinstance(value, str) and value.strip() for value in (account, owner)):
             raise ValueError("Lease requires exact account and owner")
         if now.tzinfo is None or now.utcoffset() is None or not 5 <= ttl_seconds <= 300:
@@ -251,7 +259,7 @@ class EquityLedger:
     def renew_lease(self, account: str, owner: str, *, now: datetime) -> None:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("Lease requires an aware time")
-        expires = now.astimezone(UTC) + timedelta(seconds=30)
+        expires = now.astimezone(UTC) + timedelta(seconds=LEASE_SECONDS)
         with self.transaction():
             cursor = self._db.execute(
                 "UPDATE equity_v1_engine_lease SET expires_at=? WHERE account=? AND owner=? AND expires_at>?",
@@ -272,6 +280,21 @@ class EquityLedger:
             and row["owner"] == owner
             and datetime.fromisoformat(row["expires_at"]) > now.astimezone(UTC)
         )
+
+    def away_since(self, account: str) -> datetime | None:
+        """Since when nobody has looked whether another device trades this account: from the last sign of life of the engine that held
+        it, which its lease shows. It is noted until a look, so that a next process that ends before one does not lose it."""
+        with self.transaction():
+            lease = self._db.execute("SELECT expires_at FROM equity_v1_engine_lease WHERE account=?", (account,)).fetchone()
+            if lease:
+                alive = datetime.fromisoformat(lease["expires_at"]) - timedelta(seconds=LEASE_SECONDS)
+                self._db.execute("INSERT OR IGNORE INTO equity_v1_away VALUES(?,?)", (account, alive.isoformat()))
+            row = self._db.execute("SELECT since FROM equity_v1_away WHERE account=?", (account,)).fetchone()
+        return datetime.fromisoformat(row["since"]) if row else None
+
+    def looked(self, account: str) -> None:
+        with self.transaction():
+            self._db.execute("DELETE FROM equity_v1_away WHERE account=?", (account,))
 
     def release_lease(self, account: str, owner: str) -> None:
         with self.transaction():
@@ -320,7 +343,7 @@ class EquityLedger:
     def note_cancel(self, ref: str, asked_at: datetime) -> None:
         """Record that the end of a night order is being asked for, before the request goes out."""
         with self.transaction():
-            if self._db.execute("UPDATE equity_v1_night_orders SET asked_at=?,asks=asks+1 WHERE ref=?",
+            if self._db.execute("UPDATE equity_v1_night_orders SET asked_at=COALESCE(asked_at,?),asks=asks+1 WHERE ref=?",
                                 (asked_at.astimezone(UTC).isoformat(), ref)).rowcount != 1:
                 raise ValueError("Only a night order of GRANDE may be cancelled")
 
@@ -355,6 +378,15 @@ class EquityLedger:
                 count += 1
                 amount += dollars
         return {"orders": count, "notional": amount}
+
+    def prepared_on(self, account: str, day: str) -> bool:
+        """Whether an order was made on this trading day, so that the account was read before it. One that only got the owner's yes
+        on this day counts for it and was made earlier."""
+        since = datetime.combine(date.fromisoformat(day) - timedelta(days=2), time(), tzinfo=UTC)
+        with self._lock:
+            rows = self._db.execute("SELECT i.payload FROM equity_v1_intents i JOIN equity_v1_dispatch d ON d.ref=i.ref "
+                                    "WHERE i.account=? AND i.state<>'abandoned' AND d.submitted_at>=?", (account, since.isoformat())).fetchall()
+        return any(trading_date(datetime.fromisoformat(json.loads(row["payload"])["created_at"]), "all_day_hours").isoformat() == day for row in rows)
 
     def orders_since(self, account: str, since: datetime) -> int:
         if since.tzinfo is None or since.utcoffset() is None:
@@ -447,11 +479,12 @@ class EquityLedger:
                 found.append({"side": ticket["side"], "symbol": ticket["symbol"], "kind": row["kind"], "at": datetime.fromisoformat(row["absent_at"])})
         return found
 
-    def taken(self, ref: str) -> bool:
-        """Whether Robinhood has this order for all that is known."""
+    def sent(self, ref: str) -> dict:
+        """When an order went out, by which the records name it, and whether Robinhood has it for all that is known."""
         with self._lock:
-            row = self._db.execute("SELECT 1 FROM equity_v1_intents WHERE ref=? AND state IN ('open','terminal')", (ref,)).fetchone()
-        return row is not None
+            row = self._db.execute("SELECT d.submitted_at,i.state FROM equity_v1_intents i JOIN equity_v1_dispatch d ON d.ref=i.ref "
+                                   "WHERE i.ref=?", (ref,)).fetchone()
+        return {"at": row["submitted_at"], "taken": row["state"] in {"open", "terminal"}}
 
     def unresolved(self, account: str) -> list[dict]:
         with self._lock:
@@ -524,17 +557,42 @@ class EquityLedger:
             rows = self._db.execute("SELECT symbol,seconds FROM equity_v1_blind_holds WHERE account=?", (account,)).fetchall()
         return {row["symbol"]: row["seconds"] / 60 for row in rows if held.get(row["symbol"])}
 
-    def observe(self, account: str, ref: str, order: BrokerOrder, *, observed_at: datetime, ours: bool = False) -> bool:
+    def _went_out(self, ref: str, order: BrokerOrder, observed_at: datetime, waited: datetime | None) -> None:
+        """An order that needed the owner's yes was at the market only from then on. Its minute, its day and its time in the records
+        count from there: when it was last seen waiting, when Robinhood made it, or at the latest its first fill."""
+        row = self._db.execute("SELECT d.submitted_at,u.kind FROM equity_v1_dispatch d LEFT JOIN equity_v1_unanswered u ON u.ref=d.ref "
+                               "WHERE d.ref=?", (ref,)).fetchone()
+        if row["kind"] != "approval":
+            return
+        filled = min((execution.timestamp for execution in order.executions), default=None) if order_is_terminal(order) else None
+        out = min(observed_at, max(filter(None, (order.created_at, waited, filled)))).astimezone(UTC)
+        if out > datetime.fromisoformat(row["submitted_at"]):
+            self._db.execute("UPDATE equity_v1_dispatch SET submitted_at=? WHERE ref=?", (out.isoformat(), ref))
+
+    def record_unlisted_fill(self, account: str, ref: str, quantity: float, *, seen_at: datetime) -> None:
+        """Record an order that Robinhood took as filled with the shares that the holdings show, at the price that it was sent for."""
+        with self.transaction():
+            row = self._db.execute("SELECT i.payload,i.state,d.submitted_at,d.notional FROM equity_v1_intents i JOIN equity_v1_dispatch d "
+                                   "ON d.ref=i.ref WHERE i.ref=? AND i.account=?", (ref, account)).fetchone()
+            if row is None or row["state"] != "open" or not quantity > 0:
+                raise ValueError("Only an order that is still open can be found in the holdings")
+            ticket = json.loads(row["payload"])
+            self._db.execute("INSERT INTO equity_v1_fills VALUES(?,?,?,?,?,?,?,?,?)", (
+                account, f"held-{ref}", ref, ticket["symbol"], ticket["side"], quantity, row["notional"] / quantity, 0.0, row["submitted_at"]))
+            self._db.execute("UPDATE equity_v1_intents SET state='terminal' WHERE ref=?", (ref,))
+            self._db.execute("UPDATE equity_v1_night_orders SET ended_at=? WHERE ref=?", (seen_at.astimezone(UTC).isoformat(), ref))
+
+    def observe(self, account: str, ref: str, order: BrokerOrder, *, observed_at: datetime, ours: bool = False,
+                waited: datetime | None = None) -> bool:
         """Record a broker order identified by our exact reference or its already bound id.
 
         Once an id is bound, only that id identifies the order: Robinhood lists it under a reference of its own if it
         went through an approval. `ours` says that execution/settling.py has recognised an order without our reference.
+        `waited` is when its request was last seen waiting for the owner.
         Creation times never decide identity: the two clocks may differ. Returns True when a
         newly bound order is dated before its ticket, which means this computer's clock is ahead.
         A night order with other terms than ours is recorded all the same, and then raises TicketDiffers once.
         """
-        from grande_alpha.broker.base import REJECTED_ORDER_STATES, normalized_order_state, order_is_terminal
-
         order.validate_execution_provenance(require_snapshot=True, observed_at=observed_at)
         if not isinstance(order.order_id, str) or not order.order_id.strip():
             raise ValueError("Provider order id is missing")
@@ -561,6 +619,8 @@ class EquityLedger:
             differing = other_terms(intent, order, known=night is None and (row["order_id"] is not None or ours))
             if differing and night is None:
                 raise ValueError(f"Provider {differing} does not match the recorded ticket")
+            if order.executions:  # The list knows them better than the holdings, if those had to tell the fill.
+                self._db.execute("DELETE FROM equity_v1_fills WHERE account=? AND execution_id=?", (account, f"held-{ref}"))
             existing = self._db.execute(
                 "SELECT execution_id FROM equity_v1_fills WHERE ref=?", (ref,)
             ).fetchall()
@@ -599,6 +659,8 @@ class EquityLedger:
                 "UPDATE equity_v1_intents SET order_id=?,state=? WHERE ref=?",
                 (order.order_id, "terminal" if terminal else "open", ref),
             )
+            if row["order_id"] is None:
+                self._went_out(ref, order, observed_at, waited)
             if row["state"] != "terminal":  # Rejected, it failed like one that never arrived. Taken after all, it did not fail.
                 failed = normalized_order_state(order.state) in REJECTED_ORDER_STATES and not order.executions
                 if failed:

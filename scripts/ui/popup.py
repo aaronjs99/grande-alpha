@@ -17,6 +17,7 @@ class Popup(QDialog):
     def __init__(self, owner, title: str, make: Callable[..., Iterable[QWidget]], theme: str = "night") -> None:
         super().__init__(owner)
         self._theme, self.shown = theme, Part(make)
+        self.setObjectName("popup")
         self.setWindowTitle(title)
         self.setMinimumSize(340, 430)
         if theme:

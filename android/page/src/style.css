@@ -320,9 +320,9 @@ summary::-webkit-details-marker{display:none}
 [data-k$="/rule"]>.step,[data-k$="/rule"]>.foot>*{max-width:1040px}
 .picks{display:flex;overflow-x:auto;margin:0 calc(0px - var(--r)) 0 calc(0px - var(--l));padding:4px var(--r) 4px var(--l);scroll-padding:0 var(--l);scroll-snap-type:x proximity}
 .picks::-webkit-scrollbar{display:none}
-.pick{flex:none;width:9.25rem;margin-right:8px;scroll-snap-align:start}
+.pick{flex:none;min-width:9.25rem;margin-right:8px;scroll-snap-align:start}
 .pick:last-child{margin-right:0}
-.tick.pick>span{display:block;height:100%;padding:6px 12px 9px;border:2px solid transparent;border-radius:16px;background:var(--c2);color:var(--ink);line-height:1.2}
+.tick.pick>span{flex:1;height:100%;padding:6px 12px 9px;border:2px solid transparent;border-radius:16px;background:var(--c2);color:var(--ink);line-height:1.2}
 .tick.pick>:checked~span{border-color:var(--primary);background:var(--c3);color:var(--ink)}
 .pick b,.pick small{display:block;white-space:nowrap}
 .pick b{margin-top:2px;font-weight:650}
@@ -331,7 +331,7 @@ summary::-webkit-details-marker{display:none}
 .badge.only{background:var(--c4);color:var(--ink)}
 .badge.only .ic{stroke-width:2}
 .pick small .ic{display:inline-block;width:16px;height:16px;margin-left:6px;vertical-align:-3px}
-.sketch{display:block;width:calc(100% - 16px);height:auto;fill:none;stroke:var(--soft);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.sketch{display:block;width:6.5rem;height:auto;fill:none;stroke:var(--soft);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .sketch .g{stroke:var(--primary)}
 .sketch .a{stroke:none;fill:var(--edge);opacity:.3}
 .buys{fill:var(--primary);stroke:none}
@@ -343,14 +343,18 @@ summary::-webkit-details-marker{display:none}
 .look{margin:0 calc(0px - var(--r)) 0 calc(0px - var(--l));padding:0 var(--r) 0 var(--l);background:var(--bg)}
 .moment{display:flex;align-items:center;margin:2px -12px 0}
 .moment>.btn{flex:none;padding:0}
-.now{flex:1;min-width:0;text-align:center}
+.now{position:relative;flex:1;min-width:0;text-align:center}
+.now>.ring{position:absolute;top:calc(50% - 12px);left:calc(50% - 12px)}
+/* What waits for Python: pale while the rule is the same, else unseen, but everything keeps its place. */
+.strat .old,.plot.old>svg{opacity:.45}
+.strat .plot.old{opacity:1}
+.gone{visibility:hidden}
 .now b{display:block;font-size:1.1875rem;font-weight:650;line-height:1.2}
 .tri{width:16px;height:15px;margin-right:8px;overflow:visible}
 #sheet .sells{fill:var(--c2)}
 .moment .back .ic{transform:rotate(180deg)}
 .plot{position:relative;height:var(--tall,250px);margin-top:4px;touch-action:pan-y;cursor:pointer}
-.plot svg{position:absolute;top:0;left:0;display:block;overflow:hidden;fill:none;stroke-linejoin:round;stroke-linecap:round}
-.plot.old>svg{opacity:.45}
+.plot svg{pointer-events:none;position:absolute;top:0;left:0;display:block;overflow:hidden;fill:none;stroke-linejoin:round;stroke-linecap:round}
 .plot text{fill:var(--ink);stroke:none;font-weight:650}
 .plot .halo{stroke:var(--bg);stroke-width:4px;paint-order:stroke;fill:var(--soft)}
 .plot .name{fill:var(--bg)}
@@ -361,6 +365,9 @@ summary::-webkit-details-marker{display:none}
 .plot .band{fill:var(--c4);opacity:.75}
 .plot .price{stroke:var(--soft);stroke-width:1.6}
 .plot .own{stroke:var(--primary);stroke-width:2.6}
+/* SQQQ gains while this line falls, so it is hollow, as its block below. */
+.plot .SQQQ{stroke-width:5}
+.plot .inner{stroke:var(--bg);stroke-width:2}
 .plot .rule{stroke:var(--edge);stroke-width:1.4}
 .plot .sees{stroke:var(--ink);stroke-width:2}
 .plot .level{stroke:var(--ink);stroke-width:1.6;stroke-dasharray:2 5}
@@ -369,7 +376,7 @@ summary::-webkit-details-marker{display:none}
 .plot .fund-SQQQ{fill:var(--bg);stroke:var(--primary);stroke-width:1.6}
 .plot .fund-TQQQ~text{fill:var(--on-primary)}
 
-.look .scale{font-size:.9375rem;line-height:1.3;color:var(--soft)}
+.look .scale{display:grid;grid-template-columns:auto 1fr auto;grid-gap:0 8px;text-align:center;font-size:.9375rem;line-height:1.3;color:var(--soft)}
 .scale>:nth-child(2):nth-last-child(2){color:var(--ink);font-weight:600}
 .cap{margin-top:4px;line-height:1.3;color:var(--ink)}
 .day{display:flex;align-items:center}
@@ -379,8 +386,10 @@ summary::-webkit-details-marker{display:none}
 .day .tick>span{flex:1;padding:2px 12px}
 .day .chips::-webkit-scrollbar{display:none}
 .day>.btn{flex:none;margin:0 -12px 0 4px}
+.day>.none{color:var(--soft)}
 .set{display:flex;align-items:center;min-height:48px;line-height:1.2}
-.set label{flex:1;font-weight:600}
+.set>a{flex:1;display:flex;align-items:center;min-height:48px;font-weight:600}
+.set .ic{width:20px;height:20px;margin-left:8px;color:var(--soft)}
 .set .btn{margin-right:-12px}
 .slide .key{flex:none;width:24px;height:21px;margin-right:10px;fill:none;stroke:var(--ink);stroke-width:2;stroke-linecap:round}
 .key .band{fill:var(--c4);stroke:none}
@@ -405,7 +414,7 @@ summary::-webkit-details-marker{display:none}
 .acts.stay{position:sticky;bottom:-16px;margin:8px calc(-1*var(--r)) -16px calc(-1*var(--l));padding:4px calc(var(--r) - 4px) 16px calc(var(--l) - 4px);background:var(--c2)}
 /* What gets the focus is not hidden by the header or by the picture that stays. */
 .pick,.pick input{scroll-margin-top:calc(var(--head) + var(--top) + 8px)}
-.tune input,.tune .btn,.past,.try .foot .btn{scroll-margin:calc(var(--head) + var(--top) + var(--stuck,0px) + 8px) 0 16px}
+.tune input,.tune .btn,.set>a,.past,.try .foot .btn{scroll-margin:calc(var(--head) + var(--top) + var(--stuck,0px) + 8px) 0 calc(var(--foot,0px) + 8px)}
 [data-k$="/rule"] .foot .note{margin:0 0 8px}
 .on [data-k$="/rule"] .foot .btn{min-height:48px}
 .past{display:flex;align-items:center;width:100%;min-height:48px;margin-top:0;text-align:left;font-size:1rem;line-height:1.3;color:var(--soft)}
@@ -440,11 +449,12 @@ summary::-webkit-details-marker{display:none}
 .big #words span{display:flex;flex-flow:column wrap;max-height:86px;overflow:hidden}
 .big #words b,.big #words small{width:100%}
 
-.big .pick{width:auto;max-width:78vw}
+.big .pick{max-width:78vw}
 .big .sketch{width:124px}
 .big .pick b,.big .pick small,.big .now b{line-height:1.1}
 .big .move,.big .moment{flex-wrap:wrap;justify-content:space-between}
-.big .now{flex:1 0 100%;order:-1}
+.big .now{flex:1 0 100%;order:-1;padding:0 12px}
+.big .look .scale{display:block}
 .big .day{flex-wrap:wrap}
 .big .day .chips{flex-direction:row}
 .big .day>:first-child{flex:1 0 100%}
@@ -516,7 +526,7 @@ summary::-webkit-details-marker{display:none}
 @media (min-width:1000px){:root{--l:max(24px,calc((100vw - 1136px)/2));--r:var(--l);--room:568px}}
 
 /* The page Strategy: headline, picture and times stay in sight while the sliders scroll, with large text only the picture. */
-@media (max-width:399px){.pick{width:8.75rem}.day .tick>span{padding:2px 4px}.now b{font-size:1.0625rem}}
+@media (max-width:399px){.pick{min-width:8.75rem}.day .tick>span{padding:2px 4px}.now b{font-size:1.0625rem}}
 @media (min-height:560px) and (max-width:999px){
   :root:not(.big) .look{position:sticky;top:calc(var(--head) + var(--top));z-index:1}
   :root:not(.big) .look::after{content:"";position:absolute;top:100%;right:0;left:0;height:6px;background:linear-gradient(var(--bg),transparent);pointer-events:none}
@@ -525,30 +535,28 @@ summary::-webkit-details-marker{display:none}
   .big .look{display:contents}
   .big .plot{position:sticky;top:calc(var(--head) + var(--top));z-index:1;background:var(--bg);box-shadow:-24px 0 var(--bg),24px 0 var(--bg)}
 }
-@media (min-width:700px){
-  .slides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:0 32px}
-}
 /* A phone on its side: what is seen at the left, what is set at the right. */
 @media (min-width:700px) and (max-height:479px){
-  .pick{width:auto;max-width:none}
+  .pick{max-width:none}
   .tick.pick>span{display:grid;grid-template-columns:72px auto;grid-gap:0 12px;align-content:center;padding:5px 36px 6px 12px}
   .pick .sketch{grid-row:1/3;width:72px}
   .try{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);grid-gap:0 32px;align-items:start}
   .see{display:block}
   .look{margin:0;padding:0}
-  .slides{display:block}
-  .tune>.foot{margin-top:8px;padding:0}
+  .tune>.foot{margin:0 -6px;padding:4px 6px calc(8px + var(--under))}
+  .tune>.foot:not(.loose){position:sticky}
   .day .tick>span{padding:2px 9px}
 }
 @media (min-width:1000px){
   .strat{display:grid;grid-template-columns:minmax(0,19rem) minmax(0,1fr);grid-gap:0 40px;align-items:start}
   .picks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:8px;overflow:visible;margin:0;padding:0}
-  .pick{width:auto;margin:0}
+  .pick{min-width:0;margin:0}
+  .sketch{width:calc(100% - 16px)}
   .strat>.try{position:sticky;top:calc(var(--head) + var(--top))}
   .moment{margin-top:0}
   .see{display:block}
   .look{margin:0;padding:0}
-  .tune>.foot{position:static;margin-top:8px;padding:0}
+  .tune>.foot{margin:0 -6px;padding:4px 6px calc(12px + var(--under))}
 }
 
 @keyframes turn{to{transform:rotate(360deg)}}

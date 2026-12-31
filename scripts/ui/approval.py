@@ -10,6 +10,8 @@ from PySide6.QtGui import QColor, QPainter, QPen, QValidator
 from PySide6.QtWidgets import QBoxLayout, QGridLayout, QLabel, QLineEdit, QPushButton, QWidget
 
 from grande_alpha.execution.situation import clock, instant, rule_name
+from grande_alpha.strategy.choices import in_words
+from grande_alpha.strategy.registry import parse_strategy
 from grande_alpha.ui.candidate_editor import FUNDS
 from grande_alpha.ui.picture_window import ON_PICTURE, PictureWindow, quiet, scrolled, words
 from grande_alpha.ui.session_components import review_text, time_of_day, usd
@@ -98,8 +100,8 @@ class StartApprovalDialog(PictureWindow):
         late = review.get("can_buy") is False  # The rule cannot buy before this approval ends, or never does.
         self.lead.setText("Buys" if late else "Buys up to")
         self.large.setText("nothing" if late else usd(limits.get("max_exposure_usd")))
-        allowed, rule = set(review.get("allowed_symbols") or ()), rule_name(review.get("strategy_label") or "")
-        by = f", {'fund ' if allowed - set(FUNDS) else ''}rule {rule}" if rule and allowed & set(FUNDS) else ""
+        allowed, rule = set(review.get("allowed_symbols") or ()), _strategy(review)
+        by = f", {'fund ' if allowed - set(FUNDS) else ''}strategy {rule}" if rule and allowed & set(FUNDS) else ""
         self.line.setText(("before it ends" if late else f"{usd(limits.get('max_order_usd'))} per order") + by)
         orders, most = limits.get("max_orders", "?"), usd(limits.get("max_daily_notional_usd"))
         starts, self.ends = instant(review.get("starts_at")), instant(review.get("expires_at"))
@@ -274,6 +276,13 @@ class StartApprovalDialog(PictureWindow):
         self.mark.adjustSize()
         self.mark.move(self.edge, 22)
         return self._head + self.line.geometry().bottom() + 24
+
+
+def _strategy(review: dict[str, Any]) -> str:
+    """The strategy with the numbers of its sliders, as the phone names it: what is approved is never only a name."""
+    if not (profile := review.get("strategy")):
+        return rule_name(review.get("strategy_label") or "")
+    return in_words(parse_strategy(profile), review["allocation_policy"]["min_regime_confidence"])
 
 
 def _symbols(symbols) -> str:

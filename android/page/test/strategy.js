@@ -1,16 +1,14 @@
-// The page Strategy: fingers, keys, fields, what is saved, and its words about money. Build the page first, then node test/strategy.js (needs Playwright with Chromium).
-const assert = require("node:assert/strict"), path = require("node:path"), { pathToFileURL } = require("node:url"), { chromium } = require("playwright");
+// The page Strategy: fingers, keys, fields, what is saved, and its words about money.
+const assert = require("node:assert/strict"), { test } = require("./page.js");
 
-const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800, 1280, 1], [1280, 800, 1]], BACK = "#slide-lookback_minutes", MOVE = "#exact-entry_bps";
-(async () => {
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
-  const context = await browser.newContext({ hasTouch: true, isMobile: true, timezoneId: "America/New_York", reducedMotion: "reduce" }), page = await context.newPage(), cdp = await context.newCDPSession(page);
-  page.on("pageerror", error => { throw error; });
-  page.on("console", message => { if (message.type() === "error") throw Error(message.text()); });
+const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800, 1280, 1], [1280, 800, 1]], BACK = "#slide-lookback_minutes", MOVE = "#exact-entry_bps", RULE = '[href="#limits/rule"]';
+/** Short ways to use this page in one browser window. `state` waits until Python has answered and says what the page shows. */
+async function hand(begin) {
+  const { page, context, hold } = await begin("savedrule"), cdp = await context.newCDPSession(page), url = page.url().split("?")[0];
+  let times = 0;
   const settled = () => page.waitForFunction(() => { const { rule, spot, error } = stage(look.mode); return (!rule?.name || spot || error) && !document.querySelector(".plot.old"); });
   const load = async (scene, at = "", text = 1) => {
-    await page.goto("about:blank");
-    await page.goto(`${pathToFileURL(path.join(__dirname, "../dist/demo/index.html")).href}?scene=${scene}&seed=1&text=${text}${at}`);
+    await page.goto(`${url}?scene=${scene}&seed=1&text=${text}&time=${++times}${at}`);  // Another address each time, so that the page begins anew.
     await page.waitForSelector("#page h1");
   };
   const open = async (scene, [width, height, text] = SIZES[0]) => {
@@ -33,12 +31,21 @@ const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800,
     await touch(end);
     return state();
   };
+  /** From now on each answer to `operation` goes through `change` on its way to the page. */
+  const answers = (operation, change) => page.evaluate(`(() => { const before = ask, change = ${change}; ask = async (operation, payload) => { const answer = await before(operation, payload); return operation === "${operation}" ? change(answer, payload) : answer; }; })()`);
+  const go = async (address, wait) => { await page.evaluate(address => { location.hash = address; }, address); await page.waitForSelector(wait); };
+  const saved = () => page.evaluate(() => { const { name, parameters } = setup.document.strategy; return [name, ...Object.values(parameters)].join(" "); });
+  /** Python's answer to the next pictures waits until the test lets it through. */
+  const wait = () => hold(/^app_strategy_look$/), release = () => page.evaluate(() => { holds = /^$/; for (const { pass } of held.app_strategy_look.splice(0)) pass(); });
+  return { page, settled, open, load, state, pick, type, box, touch, swipe, answers, go, saved, wait, release };
+}
+const check = (name, job) => test(`strategy: ${name}`, async begin => job(await hand(begin)));
 
-  // ---------- A finger that scrolls changes nothing; only the knob is dragged ----------
+check("A finger that scrolls changes nothing; only the knob is dragged", async ({ page, open, state, box, touch, swipe }) => {
   const track = '[data-slide="lookback_minutes"]', knob = `${track} .knob`;
   for (const [where, dx] of [[track, 4], [track, 40], [knob, 3], [knob, -40]]) {
     await open("strategy", SIZES[1]);
-    await page.evaluate(() => { document.getElementById("view").scrollTop = 60; });
+    await page.evaluate(() => { document.getElementById("view").scrollTop = 130; });
     const { x, y, width } = await box(where), before = await state(), after = await swipe(x + (where === track ? 60 : width / 2), y + 24, dx, -160);
     assert.ok(after.values === before.values && after.top > before.top, `A finger that scrolls from ${where} makes ${after.values} of ${before.values}`);
   }
@@ -56,11 +63,11 @@ const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800,
   await page.evaluate(() => dispatchEvent(new PointerEvent("pointercancel", { isPrimary: true })));
   await touch("touchEnd");
   assert.equal((await state()).values, moved, "What the browser took back still counts");
+});
 
-  // ---------- A moment is chosen when the finger is lifted, or moves sideways ----------
+check("A moment is chosen when the finger is lifted, or moves sideways", async ({ page, open, state, box, touch, swipe }) => {
   await open("speed");
-  at = await box("#plot");
-  const first = await state();
+  const at = await box("#plot"), first = await state();
   await touch("touchStart", { x: at.x + at.width - 6, y: at.y + 60 });
   assert.equal((await state()).head, first.head, "A finger that only touches the picture has chosen");
   await touch("touchEnd");
@@ -69,20 +76,22 @@ const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800,
   assert.notEqual((await swipe(at.x + at.width - 10, at.y + 60, 20 - at.width, 2)).head, late.head, "A finger along the picture does nothing");
   await page.click("#do-mark-1");
   assert.equal(await page.evaluate(() => stage("paper").at), 1, "The arrow does not lead to the next moment");
+});
 
-  // ---------- Fields and keys ----------
+check("Fields and keys", async ({ page, open, state, type }) => {
   await open("strategy");
   assert.deepEqual(await type(MOVE, "0,45").then(({ values, help }) => [values, help]), ["120 0.45", ""], "A comma is no point");
-  for (const text of ["", "abc", "0.2", "5", "1.2.3"]) assert.deepEqual(await type(MOVE, text).then(({ values, help }) => [values, help]), ["120 0.45", "0.30 to 1.00 percent"], `"${text}" was taken`);
+  for (const text of ["", "abc", "0.2", "5", "1.2.3"]) assert.deepEqual(await type(MOVE, text).then(({ values, help }) => [values, help]), [`120 ${text}`, "0.30 to 1.00 percent"], `"${text}" was taken`);
   assert.deepEqual(await type(MOVE, "0.6").then(({ values, help }) => [values, help]), ["120 0.60", ""], "A right value leaves the fault");
   const steps = [];
   await page.focus(BACK);
   for (const key of ["ArrowLeft", "Home", "End", "ArrowRight", "ArrowLeft"]) { await page.press(BACK, key); const { values, focus } = await state(); steps.push(values.split(" ")[0]); assert.equal(`#${focus}`, BACK, "The slider lost the focus"); }
   assert.equal(steps.join(), "105,31,120,120,105", "Keys do not lead from step to step");
   await page.click("#do-reset-lookback_minutes");
-  assert.equal((await state()).values, "120 0.60", "Preset sets another slider too");
+  assert.equal((await state()).values, "120 0.60", "Reset sets another slider too");
+});
 
-  // ---------- What was saved stays until it is changed, and is asked for as a whole rule that Python has checked ----------
+check("What was saved stays until it is changed, and is asked for as a whole rule that Python has checked", async ({ page, open, state, pick }) => {
   await open("ownvalues");
   const saved = await page.evaluate(() => JSON.stringify(setup.document.strategy));
   assert.deepEqual(await state().then(({ values, note }) => [values, note]), ["100 0.50", ""], "Saved values were changed by looking at them");
@@ -103,8 +112,19 @@ const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800,
   assert.deepEqual(await page.evaluate(() => [setup.document.strategy.parameters, setup.document.scope.night, setup.night]), [{ opening_range_minutes: 30, breakout_buffer_bps: 4 }, false, true], "Not what was chosen is saved, or the night was forgotten");
   await page.evaluate(() => { location.hash = "limits/rule"; });
   assert.equal((await pick("qqq_momentum")).note, "The night goes on. Needs your approval.");
+});
 
-  // ---------- An answer never shows another rule, day or value ----------
+check("Limits may stop a purchase, never a sale", async ({ page, open, pick }) => {
+  await open("savedrule");
+  await pick("opening_breakout");
+  await page.evaluate(() => { location.hash = "limits/moments"; });
+  await page.waitForSelector("#sheet .row");
+  const moments = await page.evaluate(() => [...document.querySelectorAll("#sheet .row")].map(row => row.innerText));
+  const stopped = moments.findIndex(text => /Limits may stop this/.test(text));
+  assert.ok(stopped > 0 && moments.slice(stopped).every(text => /buy/.test(text) ? /Limits may stop this/.test(text) : /Only if it was bought/.test(text)) && moments.slice(stopped).some(text => /sell/.test(text)), `After the limits the moments are told as ${moments.join(" | ")}`);
+});
+
+check("An answer never shows another rule, day or value", async ({ page, settled, open, state }) => {
   await open("strategy");
   const held = await page.evaluate(async () => {
     const real = GrandeHost.postMessage, kept = [];
@@ -121,8 +141,9 @@ const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800,
   assert.deepEqual(held, [true, "", "No proven edge."], "While it computes, something of the last rule is told");
   await settled();
   assert.match((await state()).why, /average/, "A late answer shows another rule");
+});
 
-  // ---------- While Live runs: what GRANDE did, and nothing else is told as done. Nothing here changes the session ----------
+check("While Live runs: what GRANDE did, and nothing else is told as done. Nothing here changes the session", async ({ page, open, state, pick }) => {
   await open("liverule");
   const engine = () => page.evaluate(() => JSON.stringify([setup, status.generation, status.running]));
   const before = await engine(), done = await state();
@@ -139,8 +160,9 @@ const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800,
   await page.waitForSelector("#page .hero,#page [href='#home/watch']");
   await page.evaluate(() => { location.hash = "limits/rule"; });
   assert.match((await state()).head, /^(Sold|Bought) /, "What was only looked at has become the choice");
+});
 
-  // ---------- Practice: every rule, no cost, nothing pale, and its settings reach the run ----------
+check("Practice: every rule, no cost, nothing pale, and its settings reach the run", async ({ page, open, state, pick }) => {
   await open("speed");
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll(".pick b")].slice(0, 2).map(node => node.innerText)), ["Speed", "Speeding up"]);
   assert.ok(!(await pick("bend")).note && !await page.locator("#plot .pale").count(), "Practice tells what real money would cost");
@@ -152,8 +174,9 @@ const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800,
   await page.click("#do-paperStart");
   await page.waitForFunction(() => paperOn() && journal?.session);
   assert.deepEqual(await page.evaluate(() => [journal.session.strategy_profile].map(({ name, parameters }) => [name, parameters.breakout_buffer_bps])), [["opening_breakout", 4]]);
+});
 
-  // ---------- Every state says that there is no proven edge, and every size keeps its picture, its targets and Close ----------
+check("Every state says that there is no proven edge, and every size keeps its picture, its targets and Close", async ({ page, open, load, pick, box }) => {
   for (const [scene, at] of [["computing"], ["norecord"], ["outdated", "#limits/rule"], ["paper", "#practice/rule"], ["liverule"], ["night", "#limits/rule"], ["bend"]]) {
     await load(scene, at);
     await page.waitForSelector(".past");
@@ -167,7 +190,7 @@ const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800,
     await open(scene, size);
     const names = await page.evaluate(order => setup.order[order], order);
     for (const name of names) {
-      await pick(name);
+      assert.ok((await pick(name)).head !== "Cannot be shown" || scene === "liverule", `${scene}, ${name}`);  // The demo knows what GRANDE did today only for its own rule.
       const wrong = await page.evaluate(() => {
         const wrong = [], shape = document.querySelector("#plot clipPath path"), price = shape && Number(shape.getAttribute("d").match(/V([\d.]+)/)[1]) - 44;
         if (!document.querySelector("#rule-cash:checked") && !(price > 95.9)) wrong.push(`the price is ${price} px high`);
@@ -191,8 +214,9 @@ const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800,
       await page.waitForFunction(() => !document.querySelector("#do-leave-sheet"));
     }
   }
+});
 
-  // ---------- What has the focus is in sight, and has a name ----------
+check("What has the focus is in sight, and has a name", async ({ page, open }) => {
   for (const size of SIZES.slice(0, 4)) {
     await open("strategy", size);
     for (const key of ["Tab", "Shift+Tab"]) for (let i = 0; i < 16; i++) {
@@ -208,6 +232,222 @@ const SIZES = [[412, 892, 1], [360, 640, 1], [320, 568, 2], [892, 412, 1], [800,
     }
   }
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#page button,#page input,#page a")].filter(node => !(node.getAttribute("aria-label") || node.textContent).trim() && !node.labels?.length).map(node => node.id)), [], "A control has no name");
-  await browser.close();
-  console.log("Strategy: fingers, keys, fields, choices, records, words and sizes hold.");
-})();
+});
+
+// ---------- What two people who tried to break this page have found ----------
+
+check("Trying a slider chooses nothing, and what is approved is named with its numbers", async ({ page, open, state, type, go }) => {
+  await open("savedrule");
+  await page.press(BACK, "ArrowLeft");
+  assert.match((await state()).values, /^105 /);
+  await go("limits", RULE);
+  assert.deepEqual(await page.evaluate(() => Object.keys(form)), [], "Leaving without Save keeps what was only tried");
+  assert.match(await page.innerText(RULE), /Recent move, 120 min, 0\.30%/, "The list does not name the numbers");
+  await go("limits/rule", ".strat");
+  await page.fill(MOVE, "0.45");
+  await page.evaluate(() => DO.leave());  // The arrow back, with the number still in its field.
+  await page.waitForSelector(RULE);
+  assert.deepEqual(await page.evaluate(() => [Object.keys(form), typed]), [[], {}], "Leaving a field without Save keeps its number");
+  await go("limits/rule", ".strat");
+  await type(MOVE, "0.6");
+  await page.click("#do-save");
+  await page.waitForSelector("#do-review");
+  await page.click("#do-review");
+  await page.waitForSelector("#word-approve");
+  assert.match(await page.innerText("#page .facts"), /Recent move, 120 min, 0\.60%/, "The approval does not name the numbers");
+});
+check("All terms tell the numbers of the sliders, not those that are stored for them", async ({ page, open, state, pick, go }) => {
+  await open("savedrule");
+  await pick("opening_breakout");
+  await page.press("#slide-breakout_buffer_bps", "ArrowRight");
+  const [, shown] = (await state()).values.split(" ");
+  await page.click("#do-save");
+  await page.waitForSelector("#do-review");
+  await page.click("#do-review");
+  await page.waitForSelector("#word-approve");
+  await go("limits/terms", "#strategy");
+  const terms = (await page.evaluate(() => document.querySelector("#strategy").textContent)).replace(/\s+/g, " ");
+  assert.ok(terms.includes(`Distance${shown}%`) && terms.includes("Opening range30 min"), `The slider stands at ${shown}, and the terms say ${terms}`);
+});
+check("A session that ends takes the slider out of the hand", async ({ page, open, box, touch }) => {
+  await open("liverule");
+  const at = await box(`[data-slide="lookback_minutes"] .knob`), y = at.y + 24;
+  await touch("touchStart", { x: at.x + 24, y });
+  await touch("touchMove", { x: at.x - 30, y });
+  await page.evaluate(() => DO.stop());
+  await page.waitForFunction(() => !live() && !stuck());
+  await page.waitForTimeout(100);
+  await touch("touchMove", { x: at.x - 90, y });
+  await touch("touchEnd");
+  await page.waitForTimeout(100);
+  assert.deepEqual(await page.evaluate(() => Object.keys(form).filter(id => id.startsWith("f-"))), [], "The finger went on in the owner's choice");
+});
+check("A number that is refused is never passed over", async ({ page, open, saved }) => {
+  for (const [scene, press, field, text] of [["savedrule", "Save", MOVE, "0.2"], ["savedrule", "Save", MOVE, "abc"], ["savedrule", "Save", MOVE, ""], ["strategy", "Next", MOVE, "9"], ["speed", "Done", "#exact-slope_minutes", "500"]]) {
+    await open(scene);
+    const before = await saved(), place = await page.evaluate(() => location.hash);
+    await page.fill(field, text);
+    await page.click(`.foot >> text=${press}`, { force: true });
+    await page.waitForTimeout(300);
+    assert.deepEqual(await page.evaluate(field => [location.hash, document.querySelector(field)?.value, !!document.querySelector(".slide .fault")], field), [place, text, true], `${press} passes over "${text}"`);
+    assert.equal(await saved(), before);
+  }
+});
+check("Before the first save, the rule is tried with the funds of the form", async ({ page, open, state, go }) => {
+  await open("strategy");
+  await go("limits/funds", "#f-SQQQ");
+  await page.click("#f-SQQQ");
+  await go("limits/rule", ".strat");
+  const { past } = await state();
+  assert.deepEqual(await page.evaluate(() => [...new Set(stage("f").spot.marks.map(({ fund }) => fund))]), await page.evaluate(() => chosenFunds()), "It buys a fund that is not chosen");
+  assert.match(past, /not tested/, "One fund alone was never tested");
+});
+check("A page that stays open over night takes the new names of the days", async ({ page, open, state, answers }) => {
+  await open("savedrule");
+  await page.evaluate(() => DO.day(look.days[1].id));
+  await state();
+  await answers("app_strategy_days", answer => ({ days: [{ ...answer.days[0], short: "Mon" }] }));
+  await page.evaluate(() => { look.dated = 0; draw(); });
+  await page.waitForTimeout(300);
+  const after = await state();
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll(".day .tick i")].map(node => node.textContent)), ["Mon"], "The days keep their old names");
+  assert.match(after.head, /^Would buy/, "A day that is gone is still asked for");
+});
+check("What the limits stop, and what a choice costs, is told for the value that is shown", async ({ page, open, state, pick, answers, go }) => {
+  await open("savedrule");
+  await go("limits/moments", "#sheet .row");
+  assert.match(await page.innerText("#sheet"), /Limits may stop this/);
+  await open("savedrule");
+  await answers("app_strategy_look", (answer, { positions }) => ({ ...answer, cost: [`For ${positions[0]}.`], positions: answer.positions.map(position => ({ ...position, cost: [`For ${position.values}.`] })) }));
+  await pick("opening_breakout");
+  await page.waitForTimeout(900);  // The other steps are asked ahead.
+  await page.press("#slide-opening_range_minutes", "ArrowRight");
+  const { values, note } = await state();
+  assert.ok(note.startsWith(`For ${values.split(" ").map(Number)}.`), `The slider stands at ${values}, and the cost is that of "${note}"`);
+});
+check("The words of times, days and approvals are true", async ({ page, open }) => {
+  await open("savedrule");
+  const [early, ...heads] = await page.evaluate(() => {
+    const opened = Date.parse("2027-01-11T14:30:00Z"), spot = { marks: [], near: null, later: "", waits: "" }, head = (short, now) => headline({ day: { opened, now, short, seconds: 23400 }, spot, at: 0 })[0].replace(/\s/g, " ");
+    return [hour({ opened }, -8e4).replace(/\s/g, " "), head("Mon", 9000), head("Today", 9000), head("Today", 23360)];
+  });
+  assert.equal(early, "Sun 11:16 AM", "A purchase of the day before reads as one of this day");
+  assert.deepEqual(heads, ["No buy by 12:00 PM", "No buy yet", "No buy this day"]);
+  assert.match(await page.evaluate(() => { told = { ...told, free: false }; draw(); return document.querySelector(".foot").innerText; }), /^Saved: Recent move/, "Nothing was approved");
+});
+check("What is saved is what stood there when Save was pressed", async ({ page, open, state, pick, answers, saved }) => {
+  await open("savedrule");
+  await pick("opening_breakout");
+  await page.press("#slide-breakout_buffer_bps", "ArrowRight");
+  await state();
+  await answers("app_strategy_look", async (answer, { day }) => { if (day === "example") await new Promise(done => setTimeout(done, 500)); return answer; });
+  await page.click("#do-save");
+  await page.evaluate(() => { document.getElementById("rule-qqq_momentum").click(); sliderOf("opening_range_minutes").write(15); });
+  await page.waitForFunction(() => !busy);
+  assert.deepEqual([await saved(), await page.evaluate(() => [location.hash, refused?.text])], ["opening_breakout 30 4", ["#limits", undefined]]);
+});
+
+// ---------- Under a finger nothing moves away ----------
+check("A tap on Save counts while a number is still in its field, and a tap in a field takes the old number away", async ({ page, open, state, box, pick, go, saved }) => {
+  await open("savedrule");
+  let at = await box("#exact-lookback_minutes");
+  await page.touchscreen.tap(at.x + at.width - 12, at.y + 24);
+  await page.keyboard.type("60");
+  assert.equal(await page.inputValue("#exact-lookback_minutes"), "60", "The new number is written behind the old one");
+  at = await box("#do-save");
+  await page.touchscreen.tap(at.x + 100, at.y + 16);
+  await page.waitForFunction(() => location.hash === "#limits", undefined, { timeout: 3000 }).catch(() => assert.fail("The tap on Save is lost"));
+  assert.equal(await saved(), "qqq_momentum 60 30");
+  await go("limits/rule", ".strat");
+  await page.fill(MOVE, "0.45");
+  assert.equal(await page.getAttribute("#do-save", "aria-disabled"), null, "Save is off while a right number is typed");
+  await page.evaluate(() => document.getElementById("do-save").click());  // As a screen reader presses, with the focus still in the field.
+  await page.waitForFunction(() => location.hash === "#limits", undefined, { timeout: 3000 }).catch(() => assert.fail("A press without the focus is lost"));
+  assert.equal(await saved(), "qqq_momentum 60 45");
+  await open("strategy", SIZES[2]);
+  await page.fill(MOVE, "0.4");  // Reset now needs a line of its own.
+  await page.evaluate(() => document.querySelector("#page .foot .btn").scrollIntoView());
+  at = await box("#page .foot .btn");
+  await page.touchscreen.tap(at.x + 40, at.y + 30);
+  await page.waitForFunction(() => location.hash === "#limits/amounts", undefined, { timeout: 3000 }).catch(() => assert.fail("The tap on Next is lost"));
+  await open("strategy");
+  await pick("opening_breakout");
+  assert.ok((await state()).note, "What this rule costs is not told");
+  await page.evaluate(() => { window.foot = document.querySelector("#page .foot .btn"); });
+  await pick("qqq_momentum");
+  assert.ok(await page.evaluate(() => foot.isConnected), "Next is another button once Python has answered, so a tap in between is lost");
+});
+check("A finger that scrolls from the picture changes no moment and leaves nothing behind", async ({ page, open, state, box, swipe }) => {
+  await open("speed", SIZES[1]);
+  for (const [dx, dy] of [[-40, -120], [-60, -130], [50, -110]]) {
+    const at = await box("#plot"), before = await state();
+    const after = await swipe(at.x + 200, at.y + 100, dx, dy);
+    assert.deepEqual([after.head, await page.evaluate(() => finger)], [before.head, undefined], `${dx}, ${dy}`);
+    await page.evaluate(() => { document.getElementById("view").scrollTop = 0; });
+  }
+});
+check("While Python computes, every row keeps its place", async ({ page, open, state, wait, release }) => {
+  await open("savedrule");
+  const places = () => page.evaluate(() => [".plot", ".scale", ".past", ".day", ".slide"].map(name => { const { top, height } = document.querySelector(name).getBoundingClientRect(); return `${name} ${Math.round(top)} ${Math.round(height)}`; }));
+  for (const change of ["DO.day(look.days[1].id)", "(({ stops, write }) => write(stops[1]))(sliderOf('entry_bps'))", "DO.strategy('day')", "DO.strategy('close_momentum')"]) {
+    const before = await places();
+    await wait();
+    await page.evaluate(`look.spots = {}; ${change}`);
+    await page.waitForSelector(".plot.old");
+    assert.deepEqual(await places(), before, change);
+    assert.doesNotMatch(await page.evaluate(() => document.querySelector(".now").innerText), /\S/, "An old moment is told");
+    await release();
+    await state();
+  }
+});
+check("The button is in sight, the sliders are long enough, and the times stand in order", async ({ page, open, state, pick }) => {
+  for (const size of [[412, 892, 1], [360, 800, 1], [393, 851, 1], [673, 841, 1], [892, 412, 1], [412, 892, 1.3], [360, 800, 1.15], [1024, 768, 1], [1000, 700, 1], [700, 900, 1], [800, 1280, 1], [1280, 800, 1]]) for (const scene of ["savedrule", "strategy", "speed"]) {
+    await open(scene, size);
+    await page.evaluate(() => { document.documentElement.style.setProperty("--top", "32px"); document.documentElement.style.setProperty("--bot", "24px"); look.fitted = ""; draw(); });
+    if (scene !== "speed") await pick("opening_breakout");
+    await page.press(".glide input", "ArrowRight");
+    await state();
+    const wrong = await page.evaluate(() => {
+      document.getElementById("view").scrollTop = 0;
+      const wrong = [], { bottom } = document.querySelector(".foot .btn").getBoundingClientRect(), [first, , last] = [...document.querySelectorAll(".look .scale span")].map(node => node.getBoundingClientRect());
+      if (bottom > innerHeight - 24) wrong.push(`the button ends at ${bottom}`);
+      for (const node of document.querySelectorAll(".glide")) { const step = (node.clientWidth - 28) / (node.querySelectorAll("i:not(.home)").length); if (step < 24) wrong.push(`${step.toFixed()} px from step to step`); }
+      if (Math.abs(first.top - last.top) > 1 || last.left < first.right) wrong.push("the closing time is not at the end");
+      return wrong;
+    });
+    assert.deepEqual(wrong, [], `${size}, ${scene}`);
+  }
+});
+
+// ---------- What is seen explains itself ----------
+check("Every setting is explained, and its button says what it does", async ({ page, open, state }) => {
+  await open("strategy");
+  await page.press(BACK, "ArrowLeft");
+  await state();
+  assert.match(await page.innerText("#do-reset-lookback_minutes"), /^Reset/);
+  await page.click(".slide .set a");
+  await page.waitForSelector("#sheet .facts");
+  assert.match(await page.innerText("#sheet"), /^Look back\s+Compares QQQ with its price this long ago\./);
+  await page.click("#do-leave-sheet");
+  await page.waitForFunction(() => document.activeElement.matches(".set a"));
+  assert.deepEqual(await page.evaluate(() => setup.strategies.flatMap(rule => rule.sliders.filter(({ key }) => !settingOf(rule, key).help).map(({ key }) => `${rule.name} ${key}`))), []);
+});
+check("SQQQ is hollow, and funds without room for their name are named above", async ({ page, open, pick }) => {
+  await open("strategy");
+  assert.deepEqual(await page.evaluate(() => [document.querySelectorAll("#plot .inner").length, stretches(stage("f").spot).filter(({ fund }) => fund === "SQQQ").length]), [1, 1]);
+  await open("speed");
+  assert.deepEqual(await page.evaluate(() => ["TQQQ", "SQQQ"].filter(fund => ![...document.querySelectorAll("#plot text")].some(node => node.textContent === fund))), []);
+  const edges = async () => page.evaluate(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector(".day>.btn")); return Math.round(range.getBoundingClientRect().right); }), some = await edges();
+  await pick("cash");
+  assert.equal(await edges(), some, "\"0 buys\" stands elsewhere than \"8 buys\"");
+  await open("speed", SIZES[1]);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll(".pick>span:not(.sr)")].map(node => node.getBoundingClientRect()).filter(({ left }, i, all) => i && left - all[i - 1].right < 7.5).length), 0, "The cards touch");
+  await open("savedrule", SIZES[2]);
+  assert.ok(await page.evaluate(() => document.querySelector(".now .tri").getBoundingClientRect().left >= document.querySelector(".look,.plot").getBoundingClientRect().left && document.querySelector(".now .tri").getBoundingClientRect().left >= document.querySelector(".plot").getBoundingClientRect().left), "The triangle hangs out of its headline");
+});
+test("strategy: one clock, so what a choice costs is told in the time of the phone", async begin => {
+  const app = await begin("strategy", { zone: "America/Los_Angeles" });
+  await app.until("No picture", () => document.querySelector(".past[href]"));
+  await app.read(() => DO.strategy("opening_breakout"));
+  await app.has(".foot", "Start before 6:30 AM");
+});

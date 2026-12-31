@@ -1,7 +1,7 @@
 """What a rule would have done on the days that GRANDE recorded, and what GRANDE did today: the answers for the page Strategy of phone and desktop.
 
-Everything here only reads, and nothing reaches a running session. The setup that is saved, its limits and its records are read here and never
-sent by a page, so that a page cannot show other limits than those that hold.
+Everything here only reads, and nothing reaches a running session. While one runs, its saved setup and its records count, and nothing that a page
+sends beside them, so that a page cannot show other limits than those that hold. Before that the setup on the screen counts, as it would be saved.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from grande_alpha.strategy.mixed_portfolio import ETFS, AllocationPolicy
 from grande_alpha.strategy.registry import StrategyProfile, parse_strategy, strategy_profile
 from grande_alpha.strategy.stream import QuoteStream, previous_close
 
-from .candidate_profile import candidate_strategy, check_live_rule, night_works
+from .candidate_profile import candidate_strategy, check_live_rule, night_works, policy_of
 from .day_records import filled_orders, open_records, used_between
 from .equity_ledger import used_up
 from .situation import clock
@@ -126,34 +126,47 @@ def _read(directory: Path, key: str, running: bool) -> tuple[date, Rows, Rows]:
     return day, rows, last
 
 
-def stops_after(marks: list[preview.Mark], limits: dict[str, Any], used: tuple[int, float] = (0, 0.0)) -> int | None:
-    """After how many purchases of this day the saved limits stop the next one, or None when they stop none. `used` are the orders and
-    dollars that the night has already taken from them.
+def stops_after(marks: list[preview.Mark], limits: dict[str, Any], most: float | None, used: tuple[int, float] = (0, 0.0)) -> int | None:
+    """After how many purchases of this day the limits may stop the next one, or None when they stop none. `most` is what the rule puts into a
+    fund at most. While nobody knows that, only what the night has used up is told. `used` are the orders and dollars that it took.
 
-    As a session counts: purchases and sales both use up the traded amount and the orders, and only purchases are refused. The largest amount
-    that may be held is assumed to be there, and that it is settled money is not checked.
+    As a session counts: purchases and sales both use up the traded amount and the orders, and only purchases are refused. A purchase often
+    ends below the largest amount, because its last order is refused once the fund has risen. Then more of them fit in than this says, never
+    fewer. That it is settled money is not checked.
     """
     (orders, traded), bought, held, least = used, 0, 0.0, limits["max_order_usd"]
     for mark in marks:
         if mark.buys:
             if used_up(orders, traded, limits["max_orders"], limits["max_daily_notional_usd"]):
                 return bought
-            held = min(limits["max_exposure_usd"], limits["max_daily_notional_usd"] - traded, (limits["max_orders"] - orders) * least)
+            if most is None:
+                return None
+            held = min(limits["max_exposure_usd"], most, limits["max_daily_notional_usd"] - traded, (limits["max_orders"] - orders) * least)
             bought += 1
         traded, orders = traded + held, orders + math.ceil(held / least - 1e-9)
     return None
 
 
-def _too_late(directory: Path, profile: StrategyProfile, policy: AllocationPolicy, begins: datetime) -> bool:
-    """Whether a session that begins then buys nothing on that day. The rule itself says so, after the prices that a new session finds here."""
-    opened, before, rows = session_bounds(begins, "regular_hours")[0], previous_close(begins), []
+def new_start(directory: Path, policy: AllocationPolicy) -> tuple[datetime, list[preview.Check] | None]:
+    """When a session that is started now sees the first prices of a day, and those that it finds here, or None when they cannot be read."""
+    now, rows = utc_now(), []
+    opened, closed = session_bounds(now, "regular_hours")
+    begins = now if opened <= now < closed else next_opening(now)
+    opened, before = session_bounds(begins, "regular_hours")[0], previous_close(begins)
     try:
         with suppress(sqlite3.Error), open_records(directory, "market_v1.db") as db:  # Nothing was recorded yet.
             rows = _rows(db, before - timedelta(seconds=BEFORE), before) + _rows(db, opened, begins)
     except (TypeError, ValueError):
+        return begins, None
+    return begins, preview.prepare(rows, policy)
+
+
+def _too_late(profile: StrategyProfile, begins: datetime, checks: list[preview.Check] | None) -> bool:
+    """Whether a session that begins then buys nothing on that day. The rule itself says so, after these prices."""
+    if checks is None:
         return False  # Nobody knows, so nothing is promised.
     stream, price = QuoteStream(profile), 1.0
-    for check in preview.prepare(rows, policy):
+    for check in checks:
         if check.price:
             price = check.price
             stream.observe(check.at, price, check.priced)
@@ -162,21 +175,20 @@ def _too_late(directory: Path, profile: StrategyProfile, policy: AllocationPolic
     return stream.signal is None or bool(stream.rule.waits)
 
 
-def costs(directory: Path, profile: StrategyProfile, policy: AllocationPolicy, symbols: list[str], night: bool, wanted: bool) -> list[str]:
-    """What this choice costs, each sentence only when it is true. `night` says whether the setup trades at night now, and `wanted` whether
-    its owner chose that: a rule for the day alone switches the night off without a choice of his."""
-    found, misses, now, works = [], choices.CHOICES[profile.name].misses, utc_now(), night_works(symbols, profile)
+def costs(profile: StrategyProfile, start: tuple[datetime, list[preview.Check] | None], symbols: list[str], night: bool, wanted: bool) -> list[str]:
+    """What this choice costs, each sentence only when it is true. `start` is a new session's, `night` says whether the setup trades at night
+    now, and `wanted` whether its owner chose that: a rule for the day alone switches the night off without a choice of his."""
+    found, misses, works = [], choices.CHOICES[profile.name].misses, night_works(symbols, profile)
     if night and not (works and wanted):
         found.append("The night goes off." if works or profile.name == "cash" else "Day only. The night goes off.")
     elif works and wanted and not night:
         found.append("The night goes on.")
     if misses is not None:
-        opened, closed = session_bounds(now, "regular_hours")
-        begins = now if opened <= now < closed else next_opening(now)
+        begins = start[0]
         latest = session_bounds(begins, "regular_hours")[0] + timedelta(minutes=misses)
-        if _too_late(directory, profile, policy, begins):
+        if _too_late(profile, *start):
             coming = next_opening(begins)
-            tomorrow = coming.date() == now.astimezone(EASTERN).date() + timedelta(days=1)
+            tomorrow = coming.date() == utc_now().astimezone(EASTERN).date() + timedelta(days=1)
             found.append(f"Buys from {'tomorrow' if tomorrow else f'{coming:%A}'}.")
         elif begins <= latest:
             found.append(f"Start before {clock(latest)}.")
@@ -206,45 +218,57 @@ def _done(directory: Path, prices: list[list[float]], opened: datetime, closed: 
             "others": [told(order, held=False) for order in outside if order["at"] not in {order["at"] for order in shown}]}
 
 
-def _limit(stops: int | None, alone: bool) -> str:
-    """The line below a picture in which the limits stop a purchase. `alone`: the night shares them, and nobody knows how much of them it would take."""
+def _limit(stops: int | None, shared: bool) -> str:
+    """The line below a picture in which the limits may stop a purchase. `shared`: the night takes from them too, and nobody knows how much."""
     if stops is None:
         return ""
     if not stops:
         return "The night used up your limits."
-    return f"{'By day alone, your' if alone else 'Your'} limits stop after {stops} buy{'' if stops == 1 else 's'}."
+    return f"Limits may stop after {stops} buy{'' if stops == 1 else 's'}{', sooner after night trades' if shared else ''}."
 
 
-def look(directory: Path, name: str, day: str, mode: str, positions: list[list[float]], *, document: dict[str, Any], running: bool = False,
-         night: bool | None = None, prices: bool = False, rule: dict | None = None, going: Callable[[], bool] = lambda: True) -> dict[str, Any]:
+def _amounts(scope: dict[str, Any]) -> dict[str, Any] | None:
+    """The limits that stop purchases, as long as they are complete and do not contradict each other."""
+    limits = {key: scope.get(key) for key in ("max_order_usd", "max_exposure_usd", "max_daily_notional_usd", "max_orders")}
+    whole = all(type(value) in (int, float) and value > 0 for value in limits.values())
+    return limits if whole and limits["max_order_usd"] <= min(limits["max_exposure_usd"], limits["max_daily_notional_usd"]) else None
+
+
+def account_value(money: dict[str, Any] | None, scope: dict[str, Any]) -> float | None:
+    """The last known value of the account of these limits."""
+    account = scope.get("account_number")
+    return (money or {}).get("value") if account and (money or {}).get("account") == account else None
+
+
+def look(directory: Path, name: str, day: str, mode: str, positions: list[list[float]], *, document: dict[str, Any], form: dict[str, Any] | None = None,
+         value: float | None = None, running: bool = False, night: bool | None = None, prices: bool = False, rule: dict | None = None,
+         going: Callable[[], bool] = lambda: True) -> dict[str, Any]:
     """The moments of a rule on one day, for each position of its sliders.
 
-    `document` is the saved setup, or the one that a form begins with, and `running` whether a session uses it. `night` is what the owner has
-    chosen in the form, if that is not what the setup has. In Practice (`paper`) none of them plays a part, and `rule` may be a whole rule whose
-    other settings are kept. `going` is asked between two positions whether anyone still waits.
+    `document` is the saved setup, or the one that a form begins with, and `running` whether a session uses it. `form` is that setup with what
+    its owner has changed on the screen, `night` whether he wants the night there, and `value` the last known value of the account. In Practice
+    (`paper`) none of them plays a part. `rule` may be a whole rule whose other settings are kept, such as one from a file. `going` is asked
+    between two positions whether anyone still waits.
     """
     if mode not in ("f", "paper") or not isinstance(positions, list) or not 1 <= len(positions) <= MAX_POSITIONS:
         raise ValueError(f"Ask for 1 to {MAX_POSITIONS} positions of a rule")
-    begins, policy, scope, saved, terms = strategy_profile(name), AllocationPolicy(), {}, None, preview.PRACTICE
-    with suppress(KeyError, TypeError, ValueError):
-        (kept := AllocationPolicy(**document["allocation_policy"])).validate()
-        policy = kept
+    # The sliders show their numbers for the confidence that is saved, also in Practice, where there is none that buys.
+    begins, confidence, policy, saved, terms = strategy_profile(name), policy_of(document).min_regime_confidence, AllocationPolicy(), None, preview.PRACTICE
     if mode == "f":
         check_live_rule(begins)
         with suppress(KeyError, TypeError, ValueError):  # An outdated rule has to be chosen again.
             saved = candidate_strategy(document)
-        scope = document["scope"]
+        scope, policy = (form or document)["scope"], policy_of(form or document)
         symbols = scope.get("allowed_symbols") or []
         # As long as nothing is chosen, nothing is ruled out.
         terms = preview.Terms(policy.min_regime_confidence, ETFS & set(symbols) if symbols else ETFS)
         begins = saved if saved and saved.name == name else begins
-    elif rule is not None:
+    if rule is not None:
         begins = parse_strategy(rule)
         if begins.name != name:
             raise ValueError("This is another rule")
-    # In Practice the setup only decides for which confidence the sliders show their numbers: there is none that buys.
-    confidence, policy = policy.min_regime_confidence, policy if mode == "f" else AllocationPolicy()
-    tried = confidence if mode == "f" else choices.CONFIDENCE
+        if mode == "f":
+            check_live_rule(begins)
     chosen = [choices.chosen(begins, values, confidence) for values in positions]
     date_shown, rows, before = _read(directory, day, running)
     opened, closed = session_bounds(_noon(date_shown), "regular_hours")
@@ -259,29 +283,36 @@ def look(directory: Path, name: str, day: str, mode: str, positions: list[list[f
     if first:
         points[-1][0] = min(points[-1][0], told["now"])  # The minute that is not over ends now.
         points.insert(0, [round((first.at - opened).total_seconds()) // 60 * 60, round(first.price, 2)])
-    limits = {key: scope.get(key) for key in ("max_order_usd", "max_exposure_usd", "max_daily_notional_usd", "max_orders")}
-    limited = all(type(value) in (int, float) and value > 0 for value in limits.values())
-    used = used_between(directory, trading_day_began(opened), opened) if mode == "f" and today else (0, 0.0)
-    nights = scope.get("night") is True
-    wanted = nights if night is None else night
-    alone, answer = not today and wanted and mode == "f" and night_works(symbols, chosen[0]), []
+    limits, most, used, shared, start, answer = None, None, (0, 0.0), False, None, []
+    if mode == "f":
+        # Before anything is saved, a choice changes only the form.
+        nights, limits = document["scope"].get("night") is True, _amounts(scope)
+        wanted = nights if night is None else night
+        nights = nights if _amounts(document["scope"]) else wanted
+        # Stocks share the limits, and nobody knows how much of them they would take.
+        most = policy.fund_fraction * value if value and set(symbols) <= ETFS | {"QQQ"} else None
+        used = used_between(directory, trading_day_began(opened), opened) if today else used
+        shared = not today and wanted and night_works(symbols, begins)
+        start = new_start(directory, policy) if choices.CHOICES[name].misses is not None else None
     for index, (values, profile) in enumerate(zip(positions, chosen, strict=True)):
         if index and not going():
             return {"dropped": True}
         if real := running and today and mode == "f" and profile == saved:
-            answer.append({"values": values, "profile": profile.as_dict(), "first": 0, "closing": None, "waits": "", "later": "", "stops": None, "limit": "", "from": "",
-                           "real": real, "error": "", "near": None, "lines": [], "curves": [], "past": past_years.past(profile, tried)} | _done(directory, points, opened, closed))
-            continue
-        found = _position(profile, checks, last, opened, closed, confidence, terms, limits if limited else None, used)
-        answer.append({"values": values} | found | {"limit": _limit(found["stops"], alone), "past": past_years.past(profile, tried)})
-    return {"day": told, "prices": points if prices else None,
-            # Before anything is saved, a choice changes only the form.
-            "cost": costs(directory, chosen[0], policy, symbols, nights if limited else wanted, wanted) if mode == "f" else [], "positions": answer}
+            found = {"profile": profile.as_dict(), "first": 0, "closing": None, "waits": "", "later": "", "stops": None, "limit": "", "from": "",
+                     "real": real, "error": "", "near": None, "lines": [], "curves": []} | _done(directory, points, opened, closed)
+        else:
+            found = _position(profile, checks, last, opened, closed, confidence, terms)
+            marks = found.pop("found")
+            stops = stops_after(marks, limits, most, used) if limits else None
+            found |= {"stops": stops, "limit": _limit(stops, shared)}
+        answer.append({"values": values} | found | {"cost": costs(profile, start, symbols, nights, wanted) if mode == "f" else [],
+                                                    "past": past_years.past(profile, terms.funds, policy)})
+    return {"day": told, "prices": points if prices else None, "positions": answer}
 
 
 def _position(profile: StrategyProfile, checks: list[preview.Check], before: list[preview.Check], opened: datetime, closed: datetime,
-              confidence: float, terms: preview.Terms, limits: dict[str, Any] | None, used: tuple[int, float]) -> dict[str, Any]:
-    """`confidence` is the one for which the sliders show their numbers, also in Practice, where none is the least that buys."""
+              confidence: float, terms: preview.Terms) -> dict[str, Any]:
+    """`confidence` is the one for which the sliders show their numbers. `found` are all moments, also those that are too many to draw."""
     stream = QuoteStream(profile)
     found = preview.moments(stream, checks, terms, before)
     sketch = preview.Sketch(profile, lambda at: round((at - opened).total_seconds()), terms.confidence)
@@ -291,7 +322,7 @@ def _position(profile: StrategyProfile, checks: list[preview.Check], before: lis
     # Near the close the first bar of the last half hour has to be complete.
     closing = None if later is None or waits else round((closed - opened).total_seconds()) - CLOSING_MINUTES * 60 + profile.interval_seconds
     return {"profile": profile.as_dict(), "first": sketch.second(found.first) if found.first and not waits else None, "closing": closing, "waits": waits,
-            "later": "" if found.marks else later or "", "stops": stops_after(found.marks, limits, used) if limits else None,
+            "later": "" if found.marks else later or "", "found": found.marks,
             "from": choices.buys_from(profile, terms.confidence, confidence), "real": False, "error": "Too many to show" if many else "", "night": "", "others": [],
             "marks": [] if many else [sketch.mark(mark) for mark in found.marks],
             "near": sketch.mark(found.nearest, largest=True) if found.nearest and found.first and not found.marks and not waits else None,

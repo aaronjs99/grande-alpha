@@ -44,14 +44,24 @@ from grande_alpha.execution.mixed_engine import mixed_candidate_digest, note_mon
 from grande_alpha.execution.order_watch import OrderWatch
 from grande_alpha.execution.production import build_production_engine
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
-from grande_alpha.execution.settling import ACCEPTED_AGE, MINIMUM_AGE, approval_doubt, listing_age, look
+from grande_alpha.execution.settling import (
+    ACCEPTED_AGE,
+    MINIMUM_AGE,
+    OrderUnclear,
+    Settling,
+    approval_doubt,
+    listing_age,
+    look,
+)
 from grande_alpha.execution.standing import validate_contract
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission, WorkerState
 from grande_alpha.execution.worker_ipc import failure_text
 from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.worker_research import WorkerResearch
+from grande_alpha.strategy.choices import values
 from grande_alpha.strategy.market import MarketHistory, market_input
-from grande_alpha.strategy.mixed_portfolio import ETFS, approval_evidence
+from grande_alpha.strategy.mixed_portfolio import ETFS
+from grande_alpha.strategy.past_years import approval_evidence
 
 CONNECT_CLOSE_SECONDS = 12.0
 CONNECT_AGAIN_SECONDS = 10.0
@@ -59,6 +69,8 @@ NIGHT_ORDER_END_SECONDS = 20.0  # How long an ending session looks for the end o
 NIGHT_ORDER_LOOK_SECONDS = 2.0
 NIGHT_ORDER_AGAIN = (4,)  # Seconds until the request to cancel is repeated then: it may have been lost, and there is little time.
 NIGHT_ORDER_LATER_SECONDS = 60.0  # The pause between two looks after that, for as long as Robinhood may keep the order open.
+ORDER_LAG = timedelta(minutes=5)  # Robinhood may list the end of a night order that ran out so much later.
+ORDER_STATES = ("submitting", "unknown", "open")  # Sent, and its end is not known.
 NEWER_SIGN_IN = "Another sign-in has taken over"
 SETTING_SECONDS = 10.0  # So long may Robinhood take to say whether its trade approvals are on.
 SETTING_READ_SECONDS = 300.0  # How soon a session sees that the owner has turned them off.
@@ -163,6 +175,7 @@ class BrokerSessionRuntime:
         self._engine = None  # The engine of the last session.
         self._waiting = False
         self._order_watch: asyncio.Task | None = None  # It looks after the orders that are open while no session does.
+        self.order_look = ""  # What that finds, in the words of a check, such as "SETTLING". Empty while nothing is looked for.
         self.ending_order = False  # No session runs and a night order is being cancelled, for the first seconds of that.
         self.orders_cancelled = False  # Night orders were left, and Robinhood's list then showed every one of them cancelled.
         self._connect_lock = asyncio.Lock()
@@ -273,7 +286,7 @@ class BrokerSessionRuntime:
         for read in (lambda: self._read_approvals(*tradable), lambda: self._read_value(accounts), self._read_prices):
             try:
                 # A session reads them at its first check, and a night order that is to be cancelled cannot wait, also after the first seconds.
-                answered = self.control.current().running or self._order_watch is not None and not self._order_watch.done() or await read()
+                answered = self.control.current().running or self.order_look and self.control.left_behind().get("night_open") or await read()
             except Exception:
                 answered = False
             if answered is False:  # Connect works without them, but a refusal, or no answer within the broker's limit, has ended the connection.
@@ -356,9 +369,10 @@ class BrokerSessionRuntime:
             "approvals_required": self.approvals_required,
             "can_buy": can_buy(self.data_dir, Path(payload["earnings_database"]), scope, policy, thresholds, strategy),
             "night": scope.night,
-            "evidence": approval_evidence(scope.allowed_symbols, strategy, night=scope.night),
+            "evidence": approval_evidence(scope.allowed_symbols, strategy, policy, night=scope.night),
             "strategy": strategy.as_dict(),
             "strategy_label": strategy.label,
+            "strategy_values": values(strategy, policy.min_regime_confidence),  # As its sliders show them.
             "orders_submitted": False,
         }
 
@@ -577,7 +591,8 @@ class BrokerSessionRuntime:
                 ledger.release_lease(state.account, owner)
         finally:
             audit.close()
-        self.look_after_orders()  # A night order that was recognised may still be open.
+        await self._drop_order_watch()  # A look that began before knows nothing of this answer,
+        self.look_after_orders()  # and a night order that was recognised may still be open.
         return {"resolved": True, "ref": ref, "state": "taken_over" if order_id else "resolved_absent", "doubt": doubt,
                 "counts_toward_daily_limits": True}
 
@@ -729,6 +744,7 @@ class BrokerSessionRuntime:
             if recover:
                 if authority_id is None:
                     raise RuntimeError("Previously running authority is unavailable for recovery")
+                engine.alone_since = ledger.away_since(scope.account_number)  # Read before this process takes the lease.
                 await self._recover_engine(engine, authority_id, state)
             else:
                 if authority_id is not None:
@@ -785,23 +801,26 @@ class BrokerSessionRuntime:
                     self.last_cycle = {**self.last_cycle, "order": engine.order_told()}
 
     def look_after_orders(self) -> None:
-        """Begin to look after the orders that are open while no session runs, unless that is under way. Without one, nothing happens."""
+        """Begin to look after the orders without a known end while no session runs, unless that is under way. Without one, nothing happens."""
         try:
             if self._order_watch is not None and not self._order_watch.done():
                 return
             strays, left = self._engine.watch.strays if self._engine is not None else {}, self.control.left_behind()
-            self.ending_order = bool(strays or left.get("night_order"))
-            if self.ending_order or self._engine is not None and left["order_unresolved"]:
+            self.ending_order = bool(strays or left.get("night_open"))
+            if self.ending_order or left["order_unresolved"]:
+                self.order_look = "SETTLING"
                 self._order_watch = asyncio.create_task(self._watch_orders(dict(strays)))
         except Exception as error:  # It must not hide why the session ended.
             failure_text("end of the last order", error)  # It writes worker.log.
 
     async def _watch_orders(self, strays: dict[str, NightOrder]) -> None:
-        """Have every night order cancelled and look for its end: every few seconds while `ending_order` is set, then every minute.
+        """Look after every order without a known end, as a session does: one without an answer is found or proves absent, one of the
+        night is cancelled, and one of the day is only read. Every few seconds at first, then every minute, until the end is known,
+        only the owner can tell it, or nothing can change any more. `ending_order` is set while a night order may end in the first
+        seconds.
 
-        An order of the day is never cancelled. The one that the last session left is only read, for the first seconds, because it
-        fills at once and its fill belongs in the records. The stop is saved and no engine may trade any more. A connection that is
-        missing is opened for this, without asking anybody to sign in.
+        The stop is saved and no engine may trade any more. A connection that is missing is opened for this, without asking anybody
+        to sign in.
         """
         clock = asyncio.get_running_loop().time
         try:
@@ -809,56 +828,84 @@ class BrokerSessionRuntime:
                 audit = AuditStore(self.data_dir / "grande_alpha.db")
                 resources.callback(audit.close)
                 ledger = EquityLedger(audit)
-                last = self._engine.scope.account_number if self._engine is not None else ""
                 # Each account has one at most, because no other order goes out beside it.
                 nights = {order.account: order for order in (*strays.values(), *(order for order in reversed(ledger.night_orders(None, utc_now())) if order.open))}
-                watches = {account: OrderWatch(self.broker, ledger, audit, account, again=NIGHT_ORDER_AGAIN) for account in (*nights, last) if account}
+                # The day's order only where the owner has approved the account, last or now.
+                approved = {self.control.current().account, self._engine.scope.account_number if self._engine is not None else ""}
+                looks = {account: (OrderWatch(self.broker, ledger, audit, account, again=NIGHT_ORDER_AGAIN), Settling(self.broker, ledger, audit, account))
+                         for account in dict.fromkeys((*nights, *(account for account in approved if ledger.unresolved_tickets(account, ORDER_STATES))))}
                 for order_id, order in strays.items():
-                    watches[order.account].strays[order_id] = order
-                deadline, cancelled = clock() + NIGHT_ORDER_END_SECONDS, []
-                while True:
-                    for index, watch in enumerate(watches.values()):
-                        with contextlib.suppress(Exception):  # Whatever fails is tried again at the next look.
-                            async with asyncio.timeout((deadline-clock())/(len(watches)-index) if self.ending_order else NIGHT_ORDER_LATER_SECONDS):
-                                await self._look_after(watch)
+                    looks[order.account][0].strays[order_id] = order
+                deadline, cancelled, told = clock() + NIGHT_ORDER_END_SECONDS, [], dict.fromkeys(looks, "SETTLING")
+                while looks:
+                    for index, (account, (watch, settling)) in enumerate([*looks.items()]):
+                        over = False
+                        try:  # Whatever fails is tried again at the next look.
+                            async with asyncio.timeout((deadline-clock())/(len(looks)-index) if self.ending_order else NIGHT_ORDER_LATER_SECONDS):
+                                told[account] = await self._look_after(watch, settling)
+                        except OrderUnclear:  # It is noted, and the owner is told.
+                            over = True
+                        except Exception:
+                            pass
+                        order, ended = nights.get(account), watch.night_order() is None and not watch.strays
+                        if over or self._is_over(ledger, watch, settling, told[account]):
+                            del looks[account]
+                        if order is not None and (ended or account not in looks or self.ending_order and clock() >= deadline):
+                            left = self._note_end(audit, ledger, order, ended)
+                            if ended or account not in looks:
+                                del nights[account]
+                                cancelled.append(ended and left.rest > 0 and "cancel" in normalized_order_state(watch.last_state))
                     if self.ending_order and clock() > deadline + 5:  # The computer slept, so nothing was tried in that time.
                         deadline = clock() + NIGHT_ORDER_END_SECONDS
-                    for account, order in list(nights.items()):
-                        ended = watches[account].night_order() is None and not watches[account].strays
-                        if ended or self.ending_order and clock() >= deadline:
-                            left = self._note_end(audit, ledger, order, ended)
-                        if ended or utc_now() >= order.until + timedelta(minutes=5):  # Robinhood may list the end a little late.
-                            del nights[account]
-                            cancelled.append(ended and left.rest > 0 and "cancel" in normalized_order_state(watches[account].last_state))
-                    self.ending_order = self.ending_order and bool(nights) and clock() < deadline
+                    # What waits for the owner's yes is not at the market, so there is nothing to end.
+                    self.ending_order = self.ending_order and clock() < deadline and any(told[account] != "WAITING_FOR_YES" for account in nights)
                     self.orders_cancelled = not nights and bool(cancelled) and all(cancelled)
-                    if not nights and (clock() >= deadline or not ledger.unresolved(last)):
-                        break
-                    await asyncio.sleep(min(NIGHT_ORDER_LOOK_SECONDS, deadline-clock()) if clock() < deadline else NIGHT_ORDER_LATER_SECONDS)
+                    self.order_look = next((state for state in ("WAITING_FOR_YES", "SETTLING", "WAITING_ON_ORDER") if state in {told[account] for account in looks}), "")
+                    if looks:
+                        await asyncio.sleep(min(NIGHT_ORDER_LOOK_SECONDS, deadline-clock()) if clock() < deadline else NIGHT_ORDER_LATER_SECONDS)
                 if strays:  # Their end is known, so another STOP does not look for it again.
                     self._engine.watch.strays = {}
         except Exception as error:
             failure_text("end of the last order", error)
         finally:
-            self.ending_order = False
+            self.ending_order, self.order_look = False, ""
+
+    @staticmethod
+    def _is_over(ledger: EquityLedger, watch: OrderWatch, settling: Settling, told: str) -> bool:
+        """Whether nothing is left to look for in this account, or nothing can change any more."""
+        ticket, night, now = next(iter(ledger.unresolved_tickets(watch.account, ORDER_STATES)), None), watch.night_order(), utc_now()
+        if ticket is None:
+            return not watch.strays or now >= max(order.until for order in watch.strays.values()) + ORDER_LAG
+        if night is not None and night.order_id is not None:
+            return now >= night.until + ORDER_LAG
+        return told != "WAITING_FOR_YES" and now >= settling.out_since(ticket) + ACCEPTED_AGE
 
     @staticmethod
     def _note_end(audit: AuditStore, ledger: EquityLedger, order: NightOrder, ended: bool) -> NightOrder:
         """Write down how a night order stands at the end of the first seconds, or when its end is known."""
         left = next(row for row in ledger.night_orders(order.account, order.submitted_at) if row.ref == order.ref)
+        if left.state == "resolved_absent":
+            return left  # Its absence has a receipt of its own.
         with contextlib.suppress(sqlite3.Error):  # A full disk must not keep another order open.
             audit.receipt("mixed_night_end", f"The night order to {left.text} "
                           + ("has ended" if ended else f"may still be open at the broker until {left.until.isoformat()}"),
                           {"ref": left.ref, "state": left.state, "filled": left.filled}, "warning" if ended else "critical")
         return left
 
-    async def _look_after(self, watch: OrderWatch) -> None:
+    async def _look_after(self, watch: OrderWatch, settling: Settling) -> str:
+        """Look once, as a session does before it trades, and tell in its words how the order stands."""
         if not self.connected and not self.research_status()["running"]:  # A new connection would end a paper run.
             await self.connect(False)
             self.allow_reopen(False)
-        if self.connected:
-            watch.broker = self.broker  # A Connect meanwhile replaces it, too.
-            await watch.settle()
+        if not self.connected:
+            raise ConnectionError("Robinhood is not connected")
+        watch.broker = settling.broker = self.broker  # A Connect meanwhile replaces it, too.
+        looked = None
+        with contextlib.suppress(TicketDiffers):  # Its number is known now, and that is all that it takes to cancel it.
+            looked = await settling.step()
+        if looked is None or watch.strays:
+            await settling.unlisted(await watch.settle())
+        return looked["status"] if looked else "WAITING_ON_ORDER"
 
     async def _drop_order_watch(self) -> None:
         task, self._order_watch = self._order_watch, None

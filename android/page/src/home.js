@@ -6,11 +6,11 @@ PAGES.home = () => {
   const title = paperOn() ? "GRANDE Alpha" : told.mark.replace(/,.*/, "");
   if (starting()) return { title, sky: true, paint, loose: true, body: h`${picture()}<p class="hero">Trades TQQQ and SQQQ by itself</p><p class="small">No proven edge. ${LOSE}</p>`,
     foot: h`${link("practice", "Try play money", "filled")}${link("limits", "Use real money", "outlined")}` };
-  const { money } = told, trouble = troubleCard(), have = holdings(), all = grouped(day?.orders || []), waits = ({ state }) => /open|unknown/.test(state);
-  const orders = all.sort((a, b) => waits(b) - waits(a)).slice(0, wide() ? 8 : 3);  // What waits comes first.
+  const { money } = told, trouble = troubleCard(), have = holdings(), all = grouped(day?.orders || []);
+  const orders = all.sort((a, b) => unended(b) - unended(a)).slice(0, wide() ? 8 : 3);  // What waits comes first.
   const account = h`${money?.value != null && h`<p class="value"><span class="sr">Account value</span> ${usd(money.value)}</p>`}${money && result(money)}${picture()}`;
   const quiet = told.troubles.filter(({ key, words }) => QUIET.test(key) && !/^Sale/.test(words) && !(awaited() && words === told.watch.why)).map(({ words, line }) => row({ to: "home/trouble", icon: "clock", look: "later", title: words, small: line.slice(0, -1) }));
-  const rest = h`${have && h`${group(awaited() && !money?.held?.length ? "Nothing held" : "You have")}${have}`}${quiet}${orders.length > 0 && h`${group("Orders", link("activity", "All activity"))}${orders.map(order => orderRow(order))}`}`;
+  const rest = h`${have && h`${group(awaited() && !money?.held?.length ? told.holding : "You have")}${have}`}${quiet}${orders.length > 0 && h`${group("Orders", link("activity", "All activity"))}${orders.map(order => orderRow(order))}`}`;
   return { title, sky: true, paint, body: wide() ? cols(account, h`${trouble}${rest}`) : h`${trouble}${account}${rest}`,
     foot: !trouble && told.free && told.key !== "stopping" && !paperOn() && link("limits", setup?.ready ? "Use real money" : "Set limits", "filled") };
 };
@@ -21,12 +21,14 @@ function result({ value_old, value_at, today, today_at, today_old, today_since }
   return (known || at) && h`<p class="result">${known && h`${change(today)}<span>GRANDE ${today_since ? `since ${stamp(today_since, "UTC", { month: "short", day: "numeric" })}` : "today"}</span>`}${at && h`<small>at ${coming(at)}</small>`}</p>`;
 }
 
+const unended = ({ state }) => /open|over|unknown/.test(state);
 /** What is held, as far as anybody knows. A fund of which Robinhood and GRANDE have different numbers is left to the card. */
 function holdings() {
   const held = told.money?.held, sure = held?.filter(({ symbol }) => !wrong("differs")?.text.includes(symbol)), waits = awaited();
   if (held?.length) return sure.length > 0 && h`${sure.map(heldRow)}${waits}`;
   if (told.held || !held && told.held == null) return !wrong("differs") && row({ icon: "question", title: told.held || "Holdings not known" });
-  return waits || row({ to: /ONE_SHARE_OVER_LIMIT/.test(status.last_cycle?.reasons) && "limits", icon: "half", title: "Nothing held", small: paperOn() ? "Play money runs" : told.live ? !alarms().length && !told.night_order && isOpen() && doing() : told.free && told.key !== "stopping" && (day?.account ? "Not trading" : "Not trading yet") });  // The card, the order that waits or the picture of a closed market has said why.
+  if (told.holding !== "Nothing held") return !day?.orders.some(unended) && row({ icon: "question", title: told.holding });  // Else that order says it itself.
+  return waits || row({ to: /ONE_SHARE_OVER_LIMIT/.test(status.last_cycle?.reasons) && "limits", icon: "half", title: told.holding, small: paperOn() ? "Play money runs" : told.live ? !alarms().length && isOpen() && doing() : told.free && told.key !== "stopping" && (day?.account ? "Not trading" : "Not trading yet") });  // The card or the picture of a closed market has said why.
 }
 
 // ---------- What it waits for: the rule's own figures, as Python judges them. The page only draws them, and no word promises an order ----------
@@ -79,7 +81,7 @@ function watching(watch) {
 const awaited = () => told.live && !failed && told.watch && !told.troubles.some(({ key, words }) => words === told.watch.why && !QUIET.test(key)) && watching(told.watch);
 
 /** Why nothing is held, in a few words: what the rule says, else what the last check says beside "Watching", which the bar says already. */
-const doing = () => told.key !== "settling" && told.signal.split(". ")[0] || told.words === "Watching" && told.lines[0] !== "Nothing held" && told.lines[0] || told.words;
+const doing = () => told.key !== "settling" && told.signal.split(". ")[0] || told.words === "Watching" && told.lines[0] !== told.holding && told.lines[0] || told.words;
 /** What a holding or a rest of one brings with it is no alarm, and neither is that Robinhood asks about each order: it stands below the holdings and has no card. */
 const QUIET = /^(judging|foreign|approvals)$/, alarms = () => told.troubles.filter(({ key }) => !QUIET.test(key));
 /** Robinhood's own words about the last order it did not take. They stand in no first line. */
@@ -111,7 +113,7 @@ SHEETS["home/watch"] = () => {
 SHEETS["home/session"] = () => {
   const { last_cycle: check } = status, at = ms(check?.at), prices = day?.prices || [], quote = prices[prices.length - 1];
   return { title: bar()?.line1 || "Not trading", body: h`${facts([["Last check", at && [coming(at), told.check].filter(Boolean).join(". ")], ["QQQ", quote && usd(quote[1])], ["Signal", told.signal], ["Robinhood said", answered()],
-    ...day?.approval ? allowed(null, live() && ruleNow(), "", day.approval.expires_at) : [], ["Market", told.market && capital(told.market)], ["Time", elsewhere(now()) && time(now())]])}${meters()}${acts(link("limits", "All limits"), link("activity/checks", "All checks"))}` };
+    ...day?.approval ? allowed(null, live() && wholeRule(), "", day.approval.expires_at) : [], ["Market", told.market && capital(told.market)], ["Time", elsewhere(now()) && time(now())]])}${meters()}${acts(link("limits", "All limits"), link("activity/checks", "All checks"))}` };
 };
 
 SHEETS["home/hold"] = symbol => {
@@ -123,11 +125,11 @@ SHEETS["home/hold"] = symbol => {
 };
 
 // ---------- After an interruption, and an order without an answer ----------
-/** Android ended the app during a session. The owner types the word; the engine checks everything again. */
+/** A session that did not go on by itself. The approval still counts, so one tap goes on; the engine checks everything again. */
 PAGES["home/resume"] = () => ({ title: "Resume", body: h`${row({ title: `Account ${day?.account?.slice(-4)}`, small: told.held && `${told.held} still held` })}
-  ${facts(allowed(day?.limits, ruleNow(), "", day?.approval?.expires_at), "two")}
+  ${facts(allowed(day?.limits, wholeRule(), "", day?.approval?.expires_at), "two")}
   ${risks("GRANDE checks everything again first.", "Only this device may trade. Stop your PC first.", `STOP does not sell. ${LOSE}`)}
-  ${hindrance() || wordField("resume", "RESUME", "Resume", { off: !wrong("interrupted") })}` });
+  ${hindrance() || button("resume", "Resume", "filled", { off: !wrong("interrupted") })}` });
 
 /** An order that GRANDE could not settle by itself: the one at Robinhood that fits, for the owner to recognise, or his word that none is there. An account
     has at most one. */

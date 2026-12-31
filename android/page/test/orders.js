@@ -15,7 +15,8 @@ async function looked(open, looked) {
 test("GRANDE looks for an order by itself, without an alarm", async open => {
   const app = await open("uncertain");
   await app.has("#session", "Live, checking an order Sent 10:54 AM");
-  await app.has("#page", "Nothing held Checking the last order");
+  await app.has("#page", "Buy TQQQ 10:54 AM $10.00 No answer");
+  await app.lacks("#page", /Nothing held/);  // The order may have filled.
   assert.equal(await app.count("#page .card"), 0);
   await app.go("home/session");
   await app.has("#sheet", "Checking the last order: TQQQ buy");
@@ -93,6 +94,55 @@ test("Robinhood takes no orders, and its own words stand in the details as text"
   for (const place of ["home/trouble", "home/session"]) {
     await app.go(place);
     await app.has("#sheet", "<b>Not</b> now");
+  }
+});
+
+test("after a crash an order without an answer asks for no new approval", async open => {
+  const app = await open("interrupted");
+  await app.real(status => Object.assign(status, { order_unresolved: true, order_unclear: false }));
+  assert.deepEqual(await app.page.$$eval("#page .card .button, #page .card button, #page .card a", buttons => buttons.map(button => button.innerText.trim()).filter(text => /Resume|Approve/.test(text))), ["Resume"]);
+  await app.go("home/trouble");
+  await app.has("#sheet", "Resume or approve again. It finds out by itself what became of the order");
+  assert.equal(await app.count('#sheet [href="#limits"]'), 0);
+});
+test("what GRANDE looks after once it has stopped", async open => {
+  for (const [look, words, robinhood] of [["SETTLING", "Checking the last order", 0], ["WAITING_FOR_YES", "One order waits for your yes Refuse the request in the Robinhood app.", 1]]) {
+    const app = await open("connected");
+    await app.real(status => Object.assign(status, { order_unresolved: true, order_unclear: false, order_look: look }));
+    await app.has("#page .card", words);
+    await app.has("#page", "Holdings not known");
+    await app.lacks("#page", /Nothing held|Approve again/);
+    assert.equal(await app.count("#page .card #do-robinhood"), robinhood);
+  }
+});
+test("a fund that could not be sold, and an order that Robinhood does not list, lead to the Robinhood app", async open => {
+  const unsold = await open("rests");
+  await unsold.real((status, last, day) => { for (const item of day.held) item.unsold = true; });
+  await unsold.has("#page .card", "TQQQ could not be sold It rests until");
+  await unsold.tap("#do-robinhood");
+  const app = await open("uncertain");
+  await app.real(({ last_cycle: cycle }) => { cycle.reasons = ["ORDER_NOT_LISTED"]; });
+  await app.has("#page .card", "Last order not listed If it is open in the Robinhood app, cancel it there.");
+  await app.has("#session", "Live, checking an order");
+  await app.tap("#do-robinhood");
+});
+test("one share is one share, also of what the night holds", async open => {
+  const held = await open("nightheld");
+  await held.real(({ last_cycle: cycle }, last, day) => { cycle.holdings = { SQQQ: 1 }; day.held[0].quantity = 1; });
+  await held.has("#page", "1 share");
+  await held.lacks("#page", /1 shares/);
+});
+test("where Robinhood asks about each order, the approval says that the night needs its owner too", async open => {
+  const app = await open("approve");
+  await app.read("review.approvals_required = true; draw()");
+  await app.has("#page", "Robinhood asks you about each order, by night too.");
+});
+test("an approval of an older version trades by day only", async open => {
+  for (const [version, there] of [[2, 1], [3, 0]]) {
+    const app = await open("holding", { at: "limits" });
+    await app.until("The setup is not there", () => setup);
+    await app.read(`setup.document.schema_version = ${version}; draw()`);
+    assert.equal(await app.count('#page .note:has-text("Trades by day only. Approve again for the night.")'), there);
   }
 });
 

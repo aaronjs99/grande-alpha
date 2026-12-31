@@ -278,14 +278,20 @@ test("the account: the whole number of the one that is connected", async open =>
   await review(app);
   await app.at("limits/approve");
 });
-test("the strategy: only those for real money, and saved exactly", async open => {
-  const app = await open("review", { at: "limits/rule" });
+test("the strategy: only those for real money, with what past prices say, and saved exactly", async open => {
+  const app = await open("review", { at: "limits/rule" }), ticks = inside => app.page.$$eval(inside, ticks => ticks.map(tick => (tick.querySelector("input") || tick).value));
   await app.until("The setup does not come", () => setup);
-  const catalog = await app.read(() => setup.strategies);
-  assert.deepEqual((await app.page.$$eval("[name=strategy]", ticks => ticks.map(tick => tick.id))).sort(), catalog.filter(rule => rule.live).map(rule => `rule-${rule.profile.name}`).sort());
+  const catalog = await app.read(() => setup.strategies), live = catalog.filter(rule => rule.live).map(rule => rule.profile.name);
+  assert.deepEqual((await ticks("[name=strategy]")).sort(), live.sort());
+  assert.deepEqual(await ticks(".pick:has(small .ic)"), catalog.filter(rule => rule.night).map(rule => rule.profile.name), "The moon stands at another strategy than those for the night");
   await choose(app, "rule-opening_breakout");
+  await app.type("exact-opening_range_minutes", "90");
+  await app.press("#do-save");
+  await app.has(".slide .fault", "15 to 60 minutes");
+  await app.at("limits/rule");
   await app.type("exact-opening_range_minutes", "60");
-  await app.page.press("#exact-opening_range_minutes", "Enter");
+  await app.press("#do-save");
+  await app.at("limits");
   await app.go("limits/fine");
   await app.has("#page", "0.25 to 30. Longer saves battery.");
   await app.type("f-poll_seconds", "31");
@@ -293,13 +299,13 @@ test("the strategy: only those for real money, and saved exactly", async open =>
   await app.refused("f-poll_seconds", "Enter at most 30. The rule Breakout needs two checks in each bar");
   await app.type("f-poll_seconds", "30");
   await app.go("limits");
-  await app.has("#page", "Strategy Breakout");
+  await app.has("#page", "Strategy Breakout, 60 min, 0.10%");
   await app.tap("#do-review");
   await app.at("limits/approve");
-  await app.has("#page", "Strategy Breakout");
+  await app.has("#page", "Strategy Breakout, 60 min, 0.10%");
   await app.go("limits/terms");
-  await app.has("#page", "Strategy Breakout");
-  await app.has("#page", "These settings have not been tested.");  // Changed settings do not borrow the words of the tested ones.
+  await app.has("#page", "Strategy Breakout, 60 min, 0.10%");
+  await app.has("#page", "This rule has not been tested with your settings.");  // Changed settings do not borrow the words of the tested ones.
   await app.lacks("#page", /steady holding/);
   const { profile } = catalog.find(rule => rule.profile.name === "opening_breakout");
   assert.deepEqual((await app.sent("app_setup_save")).at(-1).document.strategy, { ...profile, parameters: { ...profile.parameters, opening_range_minutes: 60 } });
@@ -382,7 +388,7 @@ test("a rule that may not trade, or has changed, is not approved again unseen", 
     assert.equal(await app.count("[name=strategy]:checked,#rule-ema_momentum"), 0);
     await choose(app, "rule-qqq_momentum");
     await app.go("limits");
-    await app.has("#page", "Strategy Recent move");
+    await app.has("#page", "Strategy Recent move, 120 min, 0.30%");
     await review(app);
     await app.at("limits/approve");
     assert.deepEqual((await app.sent("app_setup_save")).at(-1).document.strategy, await app.read(() => setup.strategies.find(({ profile }) => profile.name === "qqq_momentum").profile));
@@ -395,6 +401,7 @@ test("a setup that cannot be read says so until another one is saved", async ope
   await app.has("#page", "Setup unreadable. Set your limits again.");
   await app.change("app_setup_read", null);
   await app.go("limits/account");
+  await app.change("app_setup_read", {});
   await app.tap("#do-save");
   await app.at("limits");
   await app.lacks("#page", /unreadable/);
@@ -410,7 +417,7 @@ test("STOP leaves the limits that were saved", async open => {
 });
 
 // ---------- The approval ----------
-const TERMS = ["Account 4821 TQQQ, SQQQ", "Buys up to $100", "Per order $10", "Traded a day $200", "Orders a day 5", "Loss limit $5", "Strategy Recent move", "Starts Now", "Ends 4:00 PM"];
+const TERMS = ["Account 4821 TQQQ, SQQQ", "Buys up to $100", "Per order $10", "Traded a day $200", "Orders a day 5", "Loss limit $5", "Strategy Recent move, 120 min, 0.30%", "Starts Now", "Ends 4:00 PM"];
 const ALWAYS = ["You can lose all of it. No proven edge.", "STOP does not sell.", "The loss limit only stops buying.", "Only this device may trade."];
 const NIGHT = ["Day and night. At night whole shares at a fixed price; past prices showed no extra gain.", "If GRANDE is cut off, a night order can stay open until 8 PM New York."];
 for (const size of [[360, 640, 1], [412, 892, 1], [360, 780, 1], [320, 568, 2], [740, 360, 1], [800, 1200, 1]]) test(`the approval names everything before its word at ${size.join(" x ")}`, async open => {
@@ -439,7 +446,7 @@ test("the approval takes the word alone, in any letters", async open => {
   await app.resize([780, 360, 1]);  // The phone is turned.
   assert.equal(await app.value("word-approve"), " authorize ");
   await app.tap("#page a[href='#limits/terms']");
-  for (const text of ["Strategy Recent move", "Ten years of prices showed no clear advantage", "The loss limit only blocks buying", "Only one device may trade an account", "Neither STOP nor the end of the approval sells anything."]) await app.has("#page", text);
+  for (const text of ["Strategy Recent move, 120 min, 0.30%", "Ten years of prices showed no clear advantage", "The loss limit only blocks buying", "Only one device may trade an account", "Neither STOP nor the end of the approval sells anything."]) await app.has("#page", text);
   await app.tap("#full summary");
   assert.match((await app.text("#full p:last-child")).replace(/\s/g, ""), /^[0-9a-f]{64}$/);
   await app.back();
@@ -528,7 +535,7 @@ test("Android's battery setting stands in the place of the word", async open => 
 });
 test("real money and play money never share a page", async open => {
   const play = await open("paper"), real = await open("holding"), all = await play.read(() => [...Object.keys(PAGES)]);
-  for (const place of all.filter(name => !/^(practice|limits\/connect|limits$|settings)/.test(name))) { await play.go(place); await play.lacks("#page", /(?<!More in )Practice|\$1,000|DEMO-STOCK/); }
+  for (const place of all.filter(name => !/^(practice|limits\/(connect|rule)|limits$|settings)/.test(name))) { await play.go(place); await play.lacks("#page", /(?<!More in )Practice|\$1,000|DEMO-STOCK/); }
   for (const place of ["practice", "practice/rule"]) { await real.go(place); await real.lacks("#page", /1,281|20\.62|4821/); }
   for (const place of ["home", "practice"]) { await play.go(place); assert.equal(await play.read(() => getComputedStyle(document.getElementById("session")).backgroundColor), "rgb(255, 255, 255)", place); }
 });

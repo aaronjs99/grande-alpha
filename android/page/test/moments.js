@@ -59,7 +59,7 @@ function imagine([scene, NOTES, number, seed]) {
     ["an end by itself", .2, ({ running, stopping, worker_reachable }) => running === false && !stopping && worker_reachable !== false, status => Object.assign(status, { phase: "Error", error: pick([
       "Robinhood lists an open order that is not in GRANDE's records (TQQQ buy). Let it finish or cancel it in the Robinhood app, then start again", "Robinhood place_equity_order timed out after 20s; the remote outcome is unknown"]) })],
     ["just stopped", .1, () => true, (status, last, day) => { status.stopped_at = ago(day.now, .1); }],
-    ["a night order at another point", .4, (status, last, day) => day.night_order, (status, last, day) => Object.assign(day.night_order, { asked: some(.5), waits_until: ago(day.now, pick([-1, 1])) })],
+    ["a night order at another point", .4, (status, last, day) => day.night_order, (status, last, day) => Object.assign(day.night_order, { asked: some(.5) ? ago(day.now, pick([1, 6])) : null, waits_until: ago(day.now, pick([-1, 1])) })],
     ["a result of several days", .1, (status, last, day) => day.today, (status, last, day) => { day.today = { usd: 1.234, since: some(.5) ? "2027-01-08" : null, unsure: some(.7) }; }],
     ["no prices of the funds", .1, status => status.money, status => { status.money.prices = {}; }],
     ["figures of another account", .1, status => status.money, status => { status.money.account = "999"; }],

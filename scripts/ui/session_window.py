@@ -87,6 +87,7 @@ class SessionWindow(SessionWindowLifecycle, SessionSetup, SessionStatus, Session
         self._logged_order = None  # The last order named in Activity.
         self._called: set[str] = set()  # The troubles of CALLS that Activity has named since they began.
         self._day: dict[str, Any] = {}  # Today's records. Without them `_unread` may say why.
+        self._approved: dict[str, Any] | None = None  # The setup that a session was approved with, which need not be the one on screen.
         self._unread = ""
         self._day_check, self._day_read, self._day_in_flight = None, 0.0, False
         self._checked_at = monotonic()  # When the last check changed, for a check whose own time cannot be used.

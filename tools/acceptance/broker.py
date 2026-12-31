@@ -36,7 +36,8 @@ from grande_alpha.execution.worker_ipc import (
     failure_text,
 )
 from grande_alpha.execution.worker_status import saved_live_session
-from grande_alpha.strategy.mixed_portfolio import approval_evidence
+from grande_alpha.strategy.choices import values
+from grande_alpha.strategy.past_years import approval_evidence
 
 from .common import PAPER, before_the_night, labels, rejected, require
 
@@ -991,18 +992,19 @@ async def check_control(directory: Path) -> None:
         with patch("grande_alpha.execution.mixed_engine.RULE_VERSION", 99):
             require("review and approve again" in await request("authorize", {"phrase": f"AUTHORIZE {reviewed['scope_digest']}"}),
                     "A review of an earlier trading rule could still be approved")
-        require(reviewed["strategy"] == strategy.as_dict(), "The review omitted the exact ETF rule")
+        require(reviewed["strategy"] == strategy.as_dict() and reviewed["strategy_values"] == values(strategy), "The review omitted the exact ETF rule, or shows other numbers than its sliders")
         for other in (strategy_profile("qqq_momentum", entry_bps=31), strategy_profile("opening_breakout")):
             save_candidate_document(candidate, draft | {"strategy": other.as_dict()}, overwrite=True)
             require("review and approve again" in await request("authorize", {"phrase": f"AUTHORIZE {reviewed['scope_digest']}"}),
                     "A rule or setting changed without invalidating the review")
         save_candidate_document(candidate, draft, overwrite=True)
         require(not worker.status()["last_cycle"], "A new review kept the last check, and the idle cash, of an earlier setup")
-        for symbols, shown in ((["QQQ"], (False, False)), (["SQQQ", "QQQ"], (True, False)),
-                               (["AAPL"], (False, True)), (["TQQQ", "AAPL"], (True, True))):
+        # The ten years were tried with both funds, so for one of them they say nothing.
+        both, one, stocks = "no clear advantage of the TQQQ/SQQQ rule", "has not been tested with your settings", "no clear advantage of that rule"
+        for symbols, shown in ((["QQQ"], []), (["TQQQ", "SQQQ"], [both]), (["SQQQ", "QQQ"], [one]), (["AAPL"], [stocks]),
+                               (["TQQQ", "AAPL"], [one, stocks]), (["TQQQ", "SQQQ", "AAPL"], [both, stocks])):
             text = approval_evidence(symbols)
-            require(("no clear advantage of the TQQQ/SQQQ rule" in text, "no clear advantage of that rule" in text) == shown
-                    and text.endswith("afford to lose."),
+            require([told for told in (both, one, stocks) if told in text] == shown and text.endswith("afford to lose."),
                     f"The review of {symbols} showed the evidence on the wrong rules: {text}")
         require(reviewed["evidence"] == approval_evidence(scope.allowed_symbols) and "night" not in reviewed["evidence"] and reviewed["night"] is False,
                 "A review left out the evidence on its rules, or promises the night")

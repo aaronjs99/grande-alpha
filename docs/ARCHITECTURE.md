@@ -46,11 +46,23 @@ and twelve handoff events across IPC. The complete virtual journal remains in th
 Offline views freeze and mark prior data as last reported. `research/agent_chat.py` and
 `ui/desk_chat.py` provide read-only loopback conversation with no control or order callback.
 
-Desktop and CLI worker startup passes `--no-recovery`; only the CLI's `session resume` and the
-buttons for it on the desktop and the phone, after a typed confirmation, start a worker that may recover saved live intent. Under the process lock, this mode refuses saved
+Desktop and CLI worker startup passes `--no-recovery`; only the CLI's `session resume`, the desktop's button for it after a
+typed confirmation, and the phone app start a worker that may recover saved live intent. Under the process lock, this mode refuses saved
 live intent before creating a runtime or IPC server, and skips live recovery entirely. This
 prevents an intent changed after a stale desktop probe from being recovered by a demo click or a
 CLI connect.
+
+On the phone the approval is enough. After Android ended the process, `EngineService.goOn` reads the saved intent and asks
+`PhoneApp.app_continue`, which starts the worker as `session resume` does; the worker checks the approval again. A continuation
+keeps the control generation, and every STOP raises it, so a STOP saved at any moment fences it. The shell notes a STOP before
+Python sees it, because the process may end in between. `execution/continuation.py` counts the tries of one generation: it refuses
+a fourth within an hour, unless the session has lasted ten minutes since. It also refuses after a restart of the phone or two hours
+without a renewed lease, and the shell passes on that the owner ended the app in Android's list. Then only `app_resume` goes on.
+A refusal cancels a resting night order (`end_night_orders()` in `execution/worker_process.py`) and returns the call for the owner.
+
+Every recovered engine, also that of `session resume`, has `alone_since`: the last lease renewal before the process ended, kept in
+`equity_v1_away` until a look at the order list. An order of an agent that the ledger does not know, made since then, ends the
+session before anything is sent.
 An already-running worker keeps its own state; paper start is still rejected during live activity.
 
 The research MCP starts disabled each worker session. An explicit desktop or CLI opt-in creates a
@@ -250,16 +262,30 @@ A request that waits for the owner's yes is waited for. Two complete looks at le
 (15 seconds after an explicit refusal) without a sign of it, and matching holdings, record it as
 `resolved_absent`. A request for a yes that Robinhood named but does not show is no proof of absence.
 If the order is listed later after all, it is taken over and not sent twice. Whatever stays
-unclear for ten minutes ends the session, whether an order, a list that cannot be read, or an accepted
-order that is not listed. An order whose listed fills contradict each other counts as
-not read, and the next check reads it again. A failed order, whether it never arrived or was rejected,
-puts off the next purchase, or the next sale of that symbol.
+unclear for ten minutes ends the session, whether an order or a list that cannot be read. An order whose
+listed fills contradict each other counts as not read, and the next check reads it again. A failed order,
+whether it never arrived or was rejected, puts off the next purchase, or the next sale of that symbol, in the
+same stretch of the market: what failed at night says nothing about the day.
+
+An accepted order that is not listed never ends the session. After one minute its fill is taken from the
+holdings if they show just its shares at what they should have cost. After ten minutes the owner is told, and
+an hour after its trading day it is recorded as absent if the holdings do not differ. Nothing else is sent
+meanwhile.
+
+A stop ends trading, not the looking. While the worker runs and is connected, the same judge looks every
+minute after what the session left without a known end, also after a request for a yes that the owner answers
+later, and has a night order cancelled. `order_look` in the status names what it finds. It records and
+cancels, and never sends an order.
 
 A night order without an answer is settled in the same way, except for four things. It counts as absent
 only 15 minutes after it was sent: it can rest at Robinhood without a trace in the holdings, so the
 order list alone shows it. Its limit price is one of the terms that have to fit. Once it is found, it is
 cancelled when its minute is over, or at once if that is so already. Shares that appear after it counted
-as absent are looked into for a day, not for an hour.
+as absent are looked into for a day, not for an hour. An order that goes out on the owner's later yes is dated
+from that moment, for its minute and for the day that it counts toward.
+
+After night orders that nobody took, the next purchase waits 5, 15 and then 60 minutes, and the next sale of
+that symbol 1, 2 and then 5, as after a failure: a sale is held back no longer than it must be.
 
 An order that stays unclear, or one that the broker accepted but does not list, blocks the account
 until broker records identify it or a user resolves it, with **Resolve the order** or

@@ -312,9 +312,9 @@ test("without the shell the page says so and shows no data", async open => {
 /** What a situation says at a place, with the box: `sheet` where it is one. scenes.js compares the bar and the troubles themselves with Python's. */
 const SAYS = {
   collecting: { home: ["Nothing held 16 of 30 Minutes of prices First buy possible 10:00 AM"], "home/session": ["Signal Collecting 30 minutes of prices"] },
-  waiting: { home: ["Nothing held 16 min Can buy from 10:31 AM"], "home/session": ["Strategy Breakout, changed"] },
+  waiting: { home: ["Nothing held 16 min Can buy from 10:31 AM"], "home/session": ["Strategy Breakout, 60 min, 0.10%"] },
   nottoday: { home: ["Nothing held No buying today Missed part of the opening range"], "home/session": ["It buys nothing before the approval ends"] },
-  lasthour: { home: ["Nothing held 3 h 51 min Can buy from 3:31 PM"], "home/session": ["Strategy Day's move"] },
+  lasthour: { home: ["Nothing held 3 h 51 min Can buy from 3:31 PM"], "home/session": ["Strategy Day's move, 0.36%"] },
   watching: { home: ["Nothing held QQQ +0.17% since 9:40 AM Buys SQQQ −0.30% Buys TQQQ +0.30%"], "home/session": ["Last check 11:40 AM. Nothing to buy or sell", "Ends 4:00 PM", "Holds $0 of $100", "Orders 0 of 5"] },
   noprices: { home: ["No QQQ prices No buying yet."] },
   kept: { home: ["TQQQ 0.1269 shares $10.05", "Sells by 11:52 AM"], "home/session": ["No signal, still holding: TQQQ is sold after 90 minutes without one"] },
@@ -390,7 +390,7 @@ test("limits that are used up are named", async open => {
 });
 
 // ---------- Ways out of a trouble ----------
-test("resume after an interruption: what is held, all limits, the word, and the start", async open => {
+test("resume after an interruption: what is held, all limits, one tap, and the start", async open => {
   const app = await open("interrupted");
   await app.has("#page", "0.251 TQQQ still held.");
   assert.equal(await app.count("#page .filled"), 1);
@@ -400,31 +400,29 @@ test("resume after an interruption: what is held, all limits, the word, and the 
   assert.equal(await app.count('#page [href="#home/resume"]'), 0);
   await app.read(() => { setup.ready = true; draw(); });
   await app.tap('#page [href="#home/resume"]');
-  for (const text of ["Account 4821", "Buys up to $100", "Per order $10", "Traded a day $200", "Orders a day 5", "Loss limit $5", "Strategy Recent move", "Ends 4:00 PM", "STOP does not sell. You can lose all of it."]) await app.has("#page", text);
-  await app.press("#do-resume");
-  await app.refused("word-resume", "Type RESUME.");
-  assert.deepEqual(await app.sent("app_resume"), []);
-  await app.type("word-resume", "resume");
-  await app.tap("#do-resume");
+  for (const text of ["Account 4821", "Buys up to $100", "Per order $10", "Traded a day $200", "Orders a day 5", "Loss limit $5", "Strategy Recent move, 120 min, 0.30%", "Ends 4:00 PM", "Only this device may trade. Stop your PC first.", "STOP does not sell. You can lose all of it."]) await app.has("#page", text);
+  assert.equal(await app.count("#page input"), 0);
+  await app.tap("#do-resume");  // No word again: the approval still counts.
   await app.at("home");
   await app.has("#words", "Live, starting");
   await focus(app, "page H1");
   await app.lacks("#page", /Nobody is watching/);
+  assert.equal((await app.sent("app_resume")).length, 1);
 });
 everywhere("with the keyboard open the bar and the field stay in sight", async (open, [width, height]) => {
-  const app = await open("interrupted", { at: "home/resume" }), inside = selector => app.page.evaluate(selector => { const node = document.querySelector(selector), { top, bottom } = node.getBoundingClientRect(); return node.getClientRects().length > 0 && top >= -1 && bottom <= innerHeight + 1; }, selector);
-  await app.tap("#word-resume");
+  const app = await open("approve"), inside = selector => app.page.evaluate(selector => { const node = document.querySelector(selector), { top, bottom } = node.getBoundingClientRect(); return node.getClientRects().length > 0 && top >= -1 && bottom <= innerHeight + 1; }, selector);
+  await app.tap("#word-approve");
   await app.page.setViewportSize({ width, height: Math.round(height * .55) });
   await app.until("The keyboard is not noticed", () => document.documentElement.classList.contains("keys"));
-  assert.ok(await inside("#stop") && await inside("#word-resume"), "STOP or the field is out of sight");
+  assert.ok((!await app.page.isVisible("#stop") || await inside("#stop")) && await inside("#word-approve"), "STOP or the field is out of sight");
   if (width < 600) assert.equal(await app.page.isVisible("#nav"), false, "The navigation takes the room");
   assert.deepEqual(await app.read(() => Look.stop()), []);
-  await app.page.keyboard.type("RES");
+  await app.page.keyboard.type("AUTHO");
   await app.page.setViewportSize({ width, height });  // The phone is turned, or the keyboard goes.
-  await app.page.keyboard.type("UME");
-  assert.equal(await app.value("word-resume"), "RESUME");
-  await app.tap("#do-resume");  // The first tap counts, also with the keyboard open.
-  await app.at("home");
+  await app.page.keyboard.type("RIZE");
+  assert.equal(await app.value("word-approve"), "AUTHORIZE");
+  await app.tap("#do-approve");  // The first tap counts, also with the keyboard open.
+  await app.has("#words", "Live, starting");
 }, SIZES.filter(([, height]) => height > 480));
 test("held without a session: both ways out, and the approval can be withdrawn without a connection", async open => {
   const app = await open("held");
@@ -615,7 +613,7 @@ test("the sky says what is so", async open => {
   }
 });
 test("an order of the night waits for one minute, then its end is asked for", async open => {
-  for (const [scene, asked] of [["nightorder", false], ["nightcancel", true]]) assert.equal(await (await open(scene)).read(() => day.night_order.asked), asked, scene);
+  for (const [scene, asked] of [["nightorder", false], ["nightcancel", true]]) assert.equal(await (await open(scene)).read(() => !!day.night_order.asked), asked, scene);
 });
 test("the painter knows every sky at every hour", async open => {
   const app = await open("first");
@@ -633,7 +631,7 @@ test("a page that was drawn behind a locked screen fills it when it is shown", a
 const SENTENCES = [
   ["The approved time window has ended", "Approved time is over"], ["The time window of this setup has ended", "Time is over"], ["The approval was withdrawn", "No valid approval"],
   ["Authorization has been revoked", "No valid approval"], ["No saved approval was found", "No valid approval"], ["The approval, its time window or the account lease ended", "No valid approval"],
-  ["Order to ", "One order has no answer", "buy TQQQ: TQQQ holdings differ from the recorded fills"], ["Outstanding order must reconcile", "One order has no answer"],
+  ["Order to ", "One order has no answer", "buy TQQQ: TQQQ holdings differ from the recorded fills"], ["One order has no known end", "One order has no answer"],
   ["Robinhood lists an open order", "Foreign order open at Robinhood"], ["GRANDE still holds ", "Setup does not allow held SQQQ", "SQQQ, which this setup does not allow"], ["Robinhood account number: none of your accounts", "Wrong account number"],
   ["Live sessions need an active cash account", "Needs an active cash account"], ["Android's battery setting for GRANDE Alpha is Restricted", "Battery setting blocks GRANDE"], ["GRANDE's notifications are off", "Alarms are off"],
   ["A saved live session is still marked running", "Resume or stop the live session first"], ["GRANDE's engine did not start. Try again", "Engine did not start"], ["GRANDE's engine does not answer. Try again in a minute", "Try again in a minute"],
@@ -792,6 +790,10 @@ test("play money: refused at its field, started, never shown as real, and stoppe
   const app = await open("first");
   await app.tap("#nav a[href='#practice']");
   await app.has("#page", "Nothing is sent.");
+  await app.tap("#page a[href='#practice/rule']");
+  await app.tap("label:has(#rule-own)");  // The engine's own tests, which have no strategy.
+  await app.tap("#page .foot .btn");
+  await app.has("#page", "Strategy Stocks and crypto");
   await app.type("paper-trade_cash", "2000");
   await app.tap("#do-paperStart");
   await app.refused("paper-trade_cash", "Each buy must be $1 up to virtual cash");
@@ -803,8 +805,8 @@ test("play money: refused at its field, started, never shown as real, and stoppe
   await app.tap("#do-paperStart");
   await app.has("#words", "Play money");
   await focus(app, "page H1");
-  await app.has("#words", "Day 1 of 2");
-  assert.equal((await app.sent("research_paper_start")).at(-1).strategy.name, await app.read(() => setup.order.paper[0]));
+  await app.has("#words", "30 min left");
+  assert.deepEqual((await app.sent("research_paper_start")).at(-1).strategy, undefined);
   assert.deepEqual(await app.read(() => [document.documentElement.classList.contains("paper"), document.getElementById("stop").getAttribute("aria-label"), getComputedStyle(document.getElementById("session")).backgroundColor, sent.some(({ operation }) => /authorize|^start$|setup_save/.test(operation))]), [true, "STOP play money", "rgb(255, 255, 255)", false]);
   await app.go("home");
   await app.has("#page h1", "GRANDE Alpha");
@@ -814,28 +816,28 @@ test("play money: refused at its field, started, never shown as real, and stoppe
   await app.tap("#stop");
   await app.has("#snack", "Play money stopped");
 });
-test("play money has a strategy of its own, sent exactly as typed", async open => {
-  const app = await open("first", { at: "practice" }), step = "paper-ema_momentum-step", least = "paper-ema_momentum-trend_threshold_bps";
+test("play money has a strategy of its own, with settings that no slider has", async open => {
+  const app = await open("first", { at: "practice" }), field = "exact-breakout_buffer_bps";
   await app.until("The setup does not come", () => setup);
+  const { profile } = await app.read(() => ruleOf("opening_breakout"));
+  await app.has("#page", "Strategy Speed");
   await app.tap("#page a[href='#practice/rule']");
   await app.at("practice/rule");
-  assert.equal(await app.count("[name=strategy]"), await app.read(() => setup.strategies.length));
-  await app.page.click("label:has(#rule-ema_momentum)");
-  await app.tap("details#finer summary");
-  await app.page.selectOption(`#${step}`, "300");
-  await app.type(least, "nothing");
-  await app.tap("#page .foot .btn");
+  assert.deepEqual(await app.page.$$eval("[name=strategy]", ticks => ticks.map(tick => tick.value)), await app.read(() => [...setup.order.paper, ""]));
+  for (const { label, few } of await app.read(() => setup.strategies)) await app.has("#page", `${label} ${few}`);
+  await app.tap("label:has(#rule-opening_breakout)");
+  await app.tap("#finer summary");
+  await app.page.selectOption("#paper-opening_breakout-step", "300");
+  await app.type(field, "nothing");
+  await app.press("#page .foot .btn");
+  await app.until("The field is not named", field => document.activeElement.id === field && document.querySelector(".slide .fault"), field);
+  await app.type(field, "0.1");
+  await app.press("#page .foot .btn");
   await app.at("practice");
-  await app.has("#page", "Strategy Two averages");
-  await app.tap("#do-paperStart");
-  await app.at("practice/rule");
-  await app.refused(least, "Enter");
-  await app.type(least, "0.05");
-  await app.go("practice");
+  await app.has("#page", "Strategy Breakout");
   await app.tap("#do-paperStart");
   await app.has("#words", "Day 1 of 2");
-  const { profile } = await app.read(() => ruleOf("ema_momentum"));
-  assert.deepEqual((await app.sent("research_paper_start")).at(-1).strategy, { ...profile, interval_seconds: 300, parameters: { ...profile.parameters, trend_threshold_bps: 5 } });
+  assert.deepEqual((await app.sent("research_paper_start")).at(-1).strategy, { ...profile, interval_seconds: 300 });
   assert.equal(await app.count("#page a[href='#practice/rule']"), 0, "A running strategy looks as if it could be changed");
   await app.tap("#stop");
   await app.has("#snack", "Play money stopped");
@@ -843,7 +845,7 @@ test("play money has a strategy of its own, sent exactly as typed", async open =
   await app.has("#sheet", "Nothing is sent. It says nothing about real trading.");
   await app.lacks("#sheet", /test rules of its own/);
   await app.tap("#used summary");
-  await app.has("#used", "0.05%");
+  await app.has("#used", "Distance 0.10%");
   await app.go("limits");
   assert.equal(await app.read(() => setup.document.strategy.name), "qqq_momentum", "A strategy for play money becomes one for real money");
 });

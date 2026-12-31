@@ -23,7 +23,8 @@ def labels(part) -> list[str]:
 
 def record_order(db, account, ref, side, quantity, price, at, *, state="terminal", symbol="TQQQ", night=False, fee=0.0) -> None:
     """An order of a time in ISO form as the ledger keeps it, with its one fill if it has a quantity."""
-    ticket = {"symbol": symbol, "side": side, "quantity": quantity, "dollar_amount": 10, "created_at": at, "market_hours": "all_day_hours" if night else "regular_hours"}
+    ticket = {"symbol": symbol, "side": side, "quantity": quantity, "dollar_amount": 10, "created_at": at, "order_type": "limit" if night else "market",
+              "limit_price": price if night else None, "market_hours": "all_day_hours" if night else "regular_hours"}
     db.execute("INSERT INTO equity_v1_intents VALUES(?,?,?,?,?,?)", (ref, account, "x", json.dumps(ticket), state, ref))
     db.execute("INSERT INTO equity_v1_dispatch VALUES(?,?,?)", (ref, at, (quantity or 0) * (price or 0) or 10))
     if quantity:

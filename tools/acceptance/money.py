@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import sqlite3
@@ -396,12 +395,12 @@ async def _connect(directory: Path, clock: list) -> None:
 
         # A session reads it at its checks, and nothing may hold up the end of a night order for as long as the engine looks after it.
         broker.asked.clear()
-        with patch.object(desk.runtime, "_order_watch", asyncio.create_task(asyncio.sleep(0))):
-            await connect(**both)
+        with patch.object(desk.runtime, "order_look", "WAITING_ON_ORDER"):
+            with patch.object(desk.control, "left_behind", lambda **_besides: {"night_open": True}):
+                await connect(**both)
             require(not broker.asked["portfolio"] and not broker.asked["quotes"], "A Connect beside an open night order read the account value or prices")
-            await desk.runtime._order_watch
             await connect(**both)
-            require(broker.asked["portfolio"] == broker.asked["quotes"] == 1, "A Connect after the end of the night order knows no figures")
+            require(broker.asked["portfolio"] == broker.asked["quotes"] == 1, "A Connect beside an order of the day, which may rest for hours, knows no figures")
         broker.asked.clear()
         desk.control.start(desk.engine.digest())
         await connect(**both)

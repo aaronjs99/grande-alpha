@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 TEST_RULES = ("Stocks and crypto", "Rules for tests only, never used live")  # What paper runs without a rule for funds.
+ANOTHER_DEVICE = "Another device has traded this account"  # The engine stops a session with these words, and the screens know them.
 CHECKS = {
     "NO_TICKET": "Nothing to buy or sell",
     "THESIS_NOT_VALID": "Not bought: rule",
@@ -54,6 +55,7 @@ REASONS = {
     "QQQ_QUOTE_TOO_WIDE": "QQQ quote too wide",
     "WAITING_ON_POSITION": "waiting after a fill",
     "LAST_ORDER_FAILED": "the last order failed",
+    "ORDER_NOT_LISTED": "Robinhood's list does not show how the last order ended",
 }
 # Why Robinhood does not take an order, by the kinds that broker/robinhood_contract.py tells apart.
 FAILURES = {

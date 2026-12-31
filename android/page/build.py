@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPTS = ("sky", "tools", "host", "words", "state", "forms", "rule", "picture", "home", "practice", "strategy", "limits", "activity", "settings", "main")
 PAGES = {"index.html": SCRIPTS, "demo/index.html": ("demo", *SCRIPTS)}
-MAX_BYTES = 195_000  # A tenth is the font.
+MAX_BYTES = 200_000  # A tenth is the font.
 # What the oldest web view of the app, Chromium 83, does not know. The number is the first version that does.
 TOO_NEW = {
     "style": {

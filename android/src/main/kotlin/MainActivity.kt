@@ -221,6 +221,7 @@ class MainActivity : ComponentActivity() {
 
     private fun device() = JSONObject()
         .put("starting", !Engine.running)
+        .put("continuing", EngineService.continuing)
         .put("version", packageManager.getPackageInfo(packageName, 0).versionName)
         .put("battery_unrestricted", unrestricted)
         .put("battery_restricted", EngineService.restricted(this))

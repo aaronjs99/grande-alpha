@@ -124,6 +124,14 @@ def check_live_rule(strategy: StrategyProfile) -> None:
                          f"A fund held overnight is sold after {MAX_WARMING_HOLD_MINUTES} minutes without a signal")
 
 
+def policy_of(document: dict) -> AllocationPolicy:
+    """The allocation limits of a draft, or those that a new setup begins with while the draft has gaps. Saving refuses what is wrong."""
+    with suppress(KeyError, TypeError, ValueError):
+        (policy := AllocationPolicy(**document["allocation_policy"])).validate()
+        return policy
+    return AllocationPolicy()
+
+
 def check_candidate_shape(value: dict) -> None:
     """Drafts use the same exact schema, with unfilled fields left as null. The rule may be out of date: choose it again."""
     version = value.get("schema_version") if isinstance(value, dict) else None
@@ -207,7 +215,7 @@ def check_candidate_entries(document: dict) -> bool:
         policy = AllocationPolicy(**document["allocation_policy"])
         policy.validate()
         traded, leverage = set(symbols), policy.max_gross_leverage_proxy
-        etf = min(policy.max_etf_fraction, leverage / 3) if traded & ETFS else 0
+        etf = policy.fund_fraction if traded & ETFS else 0
         stock = (min(policy.max_stock_fraction, policy.max_single_stock_fraction, policy.max_sector_fraction, leverage)
                  if traded - ETFS - {"QQQ"} else 0)
         largest = min(policy.max_invested_fraction, max(etf, stock))

@@ -10,7 +10,7 @@ from contextlib import suppress
 from dataclasses import asdict
 from datetime import datetime, timedelta
 
-from grande_alpha.execution.candidate_profile import night_works
+from grande_alpha.execution.candidate_profile import night_works, policy_of
 from grande_alpha.execution.check_words import TEST_RULES, said
 from grande_alpha.execution.situation import (
     CHECK_GAP,
@@ -19,6 +19,7 @@ from grande_alpha.execution.situation import (
     can_connect,
     daylight,
     held_times,
+    holding_told,
     holdings,
     instant,
     loss_trouble,
@@ -36,9 +37,9 @@ from grande_alpha.execution.situation import (
     stretches,
     trades_night,
 )
-from grande_alpha.strategy.choices import CONFIDENCE, card
-from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD, AllocationPolicy
-from grande_alpha.strategy.registry import STRATEGIES, Rule, parse_strategy, strategy_catalog
+from grande_alpha.strategy.choices import card
+from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
+from grande_alpha.strategy.registry import parse_strategy, strategy_catalog
 
 # What the engine's texts say for a PC, and what a phone has instead of its command line, user guide and log file.
 PHONE_WORDS = (
@@ -67,26 +68,19 @@ def for_phone(text: str) -> str:
 
 def least_confidence(document: dict) -> float:
     """The least confidence of a setup, for which the sliders show their numbers."""
-    with suppress(KeyError, TypeError, ValueError):  # The file may have been edited by hand. Saving refuses it.
-        (policy := AllocationPolicy(**document["allocation_policy"])).validate()
-        return policy.min_regime_confidence
-    return CONFIDENCE
+    return policy_of(document).min_regime_confidence
 
 
 def rules(document: dict) -> list[dict]:
-    """The rules as the page offers them, first the tests that only paper has, each with its few words and sliders, what past prices say about it
-    and whether it can trade at night. The sliders stand and count as in this setup."""
+    """The rules as the page offers them, first the tests that only paper has, each with its few words and sliders, and whether it can trade at
+    night. The sliders stand and count as in this setup."""
     confidence, saved = least_confidence(document), None
     with suppress(KeyError, TypeError, ValueError):  # An outdated rule has to be chosen again.
         saved = parse_strategy(document["strategy"])
 
-    def told(rule: Rule) -> str:
-        return (f"For paper only: {rule.paper_only}." if not rule.live else
-                f"{rule.evidence} Other settings have not been tested. {rule.buying}" if rule.parameters else "")
-
     return [{"label": TEST_RULES[0], "what": TEST_RULES[1], "few": "GRANDE's own tests", "sliders": [], "values": [], "profile": {"name": ""}},
-            *(offered | card(name := offered["profile"]["name"], saved, confidence)
-              | {"told": told(STRATEGIES[name]), "night": night_works([], parse_strategy(offered["profile"]))} for offered in strategy_catalog())]
+            *(offered | card(offered["profile"]["name"], saved, confidence) | {"night": night_works([], parse_strategy(offered["profile"]))}
+              for offered in strategy_catalog())]
 
 
 def hindrances(device: dict) -> tuple[Trouble, ...]:
@@ -147,7 +141,8 @@ def view(status: dict, last: dict, day: dict, device: dict, *, now: datetime, st
     return {"status": status, "day": day, "android": [_spelled(trouble) for trouble in android], "told": {
         "key": told.key, "mark": told.mark, "words": told.words, "lines": told.line.split(". ") if told.line else [],
         "troubles": [_spelled(trouble) for trouble in told.troubles], "light": daylight(told.light, live and hours == "Ready", held),
-        "live": live, "free": can_connect(status), "held": None if held is None else shares(held), "check": said(status.get("last_cycle") or {}),
+        "live": live, "free": can_connect(status), "held": None if held is None else shares(held), "holding": holding_told(status, known, held),
+        "check": said(status.get("last_cycle") or {}),
         "money": figures, "meters": meters(known, figures), "share_prices": share_prices(status, last), "bar": told.bar and asdict(told.bar),
         "stretch": stretch(status, known, now), "night_order": night_order(status, known, now), "rests": rests(status, known, now),
         "watch": told.watch, "signal": "" if any(trouble.key in UNJUDGED for trouble in told.troubles) else why,

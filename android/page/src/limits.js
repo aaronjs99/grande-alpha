@@ -65,7 +65,7 @@ function mistakes() {
   return { rule: !chosen("f") && (was && !was.live ? `${was.label} is only for play money` : "Yours has changed"), amounts: !amounts() && AMOUNTS.every(key => String(entry(key)).trim()) && "Check them", time: ends <= now() && "Time is over", [known.step]: known.text };
 }
 const steps = () => {
-  const wrong = mistakes(), lines = summary(number(), chosenFunds(), chosen("f")?.label, amounts(), Date.parse(entry("expires_at")), entry("night"));
+  const wrong = mistakes(), rule = chosen("f"), lines = summary(number(), chosenFunds(), rule && inWords(rule, rule.now), amounts(), Date.parse(entry("expires_at")), entry("night"));
   return STEPS.map(([id, title, verb], i) => ({ id, title, verb, bad: wrong[id], small: lines[i], set: !wrong[id] && !!lines[i] }));
 };
 const changed = () => Object.keys(form).some(id => id.startsWith("f-"));
@@ -93,17 +93,17 @@ const pause = () => day?.loss?.paused && card({ title: day.loss.words, text: day
 function inForce() {
   const { limits, approval, account } = day || {}, scope = setup?.document.scope, ends = ms(approval?.expires_at), cut = wrong("interrupted");
   return { title: "Limits", body: h`${pause()}${approval && h`<p class="small">${ends && ends <= now() ? `Approval ended ${coming(ends)}` : `Approved until ${ends ? coming(ends) : "I press STOP"}`}</p>`}
-    ${stuck() && !underway && (!cut || resumable()) && note(cut ? "Resume or STOP first." : "Press STOP first.")}${meters()}
+    ${setup?.document.schema_version < 3 && note("Trades by day only. Approve again for the night.", "", "moon")}${stuck() && !underway && (!cut || resumable()) && note(cut ? "Resume or STOP first." : "Press STOP first.")}${meters()}
     ${acts(live() ? link("limits?change", "Change limits", "outlined") : cut && remedy("interrupted", "outlined"), link("limits/terms", "All terms"))}
-    ${approval && scope && summary(account, scope.allowed_symbols, ruleNow(), limits, ends, approval.night).map((small, i) => small && row({ to: STEPS[i][0] === "rule" && "limits/rule", icon: "check", look: "done", title: STEPS[i][1], small }))}` };
+    ${approval && scope && summary(account, scope.allowed_symbols, wholeRule(), limits, ends, approval.night).map((small, i) => small && row({ to: STEPS[i][0] === "rule" && "limits/rule", icon: "check", look: "done", title: STEPS[i][1], small }))}` };
 }
 DIALOGS.change = () => ({ title: "Change limits?", text: `This stops trading.${told.held ? ` ${told.held} stays held, and nobody manages it until you approve again.` : ""}`, safe: "Keep running", act: button("change", "Stop and change", "filled") });
 
-/** What frames a step. When everything was saved once, each change is saved by itself; until then it leads to the next step. */
-function stepOf(id) {
+/** What frames a step. When everything was saved once, each change is saved by itself; until then it leads to the next step. `need` holds it up. */
+function stepOf(id, need) {
   const at = STEPS.findIndex(([name]) => name === id), next = at >= 0 && STEPS[at + 1];
   return { title: at < 0 ? "Fine limits" : STEPS[at][1], step: at >= 0 && !setup.ready && [at + 1, STEPS.length],
-    foot: setup.ready ? button("save", "Save", "filled") : next ? link(`limits/${next[0]}`, "Next", "filled") : link("limits", "Done", "filled") };
+    foot: setup.ready || need ? button("save", setup.ready ? "Save" : "Next", "filled", { need }) : next ? link(`limits/${next[0]}`, "Next", "filled") : link("limits", "Done", "filled") };
 }
 const stepPage = (id, body) => () => live() || stuck() || !setup ? PAGES.limits() : { ...stepOf(id), beside: "limits", loose: /^(funds|amounts)$/.test(id), body: body() };
 const plain = value => typeof value === "number" ? value.toLocaleString("en-US", { maximumFractionDigits: 8 }) : value;  // Not what is being typed.
@@ -141,11 +141,11 @@ Object.assign(PAGES, {
 const nightHours = () => { const { closes_at, opens_at } = day || {}; return closes_at && opens_at ? `${clock(closes_at)} to ${clock(opens_at)}` : "Between the close and the opening"; };
 
 /** The document for Python, which alone decides whether it is valid; text that is no number goes as null. */
-function documentFromForm(strategy) {
+function documentFromForm() {
   const { scope, earnings_thresholds } = setup.document, unit = entry("loss_recovery_unit");
   const numeral = key => { const value = amount(entry(key)); return Number.isFinite(value) ? value : null; }, instant = key => entry(key) ? new Date(entry(key)).toISOString() : null;
   return {
-    ...setup.document, ...strategy && { strategy },
+    ...setup.document,
     scope: {
       ...scope, ...Object.fromEntries(Object.keys(NUMBERS).map(key => [key, numeral(key)])), account_number: number() || null, allowed_symbols: chosenFunds(),
       starts_at: instant("starts_at") || new Date(now()).toISOString(), expires_at: instant("expires_at"), ..."night" in scope && { night: entry("night") }, loss_recovery_unit: unit, loss_recovery_delay: unit === "manual" ? null : numeral("loss_recovery_delay"),
@@ -160,8 +160,8 @@ async function save() {
   for (const id of unfinished) throw Error(`${NAMES[id.slice(2)]}: enter a complete date and time`);
   if (number() && accounts.length && !endings().includes(number().slice(-4))) throw Error(`${NAMES.account_number}: this is not the connected account, which ends ${endings().join(" or ")}`);
   if (!chosenFunds().length) throw Error("Choose funds");
-  const rule = await checkedRule("f"), document = documentFromForm(rule), sent = { ...form };
-  await ask("app_setup_save", { document, poll_seconds: amount(entry("poll_seconds")), night: ownNight() });
+  const sent = { ...form }, document = documentFromForm(), rest = { poll_seconds: amount(entry("poll_seconds")), night: ownNight() }, strategy = await checkedRule("f");  // First everything as it stands now.
+  await ask("app_setup_save", { document: { ...document, ...strategy && { strategy } }, ...rest });
   setup = await ask("app_setup_read");  // With the sliders as this setup has them now.
   for (const id in sent) if (id.startsWith("f-") && form[id] === sent[id]) delete form[id];  // What was entered meanwhile is not saved yet.
   forgetReview();
@@ -223,9 +223,9 @@ PAGES["limits/approve"] = () => {
   if (!review) return { title, body: !refused && h`<p>Review first.</p>`, foot: reviewIt() };
   const { limits, allowed_symbols, starts_at, expires_at, night } = review, small = night && tooSmall(limits, allowed_symbols), begins = ms(starts_at);
   return { title, body: h`${row({ title: `Account ${review.account_masked.slice(-4)}`, value: allowed_symbols.join(", ") })}
-    ${facts(allowed(limits, plainRule(review.strategy_label), begins > now() ? until(begins) : "Now", expires_at), "two")}
+    ${facts(allowed(limits, inWords(ruleOf(review.strategy.name), review.strategy_values), begins > now() ? until(begins) : "Now", expires_at), "two")}
     ${risks(`${LOSE} No proven edge.`, h`<b>STOP does not sell.</b>`, "The loss limit only stops buying. No daily limit stops a sale.", night ? "Day and night. At night whole shares at a fixed price; past prices showed no extra gain." : "Only in the day.", small,
-      night && "If GRANDE is cut off, a night order can stay open until 8 PM New York.", "Only this device may trade.", review.approvals_required && "Robinhood asks you about each order.", !review.can_buy && `It buys nothing${expires_at ? " before it ends" : ""}.`, review.replaces_approval && "Replaces your earlier approval.")}
+      night && "If GRANDE is cut off, a night order can stay open until 8 PM New York.", "Only this device may trade.", review.approvals_required && `Robinhood asks you about each order${night ? ", by night too" : ""}.`, !review.can_buy && `It buys nothing${expires_at ? " before it ends" : ""}.`, review.replaces_approval && "Replaces your earlier approval.")}
     ${hindrance() || wordField("approve", "AUTHORIZE", busy === "approve" ? "Starting" : "Approve")}${acts(link("limits/terms", "All terms"), small && link("limits/amounts", "Change amounts"))}` };
 };
 
@@ -233,11 +233,11 @@ PAGES["limits/terms"] = () => {
   const { scope, allocation_policy } = setup?.document || {}, going = live() || stuck(), { limits, starts_at, expires_at, night } = going ? { ...day?.approval, limits: day?.limits } : review || (setup?.ready ? { ...scope, limits: scope } : {});
   const rule = review?.strategy || setup && savedRule("f"), unit = scope?.loss_recovery_unit, poll = (going ? day : setup)?.poll_seconds;  // While something is approved its setup cannot be changed.
   return { title: "All terms", body: h`${limits && scope ? facts([["Account", (status.account_masked || scope.account_number)?.slice(-4)], ["Funds", scope.allowed_symbols.join(" and ")],
-      ...allowed(limits, plainRule(review?.strategy_label) || ruleNow(), starts_at && until(starts_at), expires_at), ["Night", night ? "Yes" : "No"],
+      ...allowed(limits, review ? inWords(ruleOf(review.strategy.name), review.strategy_values) : wholeRule(), starts_at && until(starts_at), expires_at), ["Night", night ? "Yes" : "No"],
       ["Buys again", unit === "manual" ? "When I clear the pause" : `After ${scope.loss_recovery_delay} ${unit}`], ["Largest spread", `${limits.max_spread_bps / 100}%`], ["Oldest price", count(limits.max_quote_age_seconds, "second")], ["Orders a minute", `${limits.max_orders_per_minute}`],
       ["Checks", poll && `Every ${count(poll, "second")}`], ["Replaces", review?.replaces_approval && "Your earlier approval"]]) : h`<p>${going ? "Limits unreadable" : "Nothing is approved yet"}.</p>`}
     ${review && h`<p class="apart">${review.evidence}</p>`}<p class="apart">${RISK}</p><p>${EDGE}</p><p>STOP blocks new orders and, while GRANDE runs, cancels an open night order. Other sent orders can still fill. Neither STOP nor the end of the approval sells anything.</p><p>Only one device may trade an account, and GRANDE cannot check this. Stop your PC first.</p>
-    ${rule && more("strategy", "Settings of the strategy", ruleFacts(rule))}${allocation_policy && more("policy", "Allocation limits", facts(Object.entries(POLICY).map(([name, label]) => [label, `${allocation_policy[name]}`])))}
+    ${rule && more("strategy", "Settings of the strategy", ruleFacts(rule, review ? review.strategy_values : current("f")?.values))}${allocation_policy && more("policy", "Allocation limits", facts(Object.entries(POLICY).map(([name, label]) => [label, `${allocation_policy[name]}`])))}
     ${review && more("full", "In full", h`<p>Code of these terms, added to your word:</p><p>${review.scope_digest.match(/.{8}/g).join(" ")}</p>`)}
     ${!stuck() && day?.account && acts(link("limits/terms?withdraw", "Withdraw the approval", "outlined"))}` };
 };

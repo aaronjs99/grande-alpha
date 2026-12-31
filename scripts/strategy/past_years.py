@@ -6,15 +6,29 @@ Neighbours differ mostly by chance, so nothing here may mark, sort or choose a s
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import NamedTuple
 
-from .choices import CHOICES, CONFIDENCE
-from .registry import StrategyProfile, strategy_profile
+from .choices import CHOICES
+from .mixed_portfolio import ETFS, AllocationPolicy
+from .registry import DEFAULT_LIVE_STRATEGY, StrategyProfile, strategy_profile
 
 OPEN, WORSE, NEVER = "open", "worse", "never buys"
 NO_EDGE = "No proven edge."  # Page and window draw it strong before the line of every rule, also while there is no line yet.
 LINES = {OPEN: "Ten years: no clear difference.", WORSE: "Ten years: worse than holding.", NEVER: "Ten years: it never bought.",
          None: "Ten years: not tested like this."}
+# The same for the approval of a rule whose settings are not its first ones. Those have a sentence of their own in the registry.
+CHANGED = {OPEN: "Ten years of prices showed no clear advantage of these settings over a steady holding of the same average size.",
+           WORSE: "In ten years of prices these settings did worse than a steady holding of the same average size.",
+           NEVER: "In ten years of prices these settings never bought.", None: "This rule has not been tested with your settings."}
+OVERNIGHT = "It can hold the 3x fund overnight."
+# Shown before each live approval of stocks; see STOCK_RESEARCH, 2026-12-26, in docs/historical.
+STOCK_EVIDENCE = ("GRANDE buys a stock only after you enter its earnings report. A test on seven years of reports, "
+                  "with far fewer price checks than GRANDE makes, showed no clear advantage of that rule over an "
+                  "index fund.")
+NIGHT_EVIDENCE = ("GRANDE trades day and night. At night it orders whole shares at a fixed price, and past prices showed no extra gain. "
+                  "Day and night share the money and the daily limits, which begin anew at 8 PM New York time. If GRANDE is cut off, "
+                  "a night order can stay open until then.")
 
 
 class Tried(NamedTuple):
@@ -159,6 +173,7 @@ TRIES = "189 settings of five rules were tried. The best of them is mostly luck.
 SOONER = "Looking back less does not buy sooner."
 NIGHT = "These ten years are the day alone. In past prices the night added no gain."
 UNKNOWN = "Past prices say nothing about these settings yet."
+OTHER_SETUP = "The tests traded both funds, with the preset allocation limits."
 NOTHING = {"cash": "Cash buys nothing, and sells what is still held.", "cost_aware_trend": "Its limit was never reached in ten years."}
 TRADING_DAYS = 251  # A year.
 
@@ -171,18 +186,26 @@ def _dollars(value: float) -> str:
     return f"{'−' if value < 0 else '+'}${abs(value):,.0f}"
 
 
-def _tried(profile: StrategyProfile, confidence: float) -> Tried | None:
-    """The result for exactly this rule. A confidence other than the tested one buys at other moments."""
+def _as_tested(funds: Iterable[str], policy: AllocationPolicy) -> bool:
+    """Whether a rule buys in this setup when it did in the tests. They traded both funds, and only these limits decide about the moment. The
+    other ones change the dollars, and each figure in dollars names its own."""
+    first = AllocationPolicy()
+    return ETFS <= set(funds) and all(getattr(policy, name) == getattr(first, name) for name in (
+        "min_regime_confidence", "max_spread_bps", "max_daily_volatility", "max_etf_holding_days"))
+
+
+def _tried(profile: StrategyProfile, funds: Iterable[str], policy: AllocationPolicy) -> Tried | None:
+    """The result for exactly this rule in such a setup."""
     if profile.name == "cash":
         return Tried(NEVER)
     sliders = CHOICES[profile.name].sliders
     moved = {slider.key: getattr(profile.config, slider.key) for slider in sliders}
     untouched = strategy_profile(profile.name, interval_seconds=profile.interval_seconds)
-    if confidence != CONFIDENCE:
+    if not _as_tested(funds, policy):
         return None
     if profile.name in EIGHT:
         return EIGHT[profile.name][0][profile.interval_seconds] if profile == untouched else None
-    return TRIED[profile.name].get(tuple(slider.buys(moved[slider.key], confidence) if slider.buys else moved[slider.key] for slider in sliders))
+    return TRIED[profile.name].get(tuple(slider.buys(moved[slider.key], policy.min_regime_confidence) if slider.buys else moved[slider.key] for slider in sliders))
 
 
 def _looking_back(name: str) -> bool:
@@ -192,9 +215,22 @@ def _looking_back(name: str) -> bool:
     return len(preset) > 1 and None not in waits and max(waits) - min(waits) <= 2
 
 
-def past(profile: StrategyProfile, confidence: float = CONFIDENCE) -> dict:
-    """The line below the picture, which follows NO_EDGE, and the sheet behind it: `facts` with a name each, then sentences."""
-    name, tried = profile.name, _tried(profile, confidence)
+def approval_evidence(symbols: Iterable[str], strategy: StrategyProfile = DEFAULT_LIVE_STRATEGY, policy: AllocationPolicy | None = None, *, night: bool = False) -> str:
+    """What past prices say about the rules that may trade these symbols in such a setup, and what the owner approves with the night."""
+    symbols, parts = set(symbols), []
+    if symbols & ETFS:
+        tried = _tried(strategy, symbols, policy or AllocationPolicy())
+        parts = [strategy.rule.evidence] if tried and not strategy.changed else [CHANGED[tried.reading if tried else None], OVERNIGHT]
+    parts += [STOCK_EVIDENCE] if symbols - ETFS - {"QQQ"} else []
+    parts += [NIGHT_EVIDENCE] if night else []
+    return " ".join([*parts, "Every order costs money. Use only money you can afford to lose."])
+
+
+def past(profile: StrategyProfile, funds: Iterable[str] = ETFS, policy: AllocationPolicy | None = None) -> dict:
+    """The line below the picture, which follows NO_EDGE, and the sheet behind it: `facts` with a name each, then sentences. `policy` is by
+    default the one that every new setup begins with."""
+    policy = policy or AllocationPolicy()
+    name, tried, alike = profile.name, _tried(profile, funds, policy), _as_tested(funds, policy)
     preset, facts, words = tried is not None and profile == strategy_profile(name, interval_seconds=profile.interval_seconds), [], []
     money = MONEY.get(name) if preset else None
     if tried:
@@ -216,8 +252,8 @@ def past(profile: StrategyProfile, confidence: float = CONFIDENCE) -> dict:
     if name in NOTHING:
         words = [NOTHING[name]]
     elif tried is None:
-        words = [UNKNOWN]
-    if name in TRIED:
+        words = [UNKNOWN] if alike else [UNKNOWN, OTHER_SETUP]
+    if name in TRIED and alike:
         words += [*([SOONER] if _looking_back(name) else []), *([NIGHT] if name == "qqq_momentum" else []), TRIES]
     if tried and tried.reading in (OPEN, WORSE):
         words.append(HOLDING)

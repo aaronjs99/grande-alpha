@@ -85,8 +85,11 @@ moment to the next.
 
 - **Would buy** and **Would sell** are worked out afterwards from the prices that GRANDE saw. **Bought** and **Sold** stand only
   for orders in its own records.
-- **The sliders** change the settings, and the picture follows. The field beside a slider also takes a value between two steps.
-  **Preset** brings back the value it came with.
+- **The sliders** change the settings, and the picture follows. The field beside a slider also takes a value between two steps, and
+  **Reset** brings back the value it came with. Tap the name of a setting to see what it means. **Look back**, for example, is how
+  long ago the price was that GRANDE compares with now. Nothing you try counts before **Save**.
+- **Limits may stop after 1 buy** means that your limits allow at least that many purchases a day. What was bought in the night
+  counts too.
 - **The days** are up to five on which GRANDE recorded prices. Before the first one you see a made-up day.
 - **No proven edge.** The line beside it says what ten years of past prices said about these settings. Tap it for more.
 - **While GRANDE trades** you can look at every strategy. This changes nothing.
@@ -226,12 +229,12 @@ holidays, and only until 5 PM on a half day.
 
 - **Past prices showed no extra gain at night.** Most likely it cost a little ([test](historical/NIGHT_2026-12-30.md)).
 - **Review and approve every live setup again** after the update to version 0.31.0. An earlier approval covers only the day.
-- **Day and night share the money and the daily limits.** They count from 8 PM in New York, so what the night uses is missing in
-  the day.
-- **At night GRANDE buys whole shares at a fixed price.** It buys nothing if one share costs more than **Per order** allows, or
-  more than a fifth of the account.
-- **A night order waits for one minute.** If nobody takes it, GRANDE has it cancelled and tries again after 5, 15 and then every
-  60 minutes.
+- **Day and night share the money and the daily limits.** They count from 8 PM in New York, so what the night uses is missing in the
+  day.
+- **At night GRANDE buys whole shares at a fixed price.** It buys nothing if one share costs more than **Per order** allows, or more
+  than a fifth of the account.
+- **A night order waits for one minute.** If nobody takes it, GRANDE has it cancelled and tries again: to buy after 5, 15 and then
+  every 60 minutes, to sell after 1, 2 and then every 5.
 - **What the day bought rests at night.** GRANDE cannot sell it before 9:30. What the night bought is sold at 9:30, or earlier if
   the rule says so.
 - **If GRANDE is cut off,** for example because the phone dies, nobody cancels its night order. It can stay open, and fill, until
@@ -299,20 +302,30 @@ After the daily loss limit GRANDE buys nothing for the rest of the day, but can 
 pause** on **Home**, or `session recovery-ack`. Your limits can name a time instead of **when I clear it**, but never on the same
 day.
 
-After a crash or restart only **Resume** on **Home**, or `session resume`, continues the session. It first finds out what became of
-an order that was on its way, and never repeats an uncertain one. While Robinhood cannot be reached it waits, until **STOP** or the
-end of the approved time. Once that time is over, **Home** offers **Approve again** instead.
+After a crash or restart **Resume** on **Home**, or `session resume`, continues the session. [On the phone](#on-an-android-phone)
+it mostly goes on by itself. It first finds out what became of an order that was on its way, and never repeats an uncertain one.
+While Robinhood cannot be reached it waits, until **STOP** or the end of the approved time. Once that time is over, **Home** offers
+**Approve again** instead.
+
+A session that goes on after its process ended also looks who else has traded. If Robinhood lists an order of an agent that these
+records do not know, made since GRANDE last looked, it sends nothing, stops and calls you: **Another device has traded this
+account**.
 
 ### An order without an answer
 
 If GRANDE cannot know whether Robinhood took an order, it says **Checking the last order**, sends nothing else and looks for it
 itself, as a rule for two to three minutes. If Robinhood lists the order, GRANDE goes on with it. If two looks a minute apart show
-no trace of it and the holdings agree, GRANDE records that it never arrived and goes on. **STOP** works all the time. If the session
-ends meanwhile, approve again, and GRANDE goes on looking.
+no trace of it and the holdings agree, GRANDE records that it never arrived and goes on. **STOP** works all the time. After it
+GRANDE trades nothing, but goes on looking every minute while it runs and is connected, and has a night order cancelled. If GRANDE
+itself ended, **Resume** or approve again.
 
 At night this takes up to 15 minutes, because a [night order](#at-night) can wait at Robinhood without a trace in what you hold.
 Once GRANDE finds it, it has it cancelled after its minute, like every other. If the last order before 9:30 gets no answer, the
 first sale of the day can wait until about 9:40.
+
+If Robinhood took an order but does not list it, GRANDE reads the fill from what you hold. If that does not show it either, it says
+**Last order not listed** after ten minutes and sends nothing else. If the order is open in the Robinhood app, cancel it there. The
+session goes on by itself once the end is known, at the latest an hour after the order's trading day.
 
 An order that never arrived or that Robinhood rejected is not repeated at once: GRANDE waits 5, 15, then 60 minutes before the
 next purchase, and 1, 2, then 5 minutes before the next sale of that symbol. After three in a row it says **Robinhood takes no
@@ -330,8 +343,7 @@ Robinhood app. Then:
 
 In the first minute after the attempt, and for a night order in the first 15 minutes, GRANDE does not record it as absent. From one
 day after the attempt, only an open order, a request that still waits for your yes, or changed holdings stand in the way. Nothing is
-cancelled or sent again, and the attempt still counts toward the day's limits. The same helps, from one day after it was sent, if
-Robinhood accepted an order but never lists it.
+cancelled or sent again, and the attempt still counts toward the day's limits.
 
 ### Missing prices and lost connections
 
@@ -381,8 +393,8 @@ news and AI exist only on the PC.
 
   | Notification | When it comes |
   |---|---|
-  | **Order sent** | Once Robinhood has the order. Check the fill in the Robinhood app |
-  | **Order without an answer** | Nobody knows whether Robinhood has the order. Look for it in the Robinhood app |
+  | **Order filled** or **Order not filled** | Once the end of an order is known, several in a row in one message. Nothing comes for a night order that nobody took |
+  | **Order sent** | Only while GRANDE cannot read its own records. Check the fill in the Robinhood app |
   | **Loss limit reached** | At once |
   | **Cannot sell** | What GRANDE holds has had no usable price for five minutes, or Robinhood would not take a sale. GRANDE cannot sell it then |
   | **No QQQ prices** or **QQQ quote too wide** | After five minutes, while something is held. The rule cannot judge without them |
@@ -390,26 +402,46 @@ news and AI exist only on the PC.
   | **Order refused** | At the first refusal by Robinhood. GRANDE asks again at every check |
   | **Robinhood wants your yes** or **Order needs your yes** | After one or two minutes. Until you answer in the Robinhood app, nothing else is bought or sold |
   | **Order still open** | After five minutes. No other order is sent until it ends |
+  | **Last order not listed** | After ten minutes. If it is open in the Robinhood app, cancel it there. No other order is sent until its end is known |
+  | **Robinhood takes no orders** | After three failed orders in a row. The reason stands below it |
+  | **TQQQ could not be sold** | The last sale before the close failed. Nothing sells it before the market opens, unless you do in the Robinhood app |
+  | **One order has no answer** | GRANDE looked for ten minutes and cannot tell. [What to do](#an-order-without-an-answer) |
   | **Robinhood is silent** | After five minutes of market hours without an answer |
   | **No checks** | After seven minutes of market hours without a check |
   | **Phone clock is slow** | After two minutes. GRANDE can neither buy nor sell until you set the clock |
   | **May still trade** | The engine has not answered for one minute |
+  | **Live session interrupted** or **Could not continue** | Android ended the app, and the session did not go on by itself. The reason stands beside it |
+  | **Another device has traded this account** | Before a session that went on sends anything, or later. It has stopped |
   | **Android holds GRANDE back** | Battery use is now **Restricted**, **Session** is off or **Alerts** make no sound |
   | **STOP is saved** or **STOP not confirmed** | The engine did not confirm your STOP. Check your orders in the Robinhood app |
   | **STOP failed** | GRANDE may still trade. Use the Robinhood app at once |
-  | **Order filled** | An order that was still open when a session ended has filled after all. No session manages what it bought |
+  | **Order filled**, with a ring | An order that was still open when a session ended has filled after all. No session manages what it bought |
   | **Night order may be open** | GRANDE could not cancel an order of the night market for ten minutes. It can still fill. Cancel it in the Robinhood app |
 
-- **In the night market** only these ring: **Night order may be open**, **Loss limit reached**, **Live session interrupted**, a
-  **STOP** in the notification that is not confirmed, and the end of a session. If a session ended only because the connection was
-  lost, and GRANDE's records have nothing held and no order open, you see it without a sound, and it rings at the opening. An
-  order, and one that fills after the session, comes without a sound. Everything else waits, and rings after the opening if it is
-  still wrong.
+- **In the night market** only these ring: **Night order may be open**, **Loss limit reached**, **could not be sold**, **Robinhood
+  wants your yes** after ten minutes that hold back a sale, **Live session interrupted**, a **STOP** in the notification that is
+  not confirmed, and the end of a session. The first request of a night for your yes comes without a sound. If a session ended
+  only because the connection was lost, and GRANDE's records have nothing held and no order open, you see it without a sound, and
+  it rings at the opening. An order, and one that fills after the session, comes without a sound. Everything else waits, and rings
+  after the opening if it is still wrong.
 - **Android can end the app**, for example when memory is short; so do a restart of the phone and an update of GRANDE, or of
-  **Android System WebView** (on Android 8 and 9 **Chrome**), which the Play Store can install by itself. Then nothing trades,
-  nobody manages what GRANDE bought, and no alarm comes. **Live session interrupted** tells you afterwards, but it can come late or
-  not at all. Press **Resume** and type `RESUME`, or press **STOP**. Look for these updates before a session, and choose **Stop and
-  exit** in **Settings** before you install one.
+  **Android System WebView** (on Android 8 and 9 **Chrome**), which the Play Store can install by itself. Until the app runs again,
+  nothing trades and nobody manages what GRANDE bought.
+  - **The live session then goes on by itself**, within the same approval. A silent notice, **Continued by itself**, names the
+    gap. It mostly takes a minute or two, sometimes half an hour.
+  - **After a restart of the phone, or more than two hours off, it asks you first**, because another device may trade the account
+    by then. It calls you with **Live session interrupted**; open the app and press **Resume**. Unlock the phone once after a
+    restart: before that nothing starts.
+  - **It does not go on** after **STOP**, after a session that ended by itself, after **Sign out**, without a valid approval, or
+    when Android ended it a fourth time within an hour. If it should have gone on but could not, GRANDE calls you with the reason.
+    Then open the app and press **Resume** or **STOP**.
+  - An order of the night that rests is cancelled, whether the session goes on or not. Where that fails, the call names it. It can
+    still fill: cancel it in the Robinhood app.
+  - Outside the day, that call rings only while something is held or an order is open. Else it waits without a sound, and rings at
+    the next opening.
+  - **Force stop** in Android's settings, which some phones also do when you swipe the app away, holds everything back, alarms
+    included, until you open GRANDE. After **Stop** in Android's list of active apps GRANDE only calls you, and waits for
+    **Resume**. Neither replaces **STOP**.
 - **Keep the phone on its charger.** A session goes on while the screen is off, and keeps the phone awake.
 - **Remove the app only while GRANDE holds nothing.** This deletes the setup, the approval, all records and the sign-in, which is
   encrypted with a key that Android keeps for this app. A new installation does not know the holding and cannot trade the account
@@ -435,8 +467,8 @@ The worker is the hidden program that trades. When it does not answer, GRANDE sa
 running, **Records unreadable** if the record cannot be read, and **Nobody is watching** if the worker has ended. **Try again**,
 or in the window **F5**, asks again. Nothing can be connected or started until you press **STOP**.
 
-If the worker has ended while a session ran, **Resume** on **Home** goes on with exactly the terms that you approved, after you
-have typed `RESUME`. If your setup has changed meanwhile, or is not complete, approve again instead.
+If the worker has ended while a session ran, **Resume** on **Home** goes on with exactly the terms that you approved, in the window
+after you have typed `RESUME`. If your setup has changed meanwhile, or is not complete, approve again instead.
 
 **STOP** then writes a stop into the records, which the worker obeys before every order. **STOP not confirmed**, but saved: it is
 written, but orders already sent are not checked. **STOP failed**: it is not, so stop your orders in the Robinhood app. After

@@ -23,7 +23,7 @@ from grande_alpha.domain.policy import (
     night_quiet,
     trading_date,
 )
-from grande_alpha.execution.check_words import CHECKS, plainly, why_failed
+from grande_alpha.execution.check_words import ANOTHER_DEVICE, CHECKS, plainly, why_failed
 from grande_alpha.execution.check_words import why as worded
 from grande_alpha.execution.equity_ledger import used_up
 from grande_alpha.execution.mixed_engine import check_pause
@@ -45,8 +45,12 @@ DEMO_MINUTES = DEMO_CYCLES // CYCLES_A_MINUTE
 ASKING = "GRANDE asks again until it answers, your approved time ends or you press STOP."
 AGAIN = "If you cancel it, GRANDE sends it again while it is due; to prevent that, press STOP first."
 ALONE = "For GRANDE to trade alone: Robinhood app, your agent, Safety Controls, Trade approvals off."
-UNSETTLED = ("One order has no answer", "GRANDE looks for it when it runs again", "", "Approve again. It finds out by itself what "
+UNSETTLED = ("One order has no answer", "GRANDE looks for it when it runs again", "", "Resume or approve again. It finds out by itself what "
              "became of the order before it sends any other.")
+LOOKING = ("Checking the last order", "", "", "Robinhood has not said yet what became of it. GRANDE looks for it every minute and trades nothing. "
+           "What it finds stands here.")
+ASKED = ("One order waits for your yes", "Refuse the request in the Robinhood app", "", "Trading has stopped. If you say yes after all, the order goes "
+         "out, and nobody manages what it buys.")
 UNRESOLVED = ("One order has no answer", "Look for it in the Robinhood app", "", "GRANDE has looked for it and cannot tell what became of "
               "it. Until this is clear, it sends no other order in that account. Choose Resolve the order: it shows the order that fits, or "
               "records that there is none.")
@@ -68,7 +72,8 @@ MANY_FAILURES = 3  # So many orders in a row that Robinhood did not take are no 
 UNKNOWN = {"stop", "records", "silent", "saved"}  # Nobody knows what GRANDE does now.
 UNATTENDED = {"interrupted", "left", "ended", "differs", "stray"}  # Nobody watches.
 RENEWED = UNATTENDED - {"differs", "stray"}  # What a new approval ends. Before the others end, the owner has something to do at Robinhood.
-BLIND = {"approve", "open", "cancel", "sell", "broker", "waiting", "checks", "prices", "quotes", "judging", "clock", "day"}  # It runs, but does not see or cannot act.
+LEFT_ORDER = {"order", "unsettled", "looking", "asked", "remains", "night"}  # An earlier session left it, and it may still fill.
+BLIND = {"approve", "open", "unlisted", "cancel", "sell", "broker", "waiting", "checks", "prices", "quotes", "judging", "clock", "day"}  # It runs, but does not see or cannot act.
 UNJUDGED = {"prices", "quotes", "judging"}  # They say themselves what the rule waits for.
 CALM = {"loss", "judging", "foreign"}  # The bar tells these as what GRANDE does, not as a trouble.
 UNWATCHED = UNKNOWN | UNATTENDED | BLIND - {"judging", "quotes"}  # Beside these nobody is told how far the next purchase or sale is.
@@ -123,7 +128,7 @@ class Situation:
         """What the troubles do to the light: "unknown" when nobody knows what GRANDE does, "gone" when nobody watches what is
         left, and "veiled" when it waits, as before the first check and after STOP."""
         keys = {trouble.key for trouble in self.troubles}
-        return ("unknown" if keys & UNKNOWN else "gone" if keys & (UNATTENDED | {"order", "unsettled", "remains", "night"}) and self.left else
+        return ("unknown" if keys & UNKNOWN else "gone" if keys & (UNATTENDED | LEFT_ORDER) and self.left else
                 "veiled" if keys & BLIND or self.key in {"starting", "stopping", "closing"} else "")
 
     @property
@@ -617,7 +622,8 @@ def _live_troubles(status, day, held, unchecked, now):
     lacks, lasting = (_lacking(cycle), {} if _begins(day, instant(cycle["at"]) - OUTAGE) else _lacking(cycle, OUTAGE)) if not closed and not slow and _seen(status, current) else ({}, {})
     # Once the records have its end, an order hangs no more, although the last check still waited for it.
     waits_on, order = code == "WAITING_ON_ORDER" and not _settled(cycle, day), night_order(status, day, now)
-    sent = instant(((day or {}).get("night_order") or cycle.get("order") or {}).get("at"))  # Of an order that an earlier session sent only the records know when.
+    recorded = (day or {}).get("night_order") or {}
+    sent = instant((recorded or cycle.get("order") or {}).get("at"))  # Of an order that an earlier session sent only the records know when.
     refused, stuck, failed = refused_order(status), {symbol: quantity for symbol, quantity in managed.items() if symbol in lasting}, cycle.get("failed") or {}
     wants_yes = code == "WAITING_FOR_YES" or cycle.get("wants_yes") is True
     if wants_yes:
@@ -627,13 +633,18 @@ def _live_troubles(status, day, held, unchecked, now):
         yield Trouble("approve", "Order needs your yes", "Say yes in the Robinhood app", text=f"Or cancel it there. Until it ends, no other order is sent, not even a sale. {AGAIN}",
                       bar=("Live, needs your yes", "In the Robinhood app"))
     # GRANDE itself ends a night order after its minute, also while the market is closed for it and no check runs.
-    elif waits_on and "NIGHT_ORDER_STAYS_OPEN" in reasons or order and order["state"] == "cancelling" and now - sent >= OUTAGE and (closed or waits_on and not waiting):
+    elif waits_on and "NIGHT_ORDER_STAYS_OPEN" in reasons or order and recorded.get("asked") and now - instant(recorded["asked"]) >= OUTAGE and (closed or waits_on and not waiting):
         yield Trouble("cancel", "Night order still open", "Cancel it in the Robinhood app", text="GRANDE asks Robinhood again and again to cancel it. "
                       "Until it ends, no other order is sent, not even a sale of what the night bought.", bar=("Live, order open", f"Since {when(sent, now)}" if sent else ""))
     elif waits_on and not order and not (sent and instant(cycle["at"]) - sent < SENDING):
         yield Trouble("open", "Order still open", "when the market closed. Look in the Robinhood app" if closed else "It holds back all others, even a sale",
                       "An open order holds back all others", f"Look in the Robinhood app. {AGAIN}" if not closed else "",
                       ("Live, order open", f"Since {when(sent, now)}" if sent else ""))
+    elif code == "SETTLING" and "ORDER_NOT_LISTED" in reasons and not closed:
+        yield Trouble("unlisted", "Last order not listed", "If it is open in the Robinhood app, cancel it there", text="Robinhood took it and does not list it. Until its end is "
+                      "known, no other order is sent, not even a sale. GRANDE goes on by itself once the list or your holdings show the end, at the latest an hour after its "
+                      "trading day.", bar=("Live, checking an order", f"Sent {when(sent, now)}" if sent else ""))
+    yield from _unsold(status, day, held, now)
     if failed.get("count", 0) >= MANY_FAILURES and not closed:
         yield _failing(failed, now)
     if stuck:
@@ -679,6 +690,23 @@ def _live_troubles(status, day, held, unchecked, now):
         yield from _asked(status)
 
 
+def _unsold(status, day, held, now):
+    """The last sale failed, and the market in which GRANDE may sell the fund has closed: only the day sells what the day bought."""
+    night, opens = trades_night(status, day), {}
+    for item in (day or {}).get("held") or ():
+        if item.get("unsold") and item["symbol"] in (held or {}):
+            current, coming = market_stretch(now, night and item.get("at_night"))
+            if current.kind == "closed":
+                opens[item["symbol"]] = coming.starts_at
+    if not opens:
+        return
+    name, opens, ends = _funds(opens), min(opens.values()), _approved(day, "expires_at")
+    line, bar = f"It rests until {_coming(opens, now)}", f"Rests until {_coming(opens, now)}"
+    if ends and ends <= opens:
+        line, bar = f"The approval ends {_coming(ends, now)}, before the next try", f"Approval ends {_coming(ends, now)}"
+    yield Trouble("unsold", f"{name} could not be sold", line, text=f"You can sell it in the Robinhood app. {SOLD_BY_HAND}", bar=(f"Live, {name} not sold", bar))
+
+
 def _asked(status):
     """Robinhood's Trade approvals are on, so GRANDE cannot trade alone. Only the owner may change that."""
     if status.get("approvals_required") is True:
@@ -686,8 +714,8 @@ def _asked(status):
 
 
 def _next_try(failed, now):
-    """When the next order after a failed one may go out, if that is still to come."""
-    ahead = [at for at in map(instant, (failed.get("again") or {}).values()) if at and at > now]
+    """When the next order after a failed one may go out, if that is still to come before the market closes or the night ends."""
+    ahead = [at for at in map(instant, (failed.get("again") or {}).values()) if at and now < at < market_stretch(now, True)[0].ends_at]
     return when(min(ahead), now) if ahead else ""
 
 
@@ -717,13 +745,13 @@ def _silent_troubles(status, last, day, held, stop_requested, seen, now):
     elif status.get("local_stop_recorded") is True and (stop_requested or not absent) and not play:
         yield Trouble("saved", "STOP not confirmed", "It may still trade", "STOP is not confirmed",
                       "STOP is saved and blocks new orders, but orders that were sent can still fill. Look at the Robinhood app.", ("STOP not confirmed", "Press again"))
-    yield from _order_left(status, now)
-    if may_trade(status, last) and absent:
+    if may_trade(status, last) and absent:  # To resume is what helps, also with an order that has no answer.
         checked = instant((last.get("last_cycle") or {}).get("at")) or instant(next((check["to"] for check in reversed((day or {}).get("checks") or ())), None))
         yield Trouble("interrupted", "Nobody is watching", still or "Live was interrupted", _unmanaged(status, held) or "Live was interrupted",
                       "GRANDE was ended while it traded. Nothing is checked, bought or sold, and open orders stay at Robinhood.",
                       ("Live, interrupted", f"Last check {when(checked, now)}" if checked else "Nobody is watching"))
-    elif held and status.get("local_stop_recorded") is True:
+    yield from _order_left(status, now)
+    if held and status.get("local_stop_recorded") is True:
         yield _left(status, held, day)
     if lost:
         yield Trouble("lost", "No contact", "The play money run does not answer", text="It may have ended.", bar=("Play money, no answer", f"Since {since}" if since else "It may have ended"), play=play)
@@ -739,23 +767,27 @@ def _elsewhere(status, now):
 
 
 def _order_left(status, now):
-    """An order of an earlier session that has not ended for all GRANDE knows: Robinhood never answered it, or it was still open."""
-    unclear, elsewhere = status.get("order_unclear") is True, status.get("order_elsewhere") is True
+    """An order of an earlier session that has not ended for all GRANDE knows: Robinhood never answered it, or it was still open.
+    `order_look` says that the engine still looks after it, and what it finds."""
+    unclear, elsewhere, looks = status.get("order_unclear") is True, status.get("order_elsewhere") is True, status.get("order_look")
     if (order := status.get("night_order")) and (elsewhere or not unclear):
+        if looks and not (order.get("asked") and now - instant(order["asked"]) >= OUTAGE):
+            yield Trouble("looking", "Cancelling the night order", "", text=f"It is the night order to {order['text']}. What it bought before stays held.")
+            return
         yield Trouble("night", "An order may still be open", f"Until {_coming(instant(order['until']), now)}. Cancel it in the Robinhood app",
                       text=f"It is the night order to {order['text']}. Until then it can fill, and what the night bought is not sold before its end is known. "
                       "After that Robinhood ends it by itself.")
     elif status.get("order_unresolved") is True:
-        words = (UNRESOLVED if unclear else RUN_OUT if status.get("order_over") is True else LEFT_OPEN if status.get("order_open") is True else
+        words = (UNRESOLVED if unclear else ASKED if looks == "WAITING_FOR_YES" else LOOKING if looks == "SETTLING" else RUN_OUT if status.get("order_over") is True else LEFT_OPEN if status.get("order_open") is True else
                  UNSETTLED)
         yield (Trouble("unsettled", words[0], *IN_ANOTHER) if elsewhere else
-               Trouble("order" if unclear else "unsettled" if words is UNSETTLED else "remains", *words))
+               Trouble({UNRESOLVED: "order", ASKED: "asked", LOOKING: "looking", UNSETTLED: "unsettled"}.get(words, "remains"), *words))
 
 
 def _order_told(status, now):
     """The same in few words, for a line that has more to tell. Empty without such an order."""
-    night = status.get("night_order")
-    return f"An order may still be open until {_coming(instant(night['until']), now)}" if night else next((trouble.words for trouble in _order_left(status, now)), "")
+    left = next(_order_left(status, now), None)
+    return "" if left is None else f"An order may still be open until {_coming(instant(status['night_order']['until']), now)}" if left.key == "night" else left.words
 
 
 def _unmanaged(status, held):
@@ -784,9 +816,11 @@ def end_trouble(status: dict[str, Any], held: dict[str, float] | None, now: date
                        "Let it finish or cancel it in the Robinhood app, then approve again. Holdings and open orders stay at Robinhood.")
     words = ("Approved time is over" if error.startswith("The approved time window has ended") else
              "Could not continue" if status.get("phase") == "Recovery blocked" else "Ended by itself")
+    if error.startswith(ANOTHER_DEVICE):  # Its own words stand on top, so they are not said a second time.
+        words, error = ANOTHER_DEVICE, "Only one device may trade an account. Stop the other one, then approve again"
     return Trouble("ended", words, ". ".join(filter(None, (nobody, order))) or "Nothing is bought or sold now",
                    f"{words}. {nobody}" if held else "" if words != "Ended by itself" else "Trading ended by itself",
-                   " ".join(filter(None, (f"{error}." if error else "", "Holdings and open orders stay at Robinhood.", order and "You can cancel an open order in its app."))))
+                   " ".join(filter(None, (f"{error}." if error else "", "Holdings and open orders stay at Robinhood.", order and order != LOOKING[0] and "You can cancel an open order in its app."))))
 
 
 def filled_trouble(held: dict[str, float] | None) -> Trouble:
@@ -879,12 +913,19 @@ def _begins(day, now):
     return begins if begins and begins > now else None
 
 
+def holding_told(status: dict[str, Any], day: dict[str, Any] | None, held: dict[str, float] | None) -> str:
+    """What is held, in few words. While the end of an order is not known, nobody can say that it is nothing."""
+    left = (status.get("last_cycle") or {}).get("status") in {"SETTLING", "WAITING_FOR_YES"} if status.get("running") is True else status.get("order_unresolved") is True
+    unsettled = left or any(order.get("state") in {"open", "unknown", "over"} for order in (day or {}).get("orders") or ())
+    return f"{shares(held)} held" if held else "Holdings not known" if held is None else "One order is still open" if unsettled else "Nothing held"
+
+
 def _live_situation(status, day, held, now, mark, unchecked):
     """Real money at work, and all is well."""
     cycle = status.get("last_cycle") or {}
     code, reasons = cycle.get("status"), " ".join(map(str, cycle.get("reasons") or ()))
-    unsettled = any(order.get("state") in {"open", "unknown", "over"} for order in (day or {}).get("orders") or ())
-    holding = f"{shares(held)} held" if held else "Holdings not known" if held is None else "One order is still open" if unsettled else "Nothing held"
+    holding = holding_told(status, day, held)
+    unsettled = held == {} and holding != "Nothing held"
     if code == "SETTLING":
         return Situation("settling", mark, "Checking the last order", f"{shares(held)} held" if held else "Nothing else is sent meanwhile")
     if status.get("phase") == "Waiting for market" and (hours := market(now, trades_night(status, day)))[0] != "Ready":
@@ -933,13 +974,13 @@ def _live_bar(status, day, held, troubles, now, unchecked):
     checked = f"Checked {when(instant(cycle['at']), now)}" if cycle.get("at") else "No check yet"
     closed = status.get("phase") == "Waiting for market" and current.kind == "closed"
     unread = not closed and (cycle.get("status") == "READ_UNAVAILABLE" or status.get("phase") == "Waiting for Robinhood")
+    sent = instant((cycle.get("order") or {}).get("at"))
+    if cycle.get("status") == "SETTLING":
+        return Bar("ring", "Live, checking an order", f"Sent {when(sent, now)}" if sent else checked)
     # A session of the day looks after a night order, too. Whether one is being cancelled nobody knows without an answer.
     if (cycle or closed) and (order := night_order(status, day, now)) and not (unread and order["state"] == "cancelling"):
         return Bar("moon", f"Live, {order['side']}ing {order['symbol']}", f"Order waits until {_coming(instant(order['until']), now)}" if order["state"] == "waiting" else
                    "Order is being cancelled")
-    sent = instant((cycle.get("order") or {}).get("at"))
-    if cycle.get("status") == "SETTLING":
-        return Bar("ring", "Live, checking an order", f"Sent {when(sent, now)}" if sent else checked)
     if closed:
         return Bar("clock", "Live, market closed", f"Opens {_coming(coming.starts_at, now)}")
     if not cycle:

@@ -74,7 +74,7 @@ SHEETS["practice/details"] = () => {
       ["Time", points.length > 0 && `${paperClock(run, points[points.length - 1].at)}${run.source === "demo" ? ", demo time" : ""}`], ["Prices", run.source === "demo" ? "Made up, the same in every run" : "Robinhood's, with made-up fills"],
       ["Orders", `${run.fill_count}`], ["Sales", run.closed_trades > 0 && `${run.wins} of ${run.closed_trades} gained`]])}
     ${status.research?.error && h`<p>${sentence(status.research.error)}</p>`}<p>Nothing is sent. It says nothing about real trading.${!run.strategy_label && " Play money has test rules of its own."}</p>
-    ${journal?.session?.strategy_profile && journal.session.session_id === run.session_id && more("used", "Settings of the strategy", ruleFacts(journal.session.strategy_profile))}
+    ${journal?.session?.strategy_profile && journal.session.session_id === run.session_id && more("used", "Settings of the strategy", ruleFacts(journal.session.strategy_profile, journal.values))}
     ${journal?.fill_count > 0 && more("fills", journal.fill_count > journal.fills.length ? `Latest ${journal.fills.length} orders` : "All orders", table(["Time", "Bought", "Result"],
       paperTrades().map(trade => [paperClock(run, trade.at), `${shares(trade.quantity)} ${trade.symbol} at ${usd(trade.price)}${trade.sold ? `, sold ${paperClock(run, trade.sold)} at ${usd(trade.for)}` : ""}`, trade.sold ? usd(trade.gain, true) : on ? "held" : "not sold"])))}
     ${points.length > 1 && more("values", "Curve in numbers", table(["Time", "Play money"], points.map(point => [paperClock(run, point.at), usd(point.equity)])))}` };

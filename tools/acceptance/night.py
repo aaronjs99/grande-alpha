@@ -689,7 +689,8 @@ async def _session_end(directory: Path, clock: list) -> None:
                 if seen:
                     require(status["night_order"] is None and not status["order_unresolved"], f"{name}: an ended order is told as open: {status}")
                 else:
-                    require(status["night_order"] == {"text": "buy 2 TQQQ at $80.01", "until": "2026-11-05T20:00:00-05:00"}
+                    left = status["night_order"]
+                    require(left["asked"] and left | {"asked": ""} == {"text": "buy 2 TQQQ at $80.01", "until": "2026-11-05T20:00:00-05:00", "asked": ""}
                             and "buy 2 TQQQ at $80.01 may still be open until 8:00 PM New York time on Nov 5" in leftover_text(status),
                             f"{name}: nobody says which order may still be open, and until when: {leftover_text(status)}")
                     clock[0] = _at("11-05 20:00")

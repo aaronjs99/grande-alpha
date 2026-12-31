@@ -25,14 +25,15 @@ function sketch(name) {
 }
 /** Every rule as a card. For real money, last the way to the others in Practice. */
 const picks = (mode, now) => h`<div class="picks" role="radiogroup" aria-label="Strategy">${offered(mode).map(({ profile: { name }, label, few, night }) => tick("radio", `rule-${name || "own"}`, "strategy", name, name === now?.name,
-  h`<span>${sketch(name)}${name === now?.name && h`<i class="badge">${icon("check")}</i>`}<b>${label}</b><small>${few}${mode === "f" && night && h`<span class="sr">, day and night</span>${icon("moon")}`}</small></span>`, { look: "pick" }))}
+  h`<span>${sketch(name)}${name === now?.name && h`<i class="badge">${icon("check")}</i>`}<b>${label}</b><small>${few}${mode === "f" && night && h`<span class="sr">, day and night</span>${icon("moon")}`}</small></span>`, { look: "pick", off: saving() }))}
   ${mode === "f" && h`<a class="tick pick" href="#practice/rule"><span>${sketch("bend")}<i class="badge only">${icon("flask")}</i><b>More in Practice</b><small>Play money</small></span></a>`}</div>`;
 
 // ---------- The picture of the day ----------
-const LANE = 9, ROOM = 22, PRICE = 96;  // The lane under the price, what the triangles need above and below it, and the least height of the price itself.
+const LANE = 9, ROOM = 22, PRICE = 96, CROWD = 12;  // The lane under the price, what the triangles need above and below it, the least height of the price itself, and how many triangles are drawn large.
 const each = (curves, em) => Math.round((curves.length > 1 ? 25 : 34) + 9 * em);
-/** The least height of the picture. On a low window only the curve that names the rule is drawn. */
-const least = (curves, em) => PRICE + 2 * ROOM + 15 * em + LANE + curves.length * each(curves, em) + 6;
+/** The least height of the picture. On a low window only the curve that names the rule is drawn, and where only one
+    column has room on a window that is lower still, the price is lower too. */
+const least = (curves, em) => (screenHeight() < 480 && !roomy() ? PRICE * .6 : PRICE) + 2 * ROOM + 15 * em + LANE + curves.length * each(curves, em) + 6;
 const curvesOf = (spot, low) => (spot?.curves || []).slice(low ? -1 : 0);
 /** What the limits would stop is pale: purchase number `stops` + 1 and all that follows it. */
 const pale = (spot, at) => spot.stops != null && spot.marks.slice(0, at + 1).filter(mark => mark.buys).length > spot.stops;
@@ -51,21 +52,24 @@ function stretches(spot) {
 function plot(day, spot, at, { width, height, em, low }) {
   const small = curvesOf(spot, low), line = 15 * em, lane = line + LANE, step = each(small, em), high = height - lane - small.length * step - 6, { prices } = day, { marks } = spot;
   const known = prices.map(([, price]) => price), bottom = Math.min(...known), top = Math.max(...known);
-  const X = second => Math.round(Math.max(0, second) / day.seconds * width * 10) / 10, Y = price => Math.round((ROOM + (top - price) / (top - bottom || 1) * (high - 2 * ROOM)) * 10) / 10;
+  const X = second => Math.round(Math.max(0, second) / day.seconds * width * 10) / 10, Y = price => Math.round((crown + (top - price) / (top - bottom || 1) * (high - ROOM - crown)) * 10) / 10;
   const way = (points, y = Y) => points.map(([second, value], i) => `${i && second - points[i - 1][0] <= 300 ? "L" : "M"}${X(second)} ${y(value)}`).join("");  // A hole in the prices stays a hole.
-  const whole = points => `M${points.map(([second, price]) => `${X(second)} ${Y(price)}`).join("L")}`;
+  const whole = points => `M${points.map(([second, price]) => `${X(second)} ${Y(price)}`).join("L")}`, size = marks.length > CROWD ? .55 : 1;
   const held = stretches(spot), seen = marks[at] || spot.near, [from, to] = seen?.band || [], early = X(spot.first ?? day.seconds), inside = mark => mark?.at >= 0 && mark.price != null;
+  const block = ({ from, end }) => [X(from.at), Math.max(3, X(end ? end.at : day.now) - X(from.at))], room = line * 3.4;  // A name stands in its block, or else once beside "QQQ".
+  const unnamed = [...new Set(held.map(({ fund }) => fund))].filter(fund => !held.some(part => part.fund === fund && block(part)[1] > room)), crown = ROOM + (unnamed.length && line * .8);
   const during = ({ from, end }) => [...inside(from) ? [[from.at, from.price]] : [], ...prices.filter(([second]) => second > from.at && second < (end ? end.at : Infinity)), ...inside(end) ? [[end.at, end.price]] : []];
-  const left = !seen || X(seen.at) > width / 3, side = left ? h`x="0"` : h`x="${width}" text-anchor="end"`;  // Names stand on the side where the moment is not.
+  const left = !seen || X(seen.at) > width / 3, side = left ? h`x="0"` : h`x="${width}" text-anchor="end"`, names = left ? 0 : width - line * (2.5 + 4.3 * unnamed.length);  // Names stand on the side where the moment is not.
   const title = (name, y) => h`<rect class="name" x="${left ? 0 : width - name.length * line * .54}" y="${y - line * .8}" width="${name.length * line * .54}" height="${line}"/><text class="halo" font-size="${line}" ${side} y="${y}">${name}</text>`;
   return h`<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><clipPath id="clip"><path d="M0 0H${width}V${high}H0Z"/></clipPath>
     ${!spot.real && h`<path class="early" d="M0 0H${early}V${high}H0Z"/>`}
     <g clip-path="url(#clip)">${from != null && h`<path class="band" d="M${X(from)} 0H${X(to)}V${high}H${X(from)}Z"/>${from < 0 ? h`<path class="open" d="M1.5 0V${high}"/>` : h`<path class="edge" d="M${X(from)} 0V${high}"/>`}`}
       ${seen?.range && h`<path class="sees" d="M${X(from)} ${Y(seen.range[1])}H${X(to)}V${Y(seen.range[0])}H${X(from)}Z"/>`}
-      ${spot.lines.map(points => h`<path class="rule" d="${way(points)}"/>`)}<path class="price" d="${way(prices)}"/>${held.map(part => h`<path class="own ${part.off && "pale"}" d="${way(during(part))}"/>`)}
+      ${spot.lines.map(points => h`<path class="rule" d="${way(points)}"/>`)}<path class="price" d="${way(prices)}"/>${held.map(part => { const d = way(during(part)); return h`<g class="${part.off && "pale"}"><path class="own ${part.fund}" d="${d}"/>${part.fund === "SQQQ" && h`<path class="inner" d="${d}"/>`}</g>`; })}
       ${(seen?.levels || []).map(price => h`<path class="level" d="M${X(from ?? 0)} ${Y(price)}H${X(Math.max(seen.at, to ?? 0))}"/>`)}
-      ${seen?.line && h`<path class="gap" d="${whole(seen.line)}"/><path class="sees" d="${whole(seen.line)}"/>`}</g><text class="halo" font-size="${line}" ${side} y="${line}">QQQ</text>
-    ${marks.map((mark, i) => i !== at && inside(mark) && h`<g class="${pale(spot, i) && "pale"}">${triangle(mark.buys, X(mark.at), Y(mark.price) + (mark.buys ? 13 : -13))}</g>`)}
+      ${seen?.line && h`<path class="gap" d="${whole(seen.line)}"/><path class="sees" d="${whole(seen.line)}"/>`}</g><text class="halo" font-size="${line}" x="${names}" y="${line}">QQQ</text>
+    ${unnamed.map((fund, i) => { const x = names + line * (2.9 + 4.3 * i); return h`<g><text class="halo" font-size="${line}" x="${x + line}" y="${line}">${fund}</text><rect class="fund-${fund}" x="${x}" y="${line * .3}" width="${line * .75}" height="${line * .6}" rx="3"/></g>`; })}
+    ${marks.map((mark, i) => i !== at && inside(mark) && h`<g class="${pale(spot, i) && "pale"}">${triangle(mark.buys, X(mark.at), Y(mark.price) + (mark.buys ? 1 : -1) * (4 + 9 * size), size)}</g>`)}
     ${inside(marks[at]) && h`<circle class="buys" r="3.5" cx="${X(seen.at)}" cy="${Y(seen.price)}"/>${triangle(seen.buys, X(seen.at), Y(seen.price) + (seen.buys ? 17 : -17), 1.45)}`}
     ${small.map(({ name, points, smallest }, i) => {
       const y0 = high + 6 + i * step, most = Math.max(smallest * 1.25 || 0, ...points.map(([, value]) => Math.abs(value))), y = value => Math.round((y0 + step / 2 - value / most * (step / 2 - 3)) * 10) / 10;
@@ -73,18 +77,22 @@ function plot(day, spot, at, { width, height, em, low }) {
       return h`<path class="edge" d="M0 ${y(0)}H${width}"/>${smallest && h`<path class="level" d="M0 ${y(smallest)}H${width}M0 ${y(-smallest)}H${width}"/>`}<path class="price" d="${way(points, y)}"/>
         ${now && h`<circle class="buys" r="4" cx="${X(now[0])}" cy="${y(now[1])}"/>`}${title(name, y0 + line * .8)}`;
     })}
-    ${held.map(({ fund, from, end, off }) => { const start = X(from.at), wide = Math.max(3, X(end ? end.at : day.now) - start), y = height - lane;
-      return h`<g class="${off && "pale"}"><rect class="fund-${fund}" x="${start + .8}" y="${y + .8}" width="${wide - 1.6}" height="${lane - 1.6}" rx="${Math.min(6, wide / 3)}"/>${wide > line * 3.4 && h`<text font-size="${line}" text-anchor="middle" x="${start + wide / 2}" y="${y + lane / 2 + line * .34}">${fund}</text>`}</g>`; })}</svg>`;
+    ${held.map(part => { const { fund, off } = part, [start, wide] = block(part), y = height - lane;
+      return h`<g class="${off && "pale"}"><rect class="fund-${fund}" x="${start + .8}" y="${y + .8}" width="${wide - 1.6}" height="${lane - 1.6}" rx="${Math.min(6, wide / 3)}"/>${wide > room && h`<text font-size="${line}" text-anchor="middle" x="${start + wide / 2}" y="${y + lane / 2 + line * .34}">${fund}</text>`}</g>`; })}</svg>`;
 }
 const sign = ({ buys }) => h`<svg class="tri" viewBox="-8 -8 16 15" aria-hidden="true">${triangle(buys, 0, 0)}</svg>`;
-const hour = (day, second) => clock(day.opened + second * 1e3);
+/** With its weekday when that is not the one on which the day opened: "Wed 7:21 AM". */
+const hour = (day, second) => {
+  const at = day.opened + second * 1e3, name = at => stamp(at, undefined, { weekday: "short" });
+  return `${name(at) === name(day.opened) ? "" : `${name(at)}\xa0`}${clock(at)}`;
+};
 /** What GRANDE did stands in the past; what only the rule says is never told as if it had happened. */
 const did = ({ buys, fund }, real) => `${real ? buys ? "Bought" : "Sold" : buys ? "Would buy" : "Would sell"} ${fund}`;
 function headline({ day, spot, at, error }) {
   if (error) return ["Cannot be shown", error];
   const mark = spot.marks[at];
   return mark ? [`${did(mark, spot.real)}, ${hour(day, mark.at)}`, mark.why] : spot.real ? ["Nothing bought or sold", ""] : spot.waits ? ["Cannot buy this day", spot.waits.split(". ")[0]]
-    : [day.now < day.seconds ? "No buy yet" : "No buy this day", spot.near?.why || spot.later];
+    : [day.now > day.seconds - 60 ? "No buy this day" : day.short === "Today" ? "No buy yet" : `No buy by ${hour(day, day.now)}`, spot.near?.why || spot.later];
 }
 /** Why nothing is bought before a time, in the middle of the scale. */
 const untilWhen = (day, spot) => spot.real ? "What GRANDE did" : spot.waits ? "Cannot buy" : spot.closing != null ? `Can buy from ${hour(day, spot.closing)}` : spot.first == null ? "Collects prices" : `Collects prices until ${hour(day, spot.first)}`;
@@ -109,34 +117,55 @@ const typedValue = ({ min, max, digits }, text) => {
   const plain = text.trim().replace(",", "."), value = Number(plain);
   return /^\d*\.?\d+$/.test(plain) && value >= min && value <= max ? Number(value.toFixed(digits)) : undefined;
 };
-/** `from`: the move at which a session really buys, if that is another one. */
-function slide({ key, label, unit, spoken, stops, preset, draws, digits }, value, from) {
+/** What may stand in the field, and a value with its unit. */
+const fromTo = ({ min, max, digits, spoken }) => `${min.toFixed(digits)} to ${max.toFixed(digits)} ${spoken}`;
+const measured = ({ digits, unit }, value) => `${value.toFixed(digits)}${unit === "min" ? " min" : unit}`;
+/** The first field whose text is not taken: what it needs, and its id. Nothing may go on as if that text counted. */
+const untaken = rule => rule?.sliders.filter(({ key, ...slider }, i) => typed[`exact-${key}`] != null && meant({ ...slider, value: rule.now[i] }, typed[`exact-${key}`]) === undefined).map(slider => [fromTo(slider), `exact-${slider.key}`])[0];
+function untype() {
+  for (const id in typed) if (id.startsWith("exact-")) {
+    delete typed[id];
+    if (fault?.id === id) fault = undefined;
+  }
+}
+/** `from`: the move at which a session really buys, if that is another one. `about` leads to what the setting means. */
+function slide({ key, label, unit, spoken, stops, preset, draws, digits }, value, from, about) {
   const at = place(stops, value), last = stops.length - 1, share = i => (i / last).toFixed(4), shown = value.toFixed(digits), id = `exact-${key}`, bad = fault?.id === id, below = bad ? fault.text : from;
-  return h`<div class="slide" data-k="slide ${key}"><div class="set"><svg class="key" viewBox="0 0 28 24" aria-hidden="true">${KEYS[draws]}</svg><label for="slide-${key}">${label}</label>${value !== preset && button("reset", h`Preset<span class="sr">, ${label}</span>`, "text", { extra: key })}</div>
+  return h`<div class="slide" data-k="slide ${key}"><div class="set"><svg class="key" viewBox="0 0 28 24" aria-hidden="true">${KEYS[draws]}</svg><a href="#${about}/${key}">${label}${icon("info")}</a>${value !== preset && button("reset", h`Reset<span class="sr">, ${label}</span>`, "text", { extra: key })}</div>
     <div class="move"><div class="glide" data-slide="${key}" style="--at:${share(at)}">${stops.map((stop, i) => h`${Math.abs(i - at) > .3 && h`<i class="${i > at && "off"}" style="--at:${share(i)}"></i>`}${stop === preset && h`<i class="home" style="--at:${share(i)}"></i>`}`)}
-      <input type="range" id="slide-${key}" min="0" max="${last * 2}" step="1" value="${Math.round(at * 2)}" aria-valuetext="${shown} ${spoken}${value === preset ? ", preset" : ""}"><b class="knob"></b></div>
+      <input type="range" id="slide-${key}" aria-label="${label}" min="0" max="${last * 2}" step="1" value="${Math.round(at * 2)}" aria-valuetext="${shown} ${spoken}${value === preset ? ", preset" : ""}"><b class="knob"></b></div>
       <label class="exact"><input id="${id}" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="${label}, ${spoken}" value="${typed[id] ?? shown}" ${below && h`aria-describedby="${id}-help"`} ${bad && h`aria-invalid="true"`}><i aria-hidden="true">${unit}</i></label></div>
     ${below && h`<p class="help ${bad && "fault"}" id="${id}-help" ${bad && h`role="alert"`}>${bad && icon("triangle")}${below}</p>`}</div>`;
 }
 
 // ---------- What Python answers. It reads the setup, its limits and the records itself, and never writes; the page asks and keeps the answers while it is open ----------
 /** `day` and `at` are what the owner chose, `before` the moments that a slider has just changed. `tapes` has the prices by day; `spots` what a rule
-    does, by day, rule and values; `costs` what a choice of the rule costs. `failed` tells what could not be answered, and when. */
+    does and costs, by day, rule and values. `dated` is when `days` were read, `usual` the one among them that is shown until the owner chooses.
+    `last` is what was drawn last. `failed` tells what could not be answered, and when. */
 let look = {}, ticket = 0, resting, framed, drag, finger;
-const recent = found => found?.at > Date.now() - MINUTE;
+const recent = at => at > Date.now() - MINUTE;
 const soon = () => { framed = framed || requestAnimationFrame(() => { framed = 0; draw(); }); };  // At most once for each picture of the screen.
-/** Another page was opened: what the last one knew may have changed. */
+/** Another page was opened: what the last one knew may have changed. Once a setup is saved, trying a rule without Save chooses nothing; only what
+    was refused with something else of that setup waits for the correction. */
 function forgetLook() {
+  const tried = shown === "limits/rule" && setup?.ready && refusal?.typed !== typedNow();
   look = {};
-  for (const id in form) if (id.startsWith("look-")) delete form[id];
+  untype();
+  for (const id in form) if (id.startsWith("look-") || tried && /^f-(rule|now)/.test(id)) delete form[id];
 }
+/** What is being saved is what stood there when Save was pressed, so nothing moves until that is done. */
+const saving = () => /^(save|review)$/.test(busy);
 
 /** What the page shows now. `spot` and `day` are missing as long as Python has not answered. */
 function stage(mode) {
-  const going = mode === "f" && live();
-  if (look.mode !== mode || look.going !== going) look = { mode, going, tapes: {}, spots: {}, costs: {}, failed: {} };
-  const rule = chosen(mode), { days, tapes, failed } = look, over = days?.find(({ now, seconds }) => now > seconds - 900), whole = mode === "paper" && rule?.name ? finely(rule) : undefined;
-  const id = look.day || days && ((going ? days[0] : over || days[0])?.id || "example"), keyOf = values => JSON.stringify([id, rule.name, values, whole]), key = rule?.name && id ? keyOf(rule.now) : "days";
+  const going = mode === "f" && live(), kept = trying(mode);
+  if (look.mode !== mode || look.going !== going || look.kept !== kept) {  // A session began or ended: a finger that is still down must not go on in the other choice.
+    look = { mode, going, kept, tapes: {}, spots: {}, failed: {} };
+    drag = finger = undefined;
+    untype();
+  }
+  const rule = chosen(mode), { days, tapes, failed } = look, whole = mode === "paper" && rule?.name ? finely(rule) : undefined;
+  const id = days && (look.day || look.usual || "example"), keyOf = values => JSON.stringify([id, rule.name, values, whole]), key = rule?.name && id ? keyOf(rule.now) : "days";
   const spot = look.spots[key], error = spot?.error || !spot && failed[key]?.text;
   if (spot && look.before) {  // The first moment that differs from before is explained, so that the change is seen; else the same one.
     const { marks, real, at } = look.before, first = spot.marks.findIndex((mark, i) => ["at", "fund", "buys"].some(name => mark[name] !== marks[i]?.[name]));
@@ -153,27 +182,35 @@ function drawn(mode) {
   return all;
 }
 /** What to ask next, or nothing: the days, what is shown, and when that is known the steps that the sliders can reach next, so that a drag only draws.
-    What is shown is asked again after a minute. While a session runs nothing is asked ahead, because the engine shares one Python with this work. */
-function nextQuestion({ rule, days, key, keyOf, spot, into: { spots, failed } }) {
+    What is shown is asked again after a minute, and the days too, because the page may stay open over night. While a session runs nothing is asked
+    ahead, because the engine shares one Python with this work. */
+function nextQuestion({ rule, days, key, keyOf, spot, into: { dated, spots, failed } }) {
+  const due = (at, key) => !recent(at) && !recent(failed[key]?.at);
   if (!rule?.name) return;
-  if (!spot || !recent(spot) && !drag) return !recent(failed[key]) && { key, positions: [rule.now] };
-  if (!spot || !told.free || paperOn() || recent(failed.ahead)) return;
+  if (days && !(spot && drag) && due(spot?.at, key)) return { key, positions: [rule.now] };
+  if (!drag && due(dated, "days")) return { key: "days" };
+  if (!spot || !told.free || paperOn() || recent(failed.ahead?.at)) return;
   for (const [i, { stops }] of rule.sliders.entries()) {
     const positions = stops.map(stop => rule.now.map((value, n) => n === i ? stop : value)).filter(values => !spots[keyOf(values)]);
     if (positions.length) return { key: "ahead", positions };
   }
 }
 async function inquire(all) {
-  const { mode, rule, days, id, keyOf, whole, into, day: tape } = all, question = nextQuestion(all), text = question && `${keyOf(0)}${JSON.stringify(question)}`;
+  const { mode, rule, id, keyOf, whole, into, day: tape } = all, question = nextQuestion(all), text = question && `${keyOf(0)}${JSON.stringify(question)}`;
   if (!question || into.asked === text) return;
   into.asked = text;
   try {
-    if (!days) into.days = (await ask("app_strategy_days")).days;
-    else {
-      const { dropped, day, prices, cost, positions } = await tryOut(mode, rule.name, id, question.positions, whole, question.key !== "ahead" && (!tape || tape.short === "Today"));
+    if (question.key === "days") {
+      const { days } = await ask("app_strategy_days"), names = days => JSON.stringify(days?.map(({ id, short }) => [id, short]));
+      if (names(days) !== names(into.days)) {  // Another day has begun: what was "Today" has another name, and what happened in it is over.
+        const usual = !into.going && days.find(({ now, seconds }) => now > seconds - 900) || days[0];
+        Object.assign(into, { tapes: {}, spots: {}, at: undefined, before: undefined, usual: usual?.id, day: days.some(({ id }) => id === into.day) ? into.day : undefined });
+      }
+      Object.assign(into, { days, dated: Date.now() });
+    } else {
+      const { dropped, day, prices, positions } = await tryOut(mode, rule.name, id, question.positions, whole, question.key !== "ahead" && (!tape || tape.short === "Today"));
       if (dropped) return;
       if (prices) into.tapes[id] = { ...day, prices };
-      if (question.key !== "ahead") into.costs[rule.name] = cost;
       for (const spot of positions) into.spots[keyOf(spot.values)] = { ...spot, at: Date.now() };
     }
     delete into.failed[question.key];
@@ -182,8 +219,9 @@ async function inquire(all) {
     draw();
   }
 }
-/** Python answers only the newest question. */
-const tryOut = (mode, name, day, positions, rule, prices = false) => ask("app_strategy_look", { mode, name, day, positions, rule, prices, ticket: ++ticket, night: mode === "f" ? ownNight() : null });
+/** Python answers only the newest question. It gets the funds and limits as they stand in the form, unless those of a session count. */
+const tryOut = (mode, name, day, positions, rule, prices = false) => ask("app_strategy_look",
+  { mode, name, day, positions, rule, prices, ticket: ++ticket, night: mode === "f" ? ownNight() : null, form: trying(mode) === "f" ? documentFromForm() : null });
 /** The chosen rule as Python has checked it, which alone is saved. One whose sliders nobody moved stays as it is; GRANDE's own tests have none. */
 async function checkedRule(mode) {
   const rule = chosen(mode);
@@ -197,23 +235,29 @@ async function checkedRule(mode) {
 }
 
 // ---------- The page ----------
-/** Everything below the cards. `end` is the foot of the page, where it stands inside the right one of two columns. */
+/** Everything below the cards. `end` is the foot of the page, where it stands inside the right one of two columns. While Python computes, everything keeps
+    its place: the lines of the same rule stay and are pale, and those of another one cannot be seen. */
 function trial(all, end) {
   const { mode, rule, days, day, spot, error, at } = all, to = mode === "f" ? "limits" : "practice", edge = h`<b>No proven edge.</b>`;
   if (!rule?.name) return h`<div class="see">${rule && h`<div class="moment"><p class="now"><b>Nothing to show</b><small>${rule.what}</small></p></div>`}<p class="past">${edge}</p></div>${end}`;
-  const ready = error || spot && day, [title, small] = ready ? headline(all) : [], many = spot?.marks.length || 0, bought = ready && !error && buysOf(spot);
-  if (ready) speak(`${day?.name || ""}. ${bought || ""}. ${title}. ${small}`);
+  const ready = error || spot && day, many = spot?.marks.length || 0;
+  if (ready) {
+    const [title, small] = headline(all), bought = !error && buysOf(spot);
+    look.last = { name: rule.name, spot, title, small, bought, mark: !error && spot.marks[at], many, scale: day && [hour(day, 0), !error && untilWhen(day, spot), hour(day, day.seconds)] };
+    speak(`${day?.name || ""}. ${bought || ""}. ${title}. ${small}`);
+  }
+  const { last = {} } = look, { limit, night, past } = last.spot || {}, wait = ready ? "" : last.name === rule.name ? "old" : "gone";
   return h`<div class="see"><div class="look"><div class="moment">${button("mark", h`${icon("go")}<span class="sr">Earlier moment</span>`, "text back", { extra: "-1", off: at <= 0 })}
-      <p class="now"><b>${ready ? h`${spot?.marks[at] && sign(spot.marks[at])}${title}` : icon("ring")}</b><small>${small || "\xa0"}</small></p>
+      <p class="now">${wait && icon("ring")}<b class="${wait && "gone"}">${last.mark && sign(last.mark)}${last.title || "\xa0"}</b><small class="${wait && "gone"}">${last.small || "\xa0"}</small></p>
       ${button("mark", h`${icon("go")}<span class="sr">Later moment</span>`, "text", { extra: "1", off: at >= many - 1 })}</div>
-    <div class="plot ${!ready && "old"}" id="plot" aria-hidden="true"></div>
-    <div class="scale">${day ? h`<span>${hour(day, 0)}</span><span>${ready && !error && untilWhen(day, spot)}</span><span>${hour(day, day.seconds)}</span>` : "\xa0"}</div></div>
+    <div class="plot ${wait && "old"}" id="plot" aria-hidden="true"></div>
+    <div class="scale ${wait}">${last.scale ? last.scale.map(text => h`<span>${text}</span>`) : "\xa0"}</div></div>
     <p class="sr" id="moments" role="status">${look.spoken}</p>
-    ${spot?.limit && h`<p class="small cap">${spot.limit}</p>`}${spot?.night && h`<a class="past" href="#${to}/moments"><span>${spot.night}</span>${icon("go")}</a>`}
-    ${spot ? h`<a class="past" href="#${to}/past"><span>${edge} ${spot.past.line}</span>${icon("info")}</a>` : h`<p class="past">${edge}</p>`}</div>
+    ${limit && h`<p class="small cap ${wait}">${limit}</p>`}${night && h`<a class="past ${wait}" href="#${to}/moments"><span>${night}</span>${icon("go")}</a>`}
+    ${past ? h`<a class="past" href="#${to}/past"><span>${edge} <span class="${wait}">${past.line}</span></span>${icon("info")}</a>` : h`<p class="past">${edge}</p>`}</div>
     <div class="tune"><div class="day">${days?.length ? chips("day", "Day", days.map(({ id, short, name }) => [id, h`<span class="sr">${name}</span><i aria-hidden="true">${short}</i>`]), all.id) : h`<p class="small">${days && "A made-up day. None is recorded yet."}</p>`}
-      ${bought && (many ? link(`${to}/moments`, bought) : h`<span class="btn small">${bought}</span>`)}</div>
-    <div class="slides">${rule.sliders.map((slider, i) => slide(slider, rule.now[i], i === rule.sliders.length - 1 && spot?.from))}</div>${mode === "paper" && finerFields(rule)}${end}</div>`;
+      ${last.bought && (last.many ? link(`${to}/moments`, last.bought, `text ${wait}`) : h`<span class="btn text none ${wait}">${last.bought}</span>`)}</div>
+    ${rule.sliders.map((slider, i) => slide(slider, rule.now[i], i === rule.sliders.length - 1 && spot?.from, `${to}/setting`))}${mode === "paper" && finerFields(rule)}${end}</div>`;
 }
 /** The settings that no slider has. */
 function finerFields(rule) {
@@ -225,27 +269,26 @@ function finerFields(rule) {
   }));
 }
 /** A rule with the values of its sliders: "Recent move, 120 min, 0.30%". */
-const inWords = ({ label, sliders }, values) => [label, ...sliders.map(({ digits, unit }, i) => `${values[i].toFixed(digits)}${unit === "min" ? " min" : unit}`)].join(", ");
+const inWords = ({ label, sliders }, values) => [label, ...sliders.map((slider, i) => measured(slider, values[i]))].join(", ");
 const strategyPage = (mode, rest) => {
   const all = drawn(mode);
-  return { title: "Strategy", paint: () => paintStrategy(all), loose: true, ...rest(all), body: end => h`<div class="strat">${picks(mode, all.rule)}<div class="try">${trial(all, end)}</div></div>` };
+  return { title: "Strategy", paint: () => paintStrategy(all), ...rest(all, untaken(all.rule)), body: end => h`<div class="strat">${picks(mode, all.rule)}<div class="try">${trial(all, end)}</div></div>` };
 };
-PAGES["practice/rule"] = () => strategyPage("paper", () => ({ foot: button("leave", "Done", "filled") }));
-PAGES["limits/rule"] = () => !setup ? PAGES.limits() : strategyPage("f", ({ rule }) => {
+PAGES["practice/rule"] = () => strategyPage("paper", (all, need) => ({ foot: button("leave", "Done", "filled", { need }) }));
+PAGES["limits/rule"] = () => !setup ? PAGES.limits() : strategyPage("f", ({ rule, spot }, need) => {
   if (live() || stuck()) {
-    const kept = current("f");
-    return { foot: h`${note(`${live() ? "Live keeps" : "Approved:"} ${kept ? inWords(kept, kept.values) : ruleNow()}.`)}${live() && link("limits/rule?change", "Change limits", "outlined")}` };
+    return { loose: true, foot: h`${note(`${live() ? "Live keeps" : day?.approval ? "Approved:" : "Saved:"} ${wholeRule()}.`)}${live() && link("limits/rule?change", "Change limits", "outlined")}` };
   }
-  const { step, foot } = stepOf("rule"), same = rule?.mine && `${rule.now}` === `${rule.stands}`, wrong = mistakes().rule;
-  const lines = wrong ? [sentence(wrong)] : [...look.costs[rule?.name] || [], ...setup.ready && !same ? ["Needs your approval."] : []];
-  return { step, foot: h`${lines.length > 0 && note(lines.join(" "))}${foot}` };
+  const { step, foot } = stepOf("rule", need), same = rule?.mine && `${rule.now}` === `${rule.stands}`, wrong = mistakes().rule;
+  const lines = wrong ? [sentence(wrong)] : [...spot?.cost || [], ...setup.ready && !same ? ["Needs your approval."] : []];
+  return { step, foot: h`${lines.length ? note(lines.join(" ").replace(/ (?=[AP]M\b)/g, "\xa0")) : h`<div class="note">\xa0</div>`}${foot}` };  // Its line is always there, so that the button never moves or changes under a finger.
 });
 
 /** Every moment of the day in words: the same as the picture, for reading. */
 const momentsSheet = mode => () => {
   const { day, spot } = drawn(mode);
   if (!spot || !day) return { title: "Moments", body: LOADING };
-  const rows = [...spot.marks.map((mark, i) => ({ mark, small: pale(spot, i) ? "Your limits stop this" : mark.why })), ...spot.others.map(mark => ({ mark, small: mark.why }))].sort((a, b) => a.mark.at - b.mark.at);
+  const rows = [...spot.marks.map((mark, i) => ({ mark, small: !pale(spot, i) ? mark.why : mark.buys ? "Limits may stop this" : "Only if it was bought" })), ...spot.others.map(mark => ({ mark, small: mark.why }))].sort((a, b) => a.mark.at - b.mark.at);
   return { title: [day.name, (spot.marks.length || !spot.night) && buysOf(spot), spot.night].filter(Boolean).join(", "), body: h`${rows.map(({ mark, small }) => row({ title: h`${sign(mark)}${did(mark, spot.real)}`, small, value: hour(day, mark.at) }))}
     <p class="small apart">${spot.real ? "From GRANDE's own records." : "The rule alone, from the prices of this day. Each day starts with nothing held."}</p>` };
 };
@@ -253,7 +296,12 @@ const pastSheet = mode => () => {
   const { spot } = drawn(mode);
   return { title: "Past ten years", body: spot ? h`${facts(spot.past.facts)}${spot.past.words.map(line => h`<p class="small apart">${line}</p>`)}` : LOADING };
 };
-Object.assign(SHEETS, { "limits/moments": momentsSheet("f"), "practice/moments": momentsSheet("paper"), "limits/past": pastSheet("f"), "practice/past": pastSheet("paper") });
+/** What a slider sets, in Python's words. */
+const settingSheet = mode => key => {
+  const rule = chosen(mode), slider = rule?.sliders.find(slider => slider.key === key);
+  return !slider ? { title: "Setting", body: LOADING } : { title: slider.label, body: h`<p>${sentence(settingOf(rule, key).help)}</p>${facts([["Preset", measured(slider, slider.preset)], ["Range", fromTo(slider)]])}` };
+};
+Object.assign(SHEETS, { "limits/setting": settingSheet("f"), "practice/setting": settingSheet("paper"), "limits/moments": momentsSheet("f"), "practice/moments": momentsSheet("paper"), "limits/past": pastSheet("f"), "practice/past": pastSheet("paper") });
 
 /** What a screen reader hears of the picture, when a change has rested for half a second. */
 function speak(words) {
@@ -267,24 +315,25 @@ function speak(words) {
 const roomy = () => innerWidth >= 1000 || innerWidth >= 700 && innerHeight < 480;
 /** The page is drawn before the picture, because it decides its size. The picture gets the height that the rest leaves, so that the button is seen
     without scrolling where the window allows it, and never less than it needs. */
-function paintStrategy({ rule, days, day, spot, error, at }) {
+function paintStrategy({ rule, day, spot, error, at }) {
   const box = $("plot"), view = $("view");
   if (look.picked !== rule?.name) find(".pick :checked")?.closest(".pick").scrollIntoView({ block: "nearest", inline: "nearest" });
   look.picked = rule?.name;
   if (!box) return;
-  const em = Math.min(1.7, parseFloat(getComputedStyle(root).fontSize) / 16), low = screenHeight() < 700, size = `${innerWidth} ${screenHeight()} ${rule.name} ${em} ${!!days} ${!!(spot || error)}`;
-  if (look.fitted !== size && !keyboard()) {
+  const em = Math.min(1.7, parseFloat(getComputedStyle(root).fontSize) / 16), low = screenHeight() < 700, size = `${innerWidth} ${screenHeight()} ${rule.name} ${em} ${!!spot}`;
+  if (look.fitted !== size && (spot || error || !look.fitted) && !keyboard()) {  // Not while Python computes, so that nothing jumps twice.
     look.fitted = size;
     const pane = find(".try"), section = find("#page>section"), was = view.scrollTop;
     root.style.setProperty("--tall", "1px");
     section.style.cssText = "display:block;align-self:flex-start";  // Else it fills the window by itself.
     const used = roomy() ? pane.offsetTop + pane.offsetHeight + 16 : section.offsetHeight;
     section.style.cssText = "";
-    root.style.setProperty("--tall", `${Math.max(Math.ceil(least(curvesOf(spot, low), em)), Math.min(innerWidth >= 700 && innerHeight >= 480 ? 440 : 300, view.clientHeight - used + 1))}px`);
+    root.style.setProperty("--tall", `${Math.max(Math.ceil(least(curvesOf(spot, low), em)), Math.min(innerWidth >= 700 ? innerHeight * .4 : 300, view.clientHeight - used + 1))}px`);
     view.scrollTop = was;
   }
-  const stuck = [find(".look"), box].find(node => getComputedStyle(node).position === "sticky");
+  const foot = find("#page .foot"), stuck = [find(".look"), box].find(node => getComputedStyle(node).position === "sticky");
   root.style.setProperty("--stuck", `${stuck ? stuck.offsetHeight : 0}px`);
+  root.style.setProperty("--foot", `${getComputedStyle(foot).position === "sticky" ? foot.offsetHeight : 0}px`);
   if (spot && day && !error) look.drawn = [day, spot, at];
   const seen = error ? day && [day, { marks: [], lines: [], real: true }, 0] : look.drawn;
   if (!box.firstChild) box.drawn = "";  // Drawing the page has emptied it, and the same picture must then be drawn again.
@@ -295,6 +344,8 @@ function paintStrategy({ rule, days, day, spot, error, at }) {
 function sliderOf(key) {
   const { mode } = look, rule = chosen(mode), i = rule.sliders.findIndex(slider => slider.key === key), id = `exact-${key}`;
   return { ...rule.sliders[i], id, value: rule.now[i], write(value) {
+    if (saving()) return draw();
+    delete typed[id];
     if (fault?.id === id) fault = undefined;
     if (value !== rule.now[i]) {
       const { spot, at } = stage(mode);
@@ -305,7 +356,7 @@ function sliderOf(key) {
   } };
 }
 Object.assign(DO, {
-  strategy(name) { form[`${trying(look.mode)}-rule`] = name; Object.assign(look, { at: undefined, before: undefined }); fault = undefined; draw(); },
+  strategy(name) { form[`${trying(look.mode)}-rule`] = name; Object.assign(look, { at: undefined, before: undefined }); fault = undefined; untype(); draw(); },
   day(id) { Object.assign(look, { day: id, at: undefined, before: undefined }); draw(); },
   mark(by) { look.at = stage(look.mode).at + Number(by); draw(); },
   reset(key) { const { preset, write } = sliderOf(key); write(preset); $(`slide-${key}`).focus({ preventScroll: true }); },
@@ -336,12 +387,13 @@ addEventListener("input", ({ target: { type, id, value } }) => {
   const { stops, value: now, write } = sliderOf(id.slice(6));
   write(stepped(stops, now, Number(value)));
 });
-/** What is typed counts when it is complete. Anything wrong keeps the last value, which may be a saved one from outside the steps. */
+/** The value a text means: one the slider can take, or the one it has, which may be a saved one from outside the steps. */
+const meant = (slider, text) => typedValue(slider, text) ?? (text.trim() && Number(text.replace(",", ".")) === slider.value ? slider.value : undefined);
+/** What is typed counts when it is complete. Anything wrong stays in the field and counts for nothing: the last value holds. */
 addEventListener("change", ({ target: { id, value: text } }) => {
   if (!id.startsWith("exact-")) return;
-  const { min, max, digits, spoken, value, write } = sliderOf(id.slice(6)), next = typedValue({ min, max, digits }, text);
-  delete typed[id];
-  if (next !== undefined) write(next); else if (Number(text.replace(",", ".")) !== value || !text.trim()) fault = { id, text: `${min.toFixed(digits)} to ${max.toFixed(digits)} ${spoken}` };
+  const slider = sliderOf(id.slice(6)), next = meant(slider, text);
+  if (next !== undefined) slider.write(next); else [typed[id], fault] = [text, { id, text: fromTo(slider) }];
   draw();
 });
 

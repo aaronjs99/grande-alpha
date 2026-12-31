@@ -17,11 +17,20 @@ from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QIcon
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QGridLayout,
+    QHBoxLayout,
+    QLayout,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
+from grande_alpha.execution.candidate_profile import candidate_strategy, first_candidate
 from grande_alpha.execution.check_words import TEST_RULES
 from grande_alpha.execution.situation import clock
-from grande_alpha.execution.strategy_look import EXAMPLE, look, recorded_days
+from grande_alpha.execution.strategy_look import EXAMPLE, account_value, look, recorded_days
 from grande_alpha.interfaces.phone_view import least_confidence, rules
 from grande_alpha.strategy import choices
 from grande_alpha.strategy.base import SETTINGS
@@ -32,7 +41,7 @@ from grande_alpha.ui.icons import icon
 from grande_alpha.ui.page import CONTENT, Facts, Page, Row, Sign, button, label, scrolling, theme_of
 from grande_alpha.ui.popup import Popup
 from grande_alpha.ui.rule_row import JSON, read_rule, save_profile
-from grande_alpha.ui.strategy_parts import GAP, Amount, Cards, Chip, Flow, Slide, Trouble, Way
+from grande_alpha.ui.strategy_parts import GAP, Amount, Cards, Chip, Flow, Pinned, Slide, Trouble, Way
 from grande_alpha.ui.strategy_plot import Plot, pale
 from grande_alpha.ui.themes import FACES, grown
 
@@ -47,6 +56,11 @@ def count(number: int, thing: str) -> str:
 def buys_of(spot: dict[str, Any]) -> str:
     """How often it buys in the picture. What was bought before the opening is not counted."""
     return count(sum(mark["buys"] and mark["at"] >= 0 for mark in spot["marks"]), "buy")
+
+
+def tall(layout: QLayout, width: int) -> int:
+    """How high it has to be at this width."""
+    return layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else layout.totalSizeHint().height()
 
 
 class _Symbol(QPushButton):
@@ -104,7 +118,7 @@ class _Finer(QWidget):
             column.addLayout(line)
             column.addWidget(trouble)
             self._fields[key] = field, trouble
-        foot = Flow()
+        self.buttons, foot = buttons, Flow()
         foot.fill(list(buttons))
         column.addWidget(foot)
 
@@ -156,15 +170,17 @@ class StrategyPage(Page):
         self._begins: dict[str, StrategyProfile] = {}
         self._values: dict[str, list[float]] = {}
         self._name: str | None = None
-        self._use, self._word, self._asker, self._empty, self._saved = None, "", None, None, None
-        self._document, self._at_night, self._running, self._keeps, self._busy = {}, None, False, "", False
+        self._costs: tuple[StrategyProfile, list[str]] | None = None  # What this rule with these numbers costs, once Python has said it.
+        self._use, self._word, self._asker, self._empty, self._saved, self._leads_to = None, "", None, None, None, ""
+        self._given, self._form, self._at_night = {}, None, None
+        self._running, self._approved, self._keeps, self._busy = False, None, "", False
         self._moments = Popup(owner, "Moments", self._make_moments, self.theme)
         self._past = Popup(owner, "Past ten years", self._make_past, self.theme)
         self._answered.connect(self._show)
         self._slow = QTimer(self, singleShot=True, interval=150)  # An answer that comes at once changes the picture without a flicker.
         self._slow.timeout.connect(self._wait)
         self._again = QTimer(self, interval=60_000)  # A day that goes on.
-        self._again.timeout.connect(lambda: self.isVisible() and self._ask())
+        self._again.timeout.connect(lambda: self.isVisible() and self._ask(again=True))
         self._rest = QTimer(self, singleShot=True, interval=500)
         self._rest.timeout.connect(self._speak)
 
@@ -174,7 +190,7 @@ class StrategyPage(Page):
         self.cards.chosen.connect(self._choose)
         self.cards.unfolded.connect(self.arrange)
         side, trial = QWidget(), QWidget()
-        self.list, self.area = scrolling(side), scrolling(trial)
+        self.list, self.area, self._look_box = scrolling(side), scrolling(trial), QWidget()
         self._beside = QVBoxLayout(side)
         self._beside.setContentsMargins(0, 0, 0, 0)
         self._beside.addStretch(1)
@@ -185,7 +201,7 @@ class StrategyPage(Page):
         self._sign, self._title, self._why = Sign(size=20), label("", "group"), label("", "small")
         for part in (self._title, self._why):
             part.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        head, words, named = QHBoxLayout(), QVBoxLayout(), QHBoxLayout()
+        self._head, words, named = QHBoxLayout(), QVBoxLayout(), QHBoxLayout()
         named.setSpacing(6)
         named.addStretch(1)
         named.addWidget(self._sign)
@@ -194,9 +210,9 @@ class StrategyPage(Page):
         words.setSpacing(0)
         words.addLayout(named)
         words.addWidget(self._why)
-        head.addWidget(self._earlier)
-        head.addLayout(words, 1)
-        head.addWidget(self._later)
+        self._head.addWidget(self._earlier)
+        self._head.addLayout(words, 1)
+        self._head.addWidget(self._later)
         self.plot = Plot()
         self.plot.chosen.connect(self._explain)
         self._scale = scale = QGridLayout()
@@ -206,6 +222,15 @@ class StrategyPage(Page):
         scale.addWidget(self._opens, 0, 0)
         scale.addWidget(self._closes, 0, 2, Qt.AlignmentFlag.AlignRight)
         scale.setColumnStretch(1, 1)
+        self._look_box.setObjectName("page")  # The other parts go by behind it.
+        self._look_box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self._picture = QVBoxLayout(self._look_box)
+        self._picture.setContentsMargins(0, 0, 0, 0)
+        self._picture.setSpacing(6)
+        self._picture.addLayout(self._head)
+        self._picture.addWidget(self.plot)
+        self._picture.addLayout(scale)
+        self._pinned = Pinned(self._look_box, self.area)
         self._limit, self._nights = label("", "small"), button("", self._open_moments)
         past = QHBoxLayout()
         self._line, self._info = label("", "small"), _Symbol("info", "Past ten years", self._open_past)
@@ -228,7 +253,8 @@ class StrategyPage(Page):
         self._more = button("More settings", self._press_more)
         self._more.setCheckable(True)
         self._finer_box, self.finer = QVBoxLayout(), None
-        for part in (head, self.plot, scale, self._limit, self._nights, past, days, self._slides_box, self._from, self._more, self._finer_box):
+        self._told = self._title, self._why, self._until, self._limit, self._nights, self._count, self._from
+        for part in (self._pinned, self._limit, self._nights, past, days, self._slides_box, self._from, self._more, self._finer_box):
             if isinstance(part, QWidget):
                 self._trial.addWidget(part, 0, Qt.AlignmentFlag.AlignLeft if part in (self._nights, self._more) else Qt.AlignmentFlag(0))
             else:
@@ -236,16 +262,18 @@ class StrategyPage(Page):
         self._trial.addStretch(1)
         self._cost, self.done = label("", "small"), button("", self._press, "filled")
         self.done.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._body, right, self._foot = QHBoxLayout(), QVBoxLayout(), QVBoxLayout()
-        self._foot.setSpacing(6)
-        self._foot.addWidget(self._cost)
-        self._foot.addWidget(self.done)
-        right.setSpacing(0)
-        right.addWidget(self.area, 1)
-        right.addLayout(self._foot)
+        self._body, self._right, self._foot = QHBoxLayout(), QVBoxLayout(), QWidget()
+        foot = QVBoxLayout(self._foot)
+        foot.setContentsMargins(0, 8, 12, 12)
+        foot.setSpacing(6)
+        foot.addWidget(self._cost)
+        foot.addWidget(self.done)
+        self._right.setSpacing(0)
+        self._right.addWidget(self.area, 1)
+        self._right.addWidget(self._foot)
         self._body.setSpacing(24)
         self._body.addWidget(self.list)
-        self._body.addLayout(right, 1)
+        self._body.addLayout(self._right, 1)
         self.frame.addLayout(self._body, 1)
 
     def dress(self) -> None:
@@ -254,10 +282,13 @@ class StrategyPage(Page):
             self._draw()
 
     def arrange(self) -> None:
-        """Wide, the cards stand at the left in two columns or one. In a narrow window they stand above the picture, folded to one row."""
+        """Wide, the cards stand at the left in two columns or one. In a narrow window they stand above the picture, folded to one row.
+
+        The button keeps its place at the lower edge, and the picture takes what the other parts leave. It stays in sight while they scroll."""
         side, width = self._arrange_head(), self.width()
         columns = 2 if width >= grown(900) else 1 if width >= grown(600) else 0
-        outside = max(0, width - grown(CONTENT) - 2 * side) // 2 + side
+        content = max(grown(CONTENT), self.height() * 5 // 4)  # A high window has room for a larger picture, which then is wider too.
+        outside = max(0, width - content - 2 * side) // 2 + side
         self._body.setContentsMargins(outside, 0, outside - 12, 0)  # The bar for scrolling stands in the room beside the page.
         room = width - 2 * outside
         self.list.setVisible(bool(columns))
@@ -271,7 +302,6 @@ class StrategyPage(Page):
             wide, columns = room, max(2, (room + GAP) // (grown(150) + GAP))  # The chosen one and the way to the others.
         self.cards.place(wide, columns, self.list.isHidden())
         self._leave_room()
-        self._foot.setContentsMargins(0, 8, 12, 12)
         beside = room >= grown(448)
         self._slides_line.setDirection(QHBoxLayout.Direction.LeftToRight if beside else QHBoxLayout.Direction.TopToBottom)
         for slide in self.slides:
@@ -281,49 +311,93 @@ class StrategyPage(Page):
         self._title.setMinimumWidth(min(most, self._title.fontMetrics().horizontalAdvance(self._title.text()) + 4))
         until = self._until.fontMetrics().horizontalAdvance(self._until.text()) + self._opens.sizeHint().width() + self._closes.sizeHint().width() + 24
         self._scale.addWidget(self._until, *((0, 1) if until < room else (1, 0, 1, 3)))
-        self.plot.low = self.height() < 560
-        # The picture takes what the other parts leave. What is opened below them may scroll.
-        for layout in (self.frame, self._trial):
+        self.plot.low = self.height() < grown(560)
+        self.plot.setFixedHeight(self.plot.least())
+        for layout in (self.frame, self._foot.layout(), self._picture, self._trial):
             layout.activate()  # Otherwise Qt answers with the heights of the last words.
-        opened = self.finer.heightForWidth(room) if self.finer and self.finer.hasHeightForWidth() else self.finer.sizeHint().height() if self.finer else 0
-        foot = max(self._foot.totalSizeHint().height(), self._foot.totalHeightForWidth(room + 12))
-        others = self._trial.totalHeightForWidth(room + 12) - (0 if self.plot.isHidden() else self.plot.minimumHeight()) - opened
-        free = self.height() - self.head.sizeHint().height() - foot - others
-        self.plot.setFixedHeight(max(self.plot.least(), min(free, 300 if room < 560 else max(440, room * 6 // 10))))
-        self._foot.setContentsMargins(0, 8, 12, 12 + max(0, free - opened - self.plot.height()))  # In a large window the button stays with the rest.
+        inside = self._foot.parentWidget() is self.area.widget()
+        foot, words, picture = tall(self._foot.layout(), room + 12), tall(self._head, room) + self._picture.spacing(), tall(self._picture, room)
+        opened = tall(self.finer.layout(), room) if self.finer else 0
+        self._pinned.setFixedHeight(picture)
+        view = self.height() - self.head.sizeHint().height() - foot
+        free = view - tall(self._trial, room + 12) + opened + inside * (foot + self._trial.spacing())
+        if free > 0 and not self.plot.isHidden():
+            larger = min(self.plot.height() + free, max(300, room))
+            picture += larger - self.plot.height()
+            self.plot.setFixedHeight(larger)
+            self._pinned.setFixedHeight(picture)
+        # Where the picture and a slider have no room together, the words above the picture scroll away, and then the button too.
+        slide = max((slide.sizeHint().height() for slide in self.slides), default=0) + 12
+        self._pinned.top = 0 if view >= picture + slide else -words
+        if inside is not (view < picture - words + slide):
+            (self._right if inside else self._trial).addWidget(self._foot)
+            self._foot.layout().setContentsMargins(0, 8, 12 if inside else 0, 12)
+        self._pinned.follow()
 
     def _leave_room(self) -> None:
         """The bar for scrolling takes its place from the room that is left for it, not from the page."""
         self._trial.setContentsMargins(0, 0, 4 if self.area.verticalScrollBar().maximum() else 12, 12)
 
+    def in_order(self) -> list[QWidget]:
+        """As it is seen, wherever this window has room for the cards, the picture and the button."""
+        def place(part: QWidget) -> tuple[int, int, int]:
+            if self.cards.isAncestorOf(part):
+                return 1, part.y(), part.x()
+            return 2 if self._look_box.isAncestorOf(part) else 4 if self._foot.isAncestorOf(part) else 3 if self.area.isAncestorOf(part) else 0, 0, 0
+
+        return sorted(super().in_order(), key=place)
+
+    def reveal(self, part: QWidget) -> None:
+        if self.list.isAncestorOf(part):
+            self.list.ensureWidgetVisible(part)
+        elif self.area.isAncestorOf(part):
+            self._pinned.reveal(part)
+
     # ---------- Beginning and end ----------
     def begin(self, profile: StrategyProfile | None, use: Callable[[StrategyProfile | None], object], word: str, *, empty: tuple[str, str] | None = None,
-              asker: QWidget | None = None, document: dict[str, Any] | None = None, night: bool | None = None, saved: StrategyProfile | None = None) -> None:
-        """Choose for someone: `profile` is in use there, and `use` gets the chosen one when the button with this `word` is pressed.
+              asker: QWidget | None = None, document: dict[str, Any] | None = None, form: dict[str, Any] | None = None, night: bool | None = None,
+              saved: StrategyProfile | None = None, leads_to: str = "") -> None:
+        """Choose for someone: `profile` is in use there, and `use` gets the chosen one when the button with this `word` is pressed. It leads
+        back, or to the place `leads_to`.
 
         `empty` is the name and the line of a choice without any of these rules, `asker` a window that waits behind this page. For real money
-        `document` is the setup, `night` what its owner wants at night, and `saved` the rule of a complete setup, whose change needs an approval.
+        `document` is the setup, `form` what its owner is changing it to, `night` what he wants at night, and `saved` the rule of a complete
+        setup, whose change needs an approval.
         """
-        self._use, self._word, self._empty, self._asker = use, word, empty, asker
-        self._document, self._at_night, self._saved = document or {}, night, saved
+        self._use, self._word, self._empty, self._asker, self._leads_to = use, word, empty, asker, leads_to
+        self._given, self._form, self._at_night, self._saved = document or {}, form, night, saved
+        self._more.setChecked(False)
+        self._set_out(self._rule_in_use() if self._running else profile)
+        if asker:
+            asker.hide()
+        self._again.start()
+
+    @property
+    def _document(self) -> dict[str, Any]:
+        """The setup that counts: while a session may trade the one that was approved, or an empty one while that is not known."""
+        return self._given if not self._running else self._approved or first_candidate()
+
+    def _rule_in_use(self) -> StrategyProfile | None:
+        with suppress(KeyError, TypeError, ValueError):
+            return candidate_strategy(self._approved if self._running else self._given)
+        return None
+
+    def _set_out(self, profile: StrategyProfile | None) -> None:
+        """Lay out the rules for the setup that counts, with this one chosen."""
         offered = {rule["profile"]["name"]: rule for rule in rules(self._document)}
         self._rules = {name: offered[name] for name in choices.ORDER[self.mode]}
         if not self._night:
-            words, line = empty or TEST_RULES
+            words, line = self._empty or TEST_RULES
             self._rules[""] = offered[""] | {"label": words, "what": line} | ({} if words == TEST_RULES[0] else {"few": "Side by side"})
         self._begins = {name: profile if profile and profile.name == name else strategy_profile(name) for name in self._rules if name}
         self._values = {name: choices.values(begins, least_confidence(self._document)) for name, begins in self._begins.items()}
         self._name = profile.name if profile else None if self._night else ""
-        self._more.setChecked(False)
-        more = Way(MORE, "flask") if self._night and not asker else None  # A window that waits would come back over the other page.
+        more = Way(MORE, "flask") if self._night and not self._asker else None  # A window that waits would come back over the other page.
         if more:
-            more.clicked.connect(lambda: self.owner.open_practice_strategy())
+            more.clicked.connect(lambda: self.owner.open_practice_strategy(over=True))
         self.cards.offer(list(self._rules.values()), more)
-        self._shown, self._asked, self._at = None, "", 0
+        self._shown, self._costs, self._asked, self._at = None, None, "", 0
         self._begin_rule()
-        if asker:
-            asker.hide()
-        self._again.start()
 
     def leave(self) -> None:
         """Whoever asked comes back, also when nothing was chosen."""
@@ -339,22 +413,29 @@ class StrategyPage(Page):
                 asker.raise_()
                 asker.activateWindow()
 
-    def follow(self, *, running: bool, keeps: str, busy: bool) -> None:
-        """What the engine does meanwhile. `keeps` says which rule a session has; then nothing can be saved."""
-        if (running, keeps, busy) != (self._running, self._keeps, self._busy):
-            other, self._running, self._keeps, self._busy = running != self._running, running, keeps, busy
-            if self._word and self.isVisible():
-                self._ask() if other else self._draw()
+    def go_on(self) -> None:
+        self._again.start()
+        self._ask()
+
+    def follow(self, *, running: bool, keeps: str, busy: bool, approved: dict[str, Any] | None = None) -> None:
+        """What the engine does meanwhile. `keeps` says which rule a session has; then nothing can be saved, and `approved` is its setup, if
+        that is known."""
+        other = (running, approved) != (self._running, self._approved)
+        if other or (keeps, busy) != (self._keeps, self._busy):
+            chosen = self.profile()
+            self._running, self._approved, self._keeps, self._busy = running, approved, keeps, busy
+            if self._word:
+                self._set_out(chosen or self._rule_in_use()) if other else self._draw()
 
     def _press(self) -> None:
-        if self._keeps:
-            self.owner.frame.go_back()
-            return
-        profile = self.profile()
+        profile, use, keeps = self.profile(), self._use, self._keeps
         self._word = ""  # Whatever comes back now, nobody has asked for it.
-        use = self._use
-        self.owner.frame.go_back()
-        use(profile)
+        if self._leads_to:
+            self.owner.frame.show_page(self._leads_to)
+        else:
+            self.owner.frame.go_back()
+        if not keeps:
+            use(profile)
 
     def profile(self) -> StrategyProfile | None:
         """The rule with the numbers on screen, as Python builds it for the picture too."""
@@ -384,6 +465,7 @@ class StrategyPage(Page):
 
     def _begin_rule(self) -> None:
         """Set the parts of another rule."""
+        self._error = ""
         self.cards.choose(self._name)
         for slide in self.slides:
             slide.hide()
@@ -399,6 +481,8 @@ class StrategyPage(Page):
         self._more.setVisible(not self._night and bool(self._name))
         self._unfold_finer()
         self._ask()
+        if card := self.cards.checked():
+            self._reveal(card)
 
     def _slid(self, at: int, value: float) -> None:
         values = [*self._values[self._name]]
@@ -415,7 +499,7 @@ class StrategyPage(Page):
 
     def _reveal(self, part: QWidget) -> None:
         """Scroll to this part as soon as Qt has given it its place."""
-        QTimer.singleShot(0, part, lambda: self.area.ensureWidgetVisible(part, 0, 12))
+        QTimer.singleShot(0, part, lambda: self.reveal(part))
 
     def _press_more(self) -> None:
         self._unfold_finer()
@@ -457,16 +541,26 @@ class StrategyPage(Page):
             self._draw()
 
     # ---------- Asking ----------
-    def _ask(self) -> None:
-        """Ask for the moments of this rule on this day, and forget every earlier question."""
+    def _ask(self, *, again: bool = False) -> None:
+        """Ask for the moments of this rule on this day, and forget every earlier question. `again`: only the time has gone on."""
         self._ticket += 1
+        if self._costs and self._costs[0] != self.profile():
+            self._costs = None
         if not self._name:
-            self._shown, self._error = None, ""
+            self._shown = None
+            self._slow.stop()
             self._draw()
             return
+        self._draw_foot()
+        status, form = self.owner._status, None if self._running else self._form
+        money = (status if "money" in status else self.owner._last_worker_status).get("money")
         question = partial(look, self.owner.data_dir, self._name, mode=self.mode, positions=[self._values[self._name]], document=self._document,
-                           running=self._running, night=self._at_night, prices=True, rule=None if self._night else self._begins[self._name].as_dict())
-        self._slow.start()
+                           form=form, value=account_value(money, (form or self._document).get("scope") or {}), running=self._running and self._approved is not None,
+                           night=None if self._running else self._at_night, prices=True, rule=self._begins[self._name].as_dict())
+        if self._shown is None:
+            self._wait()
+        elif not again:
+            self._slow.start()
         self._pool.submit(self._look, self._ticket, (self._name, self._asked), question)
 
     def _look(self, ticket: int, about: tuple[str, str], question: Callable[..., dict[str, Any]]) -> None:
@@ -493,7 +587,7 @@ class StrategyPage(Page):
         if ticket != self._ticket:
             return
         self._slow.stop()
-        self._days, before = days, self._shown
+        self._days, before, self._costs = days, self._shown, None  # What cannot be shown cannot be saved either.
         if isinstance(answer, Exception):
             self._error = str(answer) if isinstance(answer, ValueError) else "The log says why"
             if not isinstance(answer, ValueError):
@@ -501,7 +595,9 @@ class StrategyPage(Page):
             self._shown = None
         else:
             spot = answer["positions"][0]
-            self._error, self._shown = spot["error"], {"name": self._name, "day": answer["day"] | {"prices": answer["prices"]}, "spot": spot, "cost": answer["cost"]}
+            self._error, self._shown = spot["error"], {"name": self._name, "day": answer["day"] | {"prices": answer["prices"]}, "spot": spot}
+            if not self._error:
+                self._costs = self.profile(), spot["cost"]
             self._at = self._same_moment(before, self._shown)
         self._draw()
         self._rest.start()
@@ -519,17 +615,26 @@ class StrategyPage(Page):
 
     # ---------- Drawing ----------
     def _wait(self) -> None:
-        self.plot.wait()
+        """An answer takes longer. What stands there grows pale, and what belongs to another rule goes. Nothing moves until the answer is there."""
         if self._shown is None or self._shown["name"] != self._name:
             self._sign.tell("ring", "fill")
-            self._title.setText("")
-            self._why.setText("")
+            for part in self._told:
+                part.setText(" ")
+            self._tell_past_line("")
+            self._tell_popups(None)
+            self.plot.tell(self._shown and self._shown["day"], None, 0)
+        self.plot.wait()
+        for part in (*self._told, self._line, self._info, self._moments.shown, self._past.shown):
+            part.setEnabled(False)
 
     def _hour(self, second: float) -> str:
         return clock(datetime.fromtimestamp(self._shown["day"]["opened"] / 1000 + second).astimezone())
 
     def _headline(self) -> tuple[str, str, str]:
         """The sign, the moment that is explained, and why."""
+        if not self._name:
+            rule = self._rules.get(self._name)
+            return "", *((rule["label"], rule["what"]) if rule else self._empty or ("Choose a strategy", ""))
         if self._error:
             return "", "Cannot be shown", self._error
         spot, day = self._shown["spot"], self._shown["day"]
@@ -550,44 +655,50 @@ class StrategyPage(Page):
                 "Collects prices" if spot["first"] is None else f"Collects prices until {self._hour(spot['first'])}" if spot["first"] > 0 else "")
 
     def _draw(self) -> None:
-        shown = self._shown if self._shown and self._shown["name"] == self._name else None
-        spot, rule = shown and not self._error and shown["spot"], self._rules.get(self._name)
-        if not self._name:
-            told = ("", "Nothing to show" if rule else (self._empty or ("Choose a strategy",))[0], rule["what"] if rule else (self._empty or ("", ""))[1])
-        else:
-            told = self._headline() if shown or self._error else ("ring", "", "")
-        self._sign.tell(told[0], "ink" if told[0] == "sells" else "fill")
-        self._sign.setVisible(bool(told[0]))
-        self._title.setText(told[1])
-        self._why.setText(told[2])
+        """What the last answer says. While the one about another rule is on its way only the button and its line follow."""
+        self._draw_foot()
+        if self._name and not self._error and (self._shown is None or self._shown["name"] != self._name):
+            self.arrange()
+            return
+        shown = self._shown
+        spot = shown["spot"] if shown and not self._error else None
+        for part in (*self._told, self._line, self._info, self._moments.shown, self._past.shown):
+            part.setEnabled(True)
+        sign, title, why = self._headline()
+        self._sign.tell(sign, "ink" if sign == "sells" else "fill")
+        self._sign.setVisible(bool(sign))
+        self._title.setText(title)
+        self._why.setText(why)
         marks = spot["marks"] if spot else []
         for part, able in ((self._earlier, self._at > 0), (self._later, self._at < len(marks) - 1)):
             part.setEnabled(able)
             part.setVisible(len(marks) > 1)
             part.draw()
         for part in (self.plot, self._opens, self._until, self._closes):
-            part.setVisible(bool(self._name) and (part is self.plot or bool(shown)))
+            part.setVisible(bool(shown))
         if shown:
-            self.plot.tell(shown["day"], spot or None, self._at)
+            self.plot.tell(shown["day"], spot, self._at)
             self._opens.setText(self._hour(0))
             self._closes.setText(self._hour(shown["day"]["seconds"]))
             self._until.setText(self._middle() if spot else "")
-        self._limit.setText(spot["limit"] if spot else "")
-        self._nights.setText(spot["night"] if spot else "")
-        self._from.setText(spot["from"] if spot else "")
-        for part in (self._limit, self._nights, self._from):
+        for part, key in ((self._limit, "limit"), (self._nights, "night"), (self._from, "from")):
+            part.setText(spot[key] if spot else "")
             part.setVisible(bool(part.text()))
-        self._line.setText(f"<span style=\"color: {theme_of(self)['ink']}; font-family: {FACES['bold']}\">{NO_EDGE}</span> {html.escape(spot['past']['line'] if spot else '')}")
+        self._tell_past_line(spot["past"]["line"] if spot else "")
         self._info.draw()
         self._info.setVisible(bool(spot))
         self._draw_days(shown)
         self._count.setText(buys_of(spot) if spot else "")
         self._count.setVisible(bool(spot))
         self._count.setEnabled(bool(marks or spot and spot["others"]))
-        self._draw_foot(shown)
-        if spot:
-            self._tell_popups()
+        self._tell_popups(spot)
+        if not spot:
+            for popup in (self._moments, self._past):
+                popup.close()
         self.arrange()
+
+    def _tell_past_line(self, past: str) -> None:
+        self._line.setText(f"<span style=\"color: {theme_of(self)['ink']}; font-family: {FACES['bold']}\">{NO_EDGE}</span> {html.escape(past)}")
 
     def _draw_days(self, shown: dict[str, Any] | None) -> None:
         if [day["id"] for day in self._days] != list(self._day_chips):
@@ -598,31 +709,37 @@ class StrategyPage(Page):
         self._chips.setVisible(bool(self._name and self._days))
         self._made_up.setVisible(bool(self._name and not self._days and shown))
 
-    def _draw_foot(self, shown: dict[str, Any] | None) -> None:
-        """What this choice costs, and the one button."""
-        if self._keeps:
-            lines = [self._keeps]
-        else:
-            lines = [*(shown["cost"] if shown else ())]
-            if self._saved and self._name and self.profile() != self._saved:
-                lines.append("Needs your approval.")
+    def _draw_foot(self) -> None:
+        """What this choice costs, as soon as it is known, and the one button."""
+        lines = [self._keeps] if self._keeps else [*(self._costs[1] if self._costs else ())]
+        if not self._keeps and self._saved and self._name and self.profile() != self._saved:
+            lines.append("Needs your approval.")
         self._cost.setText(" ".join(lines))
         self._cost.setVisible(bool(lines))
         self.done.setText("Done" if self._keeps else self._word)
         self._allow()
 
     def _allow(self) -> None:
-        """Nothing can be used while a field holds something else than what counts."""
+        """Nothing can be used while a field holds something else than what counts, and for real money not before its cost is told."""
         wrong = [*self.slides, *([self.finer] if self.finer else [])]
         faulty = any(not trouble.isHidden() for part in wrong for trouble in part.findChildren(Trouble))
-        self.done.setEnabled(bool(self._keeps) or not faulty and not self._busy and self._name is not None)
+        told = not self._night or self._costs is not None
+        self.done.setEnabled(bool(self._keeps) or not faulty and not self._busy and self._name is not None and told)
+        for part in self.finer.buttons if self.finer else ():
+            part.setEnabled(not faulty)
 
     # ---------- One tap away ----------
-    def _tell_popups(self) -> None:
-        shown, spot = self._shown, self._shown["spot"]
+    def _tell_popups(self, spot: dict[str, Any] | None) -> None:
+        if not spot:
+            self._moments.setWindowTitle("Moments")
+            self._moments.tell([], False)
+            self._past.tell({"facts": [], "words": []})
+            return
+        shown = self._shown
         nights = f", {spot['night']}" if spot["night"] else ""
         self._moments.setWindowTitle(f"{shown['day']['name']}{f', {buys_of(spot)}' if spot['marks'] or not nights else ''}{nights}")
-        rows = [(mark["at"], "buys" if mark["buys"] else "sells", mark["fund"], mark["why"] if spot["real"] or not pale(spot, at) else "Your limits stop this",
+        rows = [(mark["at"], "buys" if mark["buys"] else "sells", mark["fund"],
+                 mark["why"] if not pale(spot, at) else "Limits may stop this" if mark["buys"] else "Only if it was bought",  # They never stop a sale.
                  self._hour(mark["at"]), mark["buys"]) for at, mark in enumerate([*spot["marks"], *spot["others"]])]
         self._moments.tell(sorted(rows), spot["real"])
         self._past.tell(spot["past"])

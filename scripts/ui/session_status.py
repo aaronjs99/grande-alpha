@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.execution.check_words import said
-from grande_alpha.execution.day_records import blank_day, read_day
+from grande_alpha.execution.day_records import approved_setup, blank_day, read_day
 from grande_alpha.execution.equity_execution import CASH_FUND_YIELD
 from grande_alpha.execution.situation import (
     UNJUDGED,
@@ -99,15 +99,16 @@ class SessionStatus:
             return
         self._day_in_flight, self._day_check, self._day_read = True, check, now
         scope = self._status.get("scope_digest")
+        setup = await asyncio.to_thread(approved_setup, self.data_dir, scope)
         try:
             day = with_checks(await asyncio.to_thread(read_day, self.data_dir, trades_night(self._status, None)))
             if scope != self._status.get("scope_digest"):  # Meanwhile it changed; the next look reads the day of the new terms.
                 return
-            before, self._day, self._unread = self._day, day, ""
+            before, self._day, self._unread, self._approved = self._day, day, "", setup
             if self._trades_dialog is not None and any(before.get(key) != self._day.get(key) for key in ("last_order_at", "held")):
                 self._trades_dialog.read_own()
         except (OSError, sqlite3.Error, ValueError) as error:
-            self._day, self._unread = {}, str(error) or type(error).__name__
+            self._day, self._unread, self._approved = {}, str(error) or type(error).__name__, setup if scope == self._status.get("scope_digest") else None
         finally:
             self._day_in_flight = False
         self._refresh_controls()
@@ -188,7 +189,7 @@ class SessionStatus:
             elif not same_scope or self._review_result.get("generation") != incoming_generation:
                 self._invalidate_review("Worker scope or control generation changed; review again")
         if other:  # What was read of the day belongs to other terms, perhaps to another account.
-            self._day = {}
+            self._day, self._approved = {}, None
         if other or running is not was_running:  # The last order may be newer than what was read.
             self._day_check, self._day_read = None, 0.0
             self._spawn(self._refresh_day())
@@ -397,6 +398,8 @@ class SessionStatus:
         if key == "loss":
             loss = self._day.get("loss") or {}
             return "pause" if loss.get("paused") and not loss.get("today") else ""
+        if key == "unsettled" and any(trouble.key == "interrupted" for trouble in self.situation.troubles):
+            return ""  # To resume is enough.
         found = {"stop": "stop", "saved": "stop", "left": "limits", "ended": "limits", "unsettled": "limits", "order": "resolve"}.get(key, "")
         silent = self._status.get("worker_reachable") is False and self._status.get("absent") is not True and key not in QUIET
         return found or ("look" if silent else "")

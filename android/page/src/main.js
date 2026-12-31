@@ -137,8 +137,8 @@ const page = name => {
 
 function render() {
   const [place, sheet, name, ...rest] = route(), asked = here()[1] || "", before = [shown, lifted, boxed], scale = device.font_scale || 1, at = document.activeElement, around = at.closest("#dialog,#sheet,#page");
-  if (place !== shown) forgetLook();
   if (place !== shown || sheet !== lifted) focused()?.blur();  // A field that is drawn away would call for another drawing inside this one.
+  if (place !== shown) forgetLook();  // After that field: what was typed there still belongs to the page.
   shown = place;
   root.classList.toggle("on", attempt(session, true));  // First, so that nothing below can keep STOP away.
   if (refused) refused = { ...refused, placed: false, page: refused.page || shown };
@@ -208,11 +208,17 @@ const screenHeight = () => tallest[innerWidth] = Math.max(tallest[innerWidth] ||
 const keyboard = () => focused()?.matches(":not([type=radio]):not([type=checkbox]):not([type=range])") && innerHeight < screenHeight() * .75;
 
 addEventListener("hashchange", () => { moved = true; forward(); draw(); });
+/** The number of a slider that is being typed. */
+const typing = () => /^exact-/.test(document.activeElement.id) && document.activeElement;
+// It is taken once the button is released: before that, another line in the page would move the button away from the finger.
+addEventListener("mousedown", event => typing() && event.target.closest("button,a") && event.preventDefault());
 addEventListener("click", event => {
-  const pressed = event.target.closest("button,a,input,[data-do]"), { need, at, do: action, extra } = pressed?.dataset || {};
+  const pressed = event.target.closest("button,a,input,[data-do]");
   if (!pressed) return;
-  if (pressed.id === "stop") DO.stop();
-  else if (need) refuse(need, at);
+  if (pressed.id === "stop") return void DO.stop();
+  if (typing() && typing() !== pressed) typing().blur();  // What was typed counts first.
+  const { need, at, do: action, extra } = pressed.dataset;
+  if (need) refuse(need, at);
   else if (pressed.getAttribute("aria-disabled")) event.preventDefault();
   else if (action) {
     if (action !== "leave" && pressed.closest("#dialog")) DO.leave();  // The answer closes the question.
@@ -229,8 +235,9 @@ addEventListener("input", ({ target: { type, name, id, value, checked, validity 
   if (fault?.id === (name || id)) fault = undefined;
   draw();
 });
-/** While a sheet or a dialog lies over the page, the focus stays in it or on the bar. */
+/** While a sheet or a dialog lies over the page, the focus stays in it or on the bar. A number beside a slider is typed anew. */
 addEventListener("focusin", ({ target }) => {
+  if (/^exact-/.test(target.id)) target.select();
   const box = boxed ? $("dialog") : lifted && $("view").getAttribute("aria-hidden") === "true" && $("sheet");
   if (box && !box.contains(target) && !$("session").contains(target)) box.querySelector("h2")?.focus();
 });

@@ -112,8 +112,8 @@ class Plot(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-    def tell(self, day: dict[str, Any], spot: dict[str, Any] | None, at: int) -> None:
-        """`day` has the prices, `spot` what the rule does with its sliders as they stand, `at` the moment that is explained."""
+    def tell(self, day: dict[str, Any] | None, spot: dict[str, Any] | None, at: int) -> None:
+        """`day` has the prices, `spot` what the rule does with its sliders as they stand, if that is known, `at` the moment that is explained."""
         self._day, self._spot, self._at, self._old = day, spot or NOTHING, at, False
         self.update()
 

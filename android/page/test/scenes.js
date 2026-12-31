@@ -9,7 +9,7 @@ const SCENES = read("src/demo.js").match(/const SITUATIONS = \{([^]*?)\n  \};/)[
 /** The most different words in the window, by what is shown. The approval needs all of its own, and a tablet shows the list of Limits beside each step. */
 const MOST = { "first opening": 22, "calm Home": 14, "Home with trouble": 26, "Practice before a run": 22, Practice: 18, "Limits, list": 24, "Limits, in force": 35, step: 40, "rule or funds": 60, results: 30 };
 /** Here the engine's reasons are longer, or two troubles come together. */
-const LONGER = { nottoday: 15, nightsmall: 15, onefund: 17, holding: 17, gap: 17, nightheld: 15, turned: 19, limit: 18, after: 17, lasthour: 17, stopping: 17, uncertain: 18, unclear: 29, nightopen: 31, paperonly: 26, "holding practice": 27 };
+const LONGER = { nottoday: 15, nightsmall: 15, onefund: 17, holding: 17, gap: 17, nightheld: 15, turned: 19, limit: 18, after: 17, lasthour: 17, stopping: 17, uncertain: 18, unclear: 29, nightopen: 31, paperonly: 26, "holding practice": 27, liverule: 37, "interrupted limits": 36 };
 const kind = () => shown === "home" ? starting() ? "first opening" : told.troubles.some(({ key }) => !QUIET.test(key)) ? "Home with trouble" : "calm Home" : shown === "practice" ? paperRun() ? "Practice" : "Practice before a run" : shown === "activity/results" ? "results"
   : !/^limits/.test(shown) || /approve|terms/.test(shown) || innerWidth >= 700 ? "" : live() || stuck() ? "Limits, in force" : shown === "limits" && status.connected ? "Limits, list" : /rule|funds/.test(shown) ? "rule or funds" : "step";
 const said = {};
@@ -53,7 +53,7 @@ const PLACES = {
     "settings/battery", "settings/alarms", "settings/trades", "settings/stop", "settings/risk", "settings/account", "settings/about", "home/demo"],
   first: ["limits", "limits/may", "practice", "activity", "activity/results", "settings"], paper: ["practice/details", "home", "limits"], interrupted: ["home/trouble", "home/resume", "limits"], uncertain: ["home/session", "activity"], asked: ["home/trouble", "home/session"], unclear: ["home/trouble", "home/resolve"], battery: ["home/trouble"],
   review: ["home", "limits/account", "limits/funds", "limits/rule", "limits/amounts", "limits/time", "limits/fine"], setup: ["limits/account", "limits/funds", "limits/rule", "limits/amounts", "limits/time"],
-  strategy: ["limits/rule", "limits/past", "limits/moments"], speed: ["practice/rule", "practice/past", "practice/moments"], watching: ["home/watch"], range: ["home/watch"],
+  strategy: ["limits/rule", "limits/past", "limits/moments"], savedrule: ["limits/setting/lookback_minutes", "limits/moments", "limits/past"], speed: ["practice/rule", "practice/setting/slope_minutes", "practice/past", "practice/moments"], watching: ["home/watch"], range: ["home/watch"],
   approve: ["limits/terms", "limits/amounts"], signin: ["limits/connect"], nightorder: ["activity", "home/session"], rests: ["home/hold/TQQQ"], paused: ["limits", "home/trouble"], results: ["activity"],
 };
 for (const scene in PLACES) for (const size of WINDOWS) test(`places of ${scene} at ${size.join(" x ")}`, async open => {
@@ -78,7 +78,7 @@ test("STOP stays at its place", async open => {
   }
 });
 test("no place was forgotten", async open => {
-  const app = await open("first"), all = await app.read(() => [...Object.keys(PAGES), ...Object.keys(SHEETS), ...Object.keys(DIALOGS).map(name => `?${name}`)]), table = Object.values(PLACES).flat().map(place => place.replace(/^.*(?=\?)|(?<=hold)\/.*/g, ""));
+  const app = await open("first"), all = await app.read(() => [...Object.keys(PAGES), ...Object.keys(SHEETS), ...Object.keys(DIALOGS).map(name => `?${name}`)]), table = Object.values(PLACES).flat().map(place => place.replace(/^.*(?=\?)|(?<=hold|setting)\/.*/g, ""));
   assert.deepEqual(all.filter(name => !table.includes(name) && !/^(practice|activity|limits|settings)\/demo|^activity\/order|^limits\/approve/.test(name) && name !== "home"), []);
 });
 

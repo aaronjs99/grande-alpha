@@ -8,13 +8,14 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLineEdit,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSizePolicy,
     QSlider,
     QVBoxLayout,
@@ -175,6 +176,9 @@ class Cards(QWidget):
         for card in (*self.cards, *([more] if more else [])):
             card.setParent(self)
 
+    def checked(self) -> Card | None:
+        return next((card for card in self.cards if card.isChecked()), None)
+
     def _pressed(self, name: str) -> None:
         self._open = False
         self.chosen.emit(name)
@@ -182,7 +186,7 @@ class Cards(QWidget):
     def _unfold(self) -> None:
         self._open = True
         self.unfolded.emit()
-        next((card for card in self.cards if card.isChecked()), self.cards[0]).setFocus()
+        (self.checked() or self.cards[0]).setFocus()
 
     def choose(self, name: str | None) -> None:
         """Show this one as the chosen one, or none."""
@@ -191,7 +195,7 @@ class Cards(QWidget):
             card.setChecked(card.rule["profile"]["name"] == name)
             card.setAutoExclusive(True)
         self._open |= name is None
-        first = next((card for card in self.cards if card.isChecked()), self.cards[0])
+        first = self.checked() or self.cards[0]
         for card in self.cards:  # One stop for the Tab key, at the chosen one.
             card.setFocusPolicy(Qt.FocusPolicy.StrongFocus if card is first else Qt.FocusPolicy.ClickFocus)
         self.place(*self._shape)
@@ -235,6 +239,36 @@ class Chip(QPushButton):
         self.setChecked(chosen)  # Pressing it again would free it.
         self.setIconSize(QSize(grown(16), grown(16)))
         self.setIcon(QIcon(icon("check", theme_of(self)["ink"], grown(16), self.devicePixelRatioF())) if chosen else QIcon())
+
+
+class Pinned(QWidget):
+    """Holds the place of a part in what scrolls. The part goes with it up to the top and stays there, above all that scrolls on, so that it
+    is still seen. `top` is where it stays: above the edge when only its lower half is worth the room."""
+
+    def __init__(self, part: QWidget, area: QScrollArea) -> None:
+        super().__init__()
+        self.top, self._part, self._area = 0, part, area
+        part.setParent(area.viewport())
+        area.verticalScrollBar().valueChanged.connect(self.follow)
+
+    def moveEvent(self, _event) -> None:
+        self.follow()
+
+    def resizeEvent(self, _event) -> None:
+        self.follow()
+
+    def follow(self) -> None:
+        self._part.setGeometry(self.x(), max(self.top, self.mapTo(self._area.viewport(), QPoint()).y()), self.width(), self.height())
+        self._part.raise_()
+
+    def reveal(self, part: QWidget) -> None:
+        """Scroll to this part, and not to where it lies behind the pinned one."""
+        bar, room = self._area.verticalScrollBar(), 12
+        if self._part.isAncestorOf(part):
+            part = self
+        y = part.mapTo(self._area.widget(), QPoint()).y()
+        above = y - (self.top + self.height() if y > self.y() else 0)
+        bar.setValue(min(max(bar.value(), y + part.height() + room - self._area.viewport().height()), above - room))
 
 
 def place_of(stops: list[float], value: float) -> float:
@@ -388,8 +422,7 @@ class Slide(QWidget):
         self.home.setAccessibleName(f"{slider['label']} back to the preset, {self._words(slider['preset'])}")
         self.home.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.steps.moved.connect(self._change)
-        self.field.textEdited.connect(self._typed)
-        self.field.editingFinished.connect(self._left)
+        self.field.editingFinished.connect(self._typed)
         self._head, self._line, column = QHBoxLayout(), QHBoxLayout(), QVBoxLayout(self)
         self._head.setSpacing(8)
         self._head.addWidget(Key(slider["draws"]))
@@ -436,22 +469,16 @@ class Slide(QWidget):
         self.tell(value)
         self.changed.emit(value)
 
-    def _left(self) -> None:
-        """The field shows again what counts."""
-        wrong = not self.trouble.isHidden()
-        self.tell(self._value)
-        if wrong:
-            self.changed.emit(self._value)
-
-    def _typed(self, text: str) -> None:
-        """A comma is a point. What is no number in this range keeps the last one."""
+    def _typed(self) -> None:
+        """What is typed counts when it is complete, as on the phone. A comma is a point. What is no number of this range stays in the field
+        and counts for nothing: the last value holds, which may be a saved one from outside of the range."""
         low, high, digits = (self._slider[key] for key in ("min", "max", "digits"))
-        text = text.strip().replace(",", ".")
+        text = self.field.text().strip().replace(",", ".")
         value = round(float(text), digits) if re.fullmatch(r"\d*\.?\d+", text, re.ASCII) else None
-        if value is None or not low <= value <= high:
+        if text == f"{self._value:.{digits}f}" or value == self._value:  # Nobody changed it, so it stays exactly as it was saved.
+            self._change(self._value)
+        elif value is not None and low <= value <= high:
+            self._change(value)
+        else:
             self.trouble.tell(f"{low:.{digits}f} to {high:.{digits}f} {self._slider['spoken']}".strip(), self.field)
             self.faulty.emit()
-        else:
-            self._value = value
-            self._follow()
-            self.changed.emit(value)

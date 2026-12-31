@@ -25,6 +25,9 @@ const plainRule = label => label?.replace(/ v\d.*/, "");
 /** The rule of the running session as it names it, nothing before its first check; else that of the saved setup. */
 const ruleNow = () => live() ? plainRule(status.data_coverage?.strategy) : setup && (ruleOf(savedRule("f").name)?.label || savedRule("f").name);
 
+/** The same with the numbers of its sliders, as they are saved. */
+const wholeRule = () => { const kept = current("f"); return kept ? inWords(kept, kept.values) : ruleNow(); };
+
 /** A setting as Python words it: "Smallest move (%)" is its name with its unit. A percentage is kept in steps of 0.01%, and shown and typed in percent. */
 const settingOf = (rule, key) => {
   const [title, help] = rule?.settings[key] || [key], [, name = title, unit] = title.match(/^(.*) \((.*)\)$/) || [], steps = unit === "%" ? 100 : 1, exact = value => Number(value.toPrecision(15));
@@ -45,6 +48,7 @@ function refusedRule(text) {
   return key && [rule.sliders.some(slider => slider.key === key) ? `exact-${key}` : `paper-${rule.name}-${key}`, text.slice((text.startsWith(key) ? key : title).length).replace(/^:? /, "")];
 }
 
-/** A rule as it was saved or reviewed, in short lines. */
-const ruleFacts = ({ name, version, components, interval_seconds, parameters }) => facts([["Version", `${version}`], ...Object.entries(components || {}).map(([part, version]) => [ruleOf(part)?.label || part, `version ${version}`]),
-  ["One step", interval_seconds > 0 && count(interval_seconds / 60, "minute")], ...Object.entries(parameters).map(([key, value]) => { const { name: title, unit, shown } = settingOf(ruleOf(name), key); return [title, `${shown(value)}${unit === "%" ? "%" : unit ? ` ${unit}` : ""}`]; })]);
+/** A rule as it was saved or reviewed, in short lines. `values` are those of its sliders, because a session does not buy at every number as it is stored. */
+const ruleFacts = ({ name, version, components, interval_seconds, parameters }, values) => { const sliders = values ? ruleOf(name).sliders : []; return facts([["Version", `${version}`], ...Object.entries(components || {}).map(([part, version]) => [ruleOf(part)?.label || part, `version ${version}`]),
+  ["One step", interval_seconds > 0 && count(interval_seconds / 60, "minute")], ...sliders.map((slider, i) => [slider.label, measured(slider, values[i])]),
+  ...Object.entries(parameters).filter(([key]) => !sliders.some(slider => slider.key === key)).map(([key, value]) => { const { name: title, unit, shown } = settingOf(ruleOf(name), key); return [title, `${shown(value)}${unit === "%" ? "%" : unit ? ` ${unit}` : ""}`]; })]); };

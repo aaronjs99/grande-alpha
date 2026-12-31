@@ -9,7 +9,6 @@ from PySide6.QtGui import QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -216,26 +215,33 @@ class Row(Press):
 
 
 class Facts(QWidget):
-    """Names and values in two columns, a used limit with its bar."""
+    """Names and values at both edges, a used limit with its bar. A value that would break beside its name stands below it."""
 
     def __init__(self, facts: Iterable[tuple]) -> None:
         super().__init__()
-        grid = QGridLayout(self)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(24)
-        grid.setVerticalSpacing(10)
-        grid.setColumnStretch(1, 1)
-        row = 0
+        self._rows: list[tuple[QBoxLayout, QLabel, QLabel]] = []
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
         for name, value, *part in facts:
             if not value:
                 continue
-            value = label(value, "strong")
+            row, name, value = QHBoxLayout(), label(name, "small", wraps=False), label(value, "strong")
             value.setAlignment(Qt.AlignmentFlag.AlignRight)
-            grid.addWidget(label(name, "small", wraps=False), row, 0)
-            grid.addWidget(value, row, 1)
+            row.addWidget(name)
+            row.addWidget(value, 1)
+            self._rows.append((row, name, value))
+            column.addLayout(row)
             if part:
-                grid.addWidget(_Used(part[0]), row + 1, 0, 1, 2)
-            row += 2
+                column.addWidget(_Used(part[0]))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        for row, name, value in self._rows:
+            line = value.fontMetrics().horizontalAdvance(value.text()) + 4
+            below = name.sizeHint().width() + 24 + line > self.width() >= line
+            row.setDirection(QBoxLayout.Direction.TopToBottom if below else QBoxLayout.Direction.LeftToRight)
+            row.setSpacing(0 if below else 24)
 
 
 class _Used(QWidget):
@@ -346,6 +352,18 @@ class Page(QWidget):
 
     def leave(self) -> None:
         """Another page is shown now."""
+
+    def go_on(self) -> None:
+        """The way back has led here, from a page that lay below this one or below its place."""
+
+    def in_order(self) -> list[QWidget]:
+        """Its parts in the order in which the Tab key goes through them."""
+        return self.findChildren(QWidget)
+
+    def reveal(self, part: QWidget) -> None:
+        """Scroll to this part."""
+        if self.area is not None and self.area.isAncestorOf(part):
+            self.area.ensureWidgetVisible(part)
 
     def arrange(self) -> None:
         side = self._arrange_head()

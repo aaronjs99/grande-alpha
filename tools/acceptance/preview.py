@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import random
@@ -34,6 +35,7 @@ from grande_alpha.execution.strategy_look import (
     costs,
     example_day,
     look,
+    new_start,
     recorded_days,
     stops_after,
 )
@@ -44,7 +46,16 @@ from grande_alpha.research.paper.etf import etf_decisions
 from grande_alpha.strategy.choices import CHOICES, CONFIDENCE, ORDER, buys_from, card, chosen, values
 from grande_alpha.strategy.market import MarketHistory, market_input
 from grande_alpha.strategy.mixed_portfolio import ETFS, AllocationPolicy, plan, symbols_without_data
-from grande_alpha.strategy.past_years import EIGHT, LINES, MONEY, OPEN, TRIED, past
+from grande_alpha.strategy.past_years import (
+    CHANGED,
+    EIGHT,
+    LINES,
+    MONEY,
+    OPEN,
+    TRIED,
+    approval_evidence,
+    past,
+)
 from grande_alpha.strategy.preview import PRACTICE, Mark, Terms, moments, prepare
 from grande_alpha.strategy.registry import DEFAULT_LIVE_STRATEGY, STRATEGIES, parse_strategy, strategy_profile
 from grande_alpha.strategy.stream import QuoteStream
@@ -184,7 +195,7 @@ def _steps() -> None:
                 grid = {(*row, stop) for row in grid for stop in slider.stops}
             require(set(TRIED[name]) == grid, f"{name}: the steps are not the tested ones: {set(TRIED[name]) ^ grid}")
         result = past(preset)
-        require(result["line"] != LINES[None] and result["words"] and past(preset, .7)["line"] == LINES[None if name != "cash" else "never buys"], f"{name} says of past years: {result}")
+        require(result["line"] != LINES[None] and result["words"] and past(preset, policy=replace(AllocationPolicy(), min_regime_confidence=.7))["line"] == LINES[None if name != "cash" else "never buys"], f"{name} says of past years: {result}")
     require(hashlib.sha256(repr((TRIED, MONEY, EIGHT)).encode()).hexdigest() == RESULTS, "The numbers of past years are not those of the tests")
     # Recent move was also tested with three smaller moves, at which a session does not buy yet.
     require(sum(map(len, TRIED.values())) + 3 * 7 == 189, "Other settings were tested than the sheet says")
@@ -193,6 +204,22 @@ def _steps() -> None:
     require(DEFAULT_LIVE_STRATEGY.as_dict() == {"name": "qqq_momentum", "version": 1, "interval_seconds": 0, "parameters": {"lookback_minutes": 120, "entry_bps": 30.0}}, "The approved rule is another one")
     require(values(old) == [100, .2] and chosen(old, [100, .2]) == old and chosen(old, [60, .2]).config.entry_bps == 20 and buys_from(old, .6) == "Buys from 0.30%", "A saved setting moved")
     require(past(strategy_profile("qqq_momentum", entry_bps=20.0))["line"] == LINES[OPEN], "0.20% buys like 0.30% and has another result")
+    # The approval says the same of each step as the line below its picture, and what was tested was both funds within the first allocation limits.
+    for name in ORDER["f"][:-1]:
+        for number, slider in enumerate(CHOICES[name].sliders):
+            for stop in card(name)["sliders"][number]["stops"]:
+                tried = chosen(strategy_profile(name), [stop if i == number else value for i, value in enumerate(values(strategy_profile(name)))])
+                line, told = past(tried)["line"], approval_evidence(ETFS, tried)
+                reading = next(reading for reading, text in LINES.items() if text == line)
+                require(told.startswith(CHANGED[reading] if tried.changed else STRATEGIES[name].evidence), f"{name} with {slider.label} {stop}: the page says {line!r}, the approval {told!r}")
+    preset, both = strategy_profile("qqq_momentum"), dict(funds=ETFS, policy=AllocationPolicy())
+    require(past(preset, **both) == past(preset), "The tested setup has another result")
+    for other in ({"funds": {"TQQQ"}}, {"funds": {"SQQQ", "QQQ"}}, *({"policy": replace(AllocationPolicy(), **{limit: value})} for limit, value in (
+            ("min_regime_confidence", .7), ("max_spread_bps", 10.0), ("max_daily_volatility", .05), ("max_etf_holding_days", 1)))):
+        found, setup = past(preset, **both | other), both | other
+        require(found["line"] == LINES[None] and not found["facts"] and "both funds" in " ".join(found["words"])
+                and approval_evidence(setup["funds"], preset, setup["policy"]).startswith(CHANGED[None]), f"A setup that nobody tested shows results: {other}, {found}")
+    require(past(preset, policy=replace(AllocationPolicy(), max_etf_fraction=.1)) == past(preset), "A limit that decides about no purchase takes the results away")
     typed = chosen(strategy_profile("opening_breakout"), [30, .12]).config.breakout_buffer_bps
     require(abs(typed * (1 + 4 * CONFIDENCE) - 12) < 1e-4 and CHOICES["opening_breakout"].sliders[1].show(typed, CONFIDENCE) == .12, f"0.12% typed is stored as {typed}")
     require(chosen(strategy_profile("ema_momentum"), [8, 55]).config.warmup_bars == 57, "The slow average is asked before it is complete")
@@ -204,12 +231,16 @@ def _limits() -> None:
     """After how many purchases the limits stop: worked out by hand, a fund bought and sold ten times."""
     marks = [Mark(OPENED, 600.0, buys, "TQQQ", None) for _ in range(10) for buys in (True, False)]
     for exposure, order, daily, orders, bought in ((100, 50, 400, 10, 2), (100, 50, 1000, 10, 3), (100, 100, 1000, 10, 5), (20, 50, 400, 10, 5), (100, 50, 300, 10, 2), (25, 12.5, 100, 10, 2), (10, 50, 1e6, 500, None)):
-        found = stops_after(marks, {"max_exposure_usd": exposure, "max_order_usd": order, "max_daily_notional_usd": daily, "max_orders": orders})
+        found = stops_after(marks, {"max_exposure_usd": exposure, "max_order_usd": order, "max_daily_notional_usd": daily, "max_orders": orders}, 1e9)
         require(found == bought, f"${exposure} in orders of ${order}, ${daily} and {orders} orders a day stop after {found}, not {bought}")
     limits = {"max_exposure_usd": 100, "max_order_usd": 50, "max_daily_notional_usd": 400, "max_orders": 10}
     # A fund bought and sold in the night leaves one purchase, two of them none. The orders alone can run out as well.
     for used, bought in (((4, 200.0), 1), ((8, 400.0), 0), ((9, 10.0), 1), ((10, 10.0), 0)):
-        require((found := stops_after(marks, limits, used)) == bought, f"After {used} in the night the limits stop after {found}, not {bought}")
+        require((found := stops_after(marks, limits, 200, used)) == bought, f"After {used} in the night the limits stop after {found}, not {bought}")
+    # A fifth of $300 is $60: bought and sold twice it takes $240 and eight orders, and the third purchase finds $160 and two orders. $40 is one
+    # order of ten, bought and sold five times. While nobody knows the account, only used up limits are told.
+    for most, used, bought in ((60, (0, 0.0), 3), (40, (0, 0.0), 5), (None, (0, 0.0), None), (None, (4, 200.0), None), (None, (8, 400.0), 0)):
+        require((found := stops_after(marks, limits, most, used)) == bought, f"With at most {most} in a fund after {used} the limits stop after {found}, not {bought}")
 
 
 def _made_up_day() -> None:
@@ -261,7 +292,7 @@ def _costs(directory: Path, clock: list) -> None:
         place = _store(directory / f"costs-{number}", [row for row in rows if isinstance(row[0], str) or row[0] < OPENED + timedelta(minutes=51)]) if rows else directory / "none"
         for at, name, at_night, expected, *wanted in tries:
             clock[0] = datetime.fromisoformat(f"2026-{at}").replace(tzinfo=UTC)
-            told = costs(place, strategy_profile(name), AllocationPolicy(), ["TQQQ", "SQQQ"], at_night, *wanted or [at_night])
+            told = costs(strategy_profile(name), new_start(place, AllocationPolicy()), ["TQQQ", "SQQQ"], at_night, *wanted or [at_night])
             require(told == expected, f"{name} at {at} with {len(rows)} prices costs {told}, not {expected}")
 
 
@@ -372,7 +403,7 @@ def _own_night(directory: Path) -> None:
         return json.loads(app.answer("app_setup_read", "{}"))
 
     def cost(name, night) -> list[str]:
-        return json.loads(app.answer("app_strategy_look", json.dumps({"name": name, "day": EXAMPLE, "mode": "f", "positions": [card(name)["values"]], "ticket": 1, "night": night})))["cost"]
+        return json.loads(app.answer("app_strategy_look", json.dumps({"name": name, "day": EXAMPLE, "mode": "f", "positions": [card(name)["values"]], "ticket": 1, "night": night})))["positions"][0]["cost"]
 
     require(json.loads(app.answer("app_setup_read", "{}"))["night"] is True, "The night is not on by default")
     require(not cost("qqq_momentum", False) and not cost("qqq_momentum", True), "Before anything is saved the night goes on or off")
@@ -384,6 +415,61 @@ def _own_night(directory: Path) -> None:
         require(form["night"] is own and form["document"]["scope"]["night"] is own, f"The choice {own} is lost: {form['night']}")
     (app.directory / "phone.json").write_text("[]")
     require(json.loads(app.answer("app_setup_read", "{}"))["poll_seconds"] == 5, "A damaged file kept the setup shut")
+
+
+def _unsaved(directory: Path) -> None:
+    """Before anything is saved the picture shows what stands on the screen: its funds, its limits and its amounts. While a session runs only the saved ones count."""
+    app, form = PhoneApp(directory / "unsaved", SimpleNamespace()), first_candidate()
+    app.last = {"money": {"account": "TEST-1", "value": 1000.0}}
+
+    def shown(scope=(), policy=(), name="qqq_momentum", shown_at=(120, .3)) -> dict:
+        document = form | {"scope": form["scope"] | dict(scope), "allocation_policy": form["allocation_policy"] | dict(policy)}
+        return json.loads(app.answer("app_strategy_look", json.dumps({"name": name, "day": EXAMPLE, "mode": "f", "positions": [list(shown_at)], "ticket": 1, "form": document})))["positions"][0]
+
+    def funds(position) -> set[str]:
+        return {mark["fund"] for mark in position["marks"]}
+
+    amounts = {"account_number": "TEST-1", "allowed_symbols": ["SQQQ", "TQQQ"], "max_order_usd": 50, "max_exposure_usd": 100, "max_daily_notional_usd": 400, "max_orders": 10}
+    require(funds(shown()) == ETFS and shown()["limit"] == "", f"The made-up day shows {funds(shown())}")
+    one = shown({"allowed_symbols": ["SQQQ"]})
+    require(funds(one) == {"SQQQ"} and one["past"]["line"] == LINES[None], f"With SQQQ alone the picture shows {funds(one)}, {one['past']['line']}")
+    sure = shown(policy={"min_regime_confidence": .9})
+    require(sure["from"] == "Buys from 0.45%" and sure["values"] == [120, .3] and sure["past"]["line"] == LINES[None], f"The least confidence on the screen is not used: {sure['from']}")
+    night = ", sooner after night trades"
+    for more, told in (({}, f"Limits may stop after 2 buys{night}."), ({"max_exposure_usd": 50}, ""), ({"max_order_usd": 150}, ""), ({"max_order_usd": None}, ""), ({"account_number": "TEST-2"}, ""),
+                       ({"allowed_symbols": ["AAPL", "SQQQ", "TQQQ"]}, "")):
+        require((found := shown(amounts | more)["limit"]) == told, f"With {more} the limits are told as {found!r}")
+    with patch("grande_alpha.interfaces.phone.saved_live_session", lambda _directory: {"running": True}):
+        require(funds(shown({"allowed_symbols": ["SQQQ"]})) == ETFS, "While a session runs the page can show other limits than its own")
+    form["scope"].pop("max_orders")
+    try:
+        shown()
+    except RuntimeError as error:
+        require("scope field" in str(error), f"A form with a hole is refused with {error}")
+    else:
+        raise AssertionError("A form that could not be saved is drawn")
+
+
+def _before_saving(directory: Path) -> None:
+    """For real money a rule from a file is drawn as it is, and what stands in a form counts before it is saved."""
+    document, key, place = first_candidate(), DAY.isoformat(), directory / "form"
+    document["scope"] |= AMOUNT_PRESETS[0]
+    _store(place, _walk(4, DAY, 600.0, .01, returns=False)[::4])
+
+    def shown(rule, **more) -> dict:
+        return look(place, rule.name, key, "f", [values(rule)], document=document, rule=rule.as_dict(), **more)["positions"][0]
+
+    for rule in (strategy_profile("opening_breakout", interval_seconds=300), strategy_profile("opening_breakout", breakout_buffer_bps=12.0), strategy_profile("qqq_momentum", entry_bps=20.0)):
+        found = shown(rule)
+        require(found["profile"] == rule.as_dict() and found["marks"], f"{rule} is drawn as {found['profile']}, with {found['marks']}")
+    rejected(lambda: shown(strategy_profile("speed")))
+    rule, form = strategy_profile("qqq_momentum"), copy.deepcopy(document)
+    form["scope"] |= {"max_daily_notional_usd": 100_000, "max_orders": 1_000}
+    form["allocation_policy"]["min_regime_confidence"] = .9
+    saved, entered = shown(rule, value=1000.0), shown(rule, form=form, value=1000.0)
+    require(saved["stops"] is not None and entered["stops"] is None and (saved["from"], entered["from"]) == ("", "Buys from 0.45%"), f"Saved is {saved['limit']!r}, {saved['from']!r}, in the form {entered['limit']!r}, {entered['from']!r}")
+    form["scope"]["max_order_usd"] = None
+    require(shown(rule, form=form, value=1000.0)["limit"] == "", "Limits with a gap are told")
 
 
 def _practice(directory: Path) -> None:
@@ -449,7 +535,7 @@ def _requests(directory: Path, clock: list) -> None:
                 require(parse_strategy(position["profile"]) == strategy_profile(name) and position["past"]["line"] == past(strategy_profile(name))["line"], f"{name} is answered as {position['profile']}")
                 require([mark["buys"] for mark in marks] == [i % 2 == 0 for i in range(len(marks))] and all(0 <= mark["at"] <= last and mark["why"] for mark in marks), f"{name} on {day}: {marks}")
                 require(answer["prices"][0][0] == 0 and answer["prices"][-1][0] == last and len(answer["prices"]) <= 391 and len(json.dumps(answer)) < 60_000, f"{name} on {day} is drawn with {len(answer['prices'])} prices")
-                require(mode == "f" or position["stops"] is None and not answer["cost"], f"Practice has limits: {position['stops']}, {answer['cost']}")
+                require(mode == "f" or position["stops"] is None and not position["cost"], f"Practice has limits: {position['stops']}, {position['cost']}")
                 for curve in position["curves"]:
                     require(curve["points"][-1][0] <= last and curve["name"] in {"Speed", "Speeding up"}, f"{name} draws {curve['name']}")
     many = ask("app_strategy_look", name="speed", day="2026-12-28", mode="paper", positions=[[30, step] for step in card("speed")["sliders"][1]["stops"]], ticket=9)
@@ -481,8 +567,8 @@ async def _records(directory: Path, clock: list) -> None:
     control, desk.broker.lags = WorkerControlStore(desk.directory / "grande_alpha.db"), dict.fromkeys(desk.broker.prices, 0)
     document = first_candidate() | {"strategy": desk.profile.as_dict()}
 
-    def shown(positions=((120, .3),), running=True, day="2026-11-05") -> list[dict]:
-        return look(desk.directory, "qqq_momentum", day, "f", [list(row) for row in positions], document=document, running=running)["positions"]
+    def shown(positions=((120, .3),), running=True, day="2026-11-05", value=1000.0) -> list[dict]:
+        return look(desk.directory, "qqq_momentum", day, "f", [list(row) for row in positions], document=document, value=value, running=running)["positions"]
 
     try:
         control._db.execute("UPDATE worker_control SET account=?,candidate_path='' WHERE id=1", (ACCOUNT,))
@@ -519,18 +605,26 @@ async def _records(directory: Path, clock: list) -> None:
         empty = look(desk.directory, "qqq_momentum", "2026-11-06", "f", [[120, .3]], document=document, running=True, prices=True)
         require(empty["prices"] == [] and empty["day"]["now"] == 0 and empty["positions"][0]["real"], f"A day without prices is told as {empty}")
         with closing(sqlite3.connect(desk.directory / "grande_alpha.db")) as db, db:
-            for number, (side, symbol, hour) in enumerate((("buy", "TQQQ", 2), ("sell", "TQQQ", 3), ("buy", "TQQQ", 4))):
-                record_order(db, ACCOUNT, f"night-{number}", side, 5, 20.0, f"2026-11-06T0{hour}:00:00+00:00", symbol=symbol, night=True)
+            # The last purchase took two orders, as in the list of the app.
+            for number, (side, quantity, sent) in enumerate((("buy", 5, "02:00"), ("sell", 5, "03:00"), ("buy", 2.5, "04:00"), ("buy", 2.5, "04:09"))):
+                record_order(db, ACCOUNT, f"night-{number}", side, quantity, 20.0, f"2026-11-06T{sent}:00+00:00", symbol="TQQQ", night=True)
         clock[0] = datetime(2026, 11, 6, 17, 0, tzinfo=UTC)
         waves = [600.0, 603.0, 597.0, 603.0]  # The rule turns twice after its first purchase.
         _store(desk.directory, [(datetime(2026, 11, 6, 14, 30, 2, tzinfo=UTC) + timedelta(seconds=20 * i), waves[min(3, i // 105)], 1.0) for i in range(420)])
         real = shown(day="2026-11-06")[0]
-        require(real["night"] == "2 buys and 1 sale at night" and [mark["why"] for mark in real["marks"] if mark["fund"] == "TQQQ"] == ["$100.00, held from the night"] and len(real["others"]) == 2, f"The night is told as {real}")
+        require(real["night"] == "2 buys and 1 sale at night" and [(mark["at"], mark["why"]) for mark in real["marks"] if mark["fund"] == "TQQQ"] == [(-37800, "$100.00, held from the night")]
+                and len(real["others"]) == 2, f"The night is told as {real}")
         # What the night has used is missing for the day. $300 of $400 are gone.
         document["scope"] |= limits
-        require([(position["stops"], position["limit"]) for position in shown(((120, .4),), day="2026-11-06")] == [(1, "Your limits stop after 1 buy.")], f"The night took nothing: {shown(((120, .4),), day='2026-11-06')[0]['stops']}")
-        document["scope"] |= {"max_daily_notional_usd": 300}
-        require(shown(((120, .4),), day="2026-11-06")[0]["limit"] == "The night used up your limits.", "Used up limits are not told")
+        for daily, value, told in ((400, 1000.0, "Limits may stop after 1 buy."), (400, None, ""), (300, 1000.0, "The night used up your limits."), (300, None, "The night used up your limits.")):
+            document["scope"] |= {"max_daily_notional_usd": daily}
+            found = shown(((120, .4),), day="2026-11-06", value=value)[0]
+            require(found["limit"] == told and (found["stops"] is None) is not told, f"With ${daily} a day and an account of {value} the limits are told as {found['stops']}, {found['limit']}")
+        # What the picture counts is what Activity counts: a purchase in three orders is one, and one after more than ten minutes is another.
+        with closing(sqlite3.connect(desk.directory / "grande_alpha.db")) as db, db:
+            for number, minute in enumerate((0, 1, 9, 20)):
+                record_order(db, ACCOUNT, f"part-{number}", "buy", 1, 20.0, f"2026-11-06T15:{minute:02}:00+00:00", symbol="TQQQ")
+        require([(mark["at"], mark["why"]) for mark in shown(day="2026-11-06")[0]["marks"] if mark["at"] > 0] == [(1800, "$60.00"), (3000, "$20.00")], f"One purchase is drawn as {shown(day='2026-11-06')[0]['marks']}")
     finally:
         control.close()
         desk.close()
@@ -561,6 +655,8 @@ async def check_preview(directory: Path) -> None:
         _by_hand(directory)
         _damaged(directory, clock)
         _own_night(directory)
+        _unsaved(directory)
+        _before_saving(directory)
         _practice(directory)
         _requests(directory, clock)
     _same_moments()

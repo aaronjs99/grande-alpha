@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 from time import monotonic
 from unittest.mock import patch
 
-from .common import require
+from .common import labels, record_order, require
 from .desk import READY, _choose_file, _text_size, live
 from .preview import _store, _walk
 
@@ -62,6 +63,20 @@ def _type(field, text: str) -> None:
         field.del_()
 
 
+def _enter(field, text: str) -> None:
+    """Type this into a field to the end."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    _type(field, text)
+    QTest.keyClick(field, Qt.Key.Key_Return)
+
+
+def _seen(part) -> float:
+    """How much of the height of a part is in sight: 1 for all of it."""
+    return part.visibleRegion().boundingRect().height() / part.height()
+
+
 def _files(directory: Path) -> dict[str, bytes]:
     return {str(path.relative_to(directory)): path.read_bytes() for path in directory.rglob("*") if path.is_file()}
 
@@ -109,6 +124,143 @@ def _check_cards(window) -> None:
         require(second.isChecked() and page._name == second.rule["profile"]["name"]
                 and [card for card in page.cards.cards if card.focusPolicy() & Qt.FocusPolicy.TabFocus] == [second], "The arrow keys do not choose the next strategy")
     require(_files(window.data_dir) == before, "Looking at strategies wrote something")
+
+
+async def _check_running(directory: Path) -> None:
+    """A session may have begun with another setup than the one on screen. Then every page tells of its rule, and of none when nobody knows it."""
+    from grande_alpha.execution.candidate_profile import validate_candidate
+    from grande_alpha.execution.equity_ledger import EQUITY_SCHEMA
+    from grande_alpha.execution.mixed_engine import mixed_candidate_digest
+    from grande_alpha.execution.worker_control import WorkerControlStore
+    from grande_alpha.persistence.store import AuditStore
+    from grande_alpha.strategy.registry import strategy_profile
+
+    approved, setup = directory / "approved.json", _limits(night=False) | {"strategy": strategy_profile("opening_breakout").as_dict()}
+    approved.write_text(json.dumps(setup), encoding="utf-8")
+    digest = mixed_candidate_digest(*validate_candidate(setup))
+    AuditStore(directory / "grande_alpha.db").close()
+    with closing(WorkerControlStore(directory / "grande_alpha.db")) as control, control._db as db:
+        db.executescript(EQUITY_SCHEMA)
+        control.review(account="FIXTURE", scope_digest=digest, candidate_path=str(approved), authorization_path=str(approved), earnings_database="x", poll_seconds=5)
+        record_order(db, "FIXTURE", "first", "buy", .21, 47.6, "2026-12-29T15:28:00+00:00", symbol="SQQQ")
+    with _window(directory) as window:
+        page = window.strategy_page
+        window.setup_file.write_text(json.dumps(_limits()), encoding="utf-8")
+        window._apply_status({**READY, "scope_digest": ""})
+        window._load_candidate(window.setup_file)
+
+        async def told() -> tuple[str, str, str, list[str]]:
+            window._day_check, window._day_read = None, 0.0
+            await window._refresh_day()
+            window.frame.show_page("limits")
+            window._open_strategy()
+            answered(page)
+            return page._name, _said(page)[0], page._cost.text(), [text for text in labels(window.limits) if any(name in text for name in ("Breakout", "Recent move"))]
+
+        require((await told())[0] == "qqq_momentum", "Before a session the setup on screen counts")
+        window._apply_status(live() | {"scope_digest": digest, "account": "FIXTURE"})
+        for readable in (True, False):  # The rule is known also when the orders of the day cannot be read.
+            if not readable:
+                with closing(sqlite3.connect(directory / "grande_alpha.db")) as db, db:
+                    db.execute("DROP TABLE loss_recovery")
+            name, title, line, limits = await told()
+            require(name == "opening_breakout" and title.startswith("Bought SQQQ, ") and line == "Live keeps Breakout, 30 min, 0.10%." and limits == ["Breakout, 30 min, 0.10%"],
+                    f"While Breakout runs these are told: {name}, {title!r}, {line!r}, {limits}")
+            require(readable is not bool(window._unread), f"The day is read: {readable}, {window._unread!r}")
+        page._choose("qqq_momentum")
+        answered(page)
+        require(_said(page)[0].startswith("Would ") and page._cost.text() == line, f"The rule on screen, which does not run, is told as {_said(page)}")
+        approved.write_text(json.dumps(setup | {"strategy": strategy_profile("day").as_dict()}), encoding="utf-8")
+        name, title, line, limits = await told()
+        require((name, title, line, limits) == (None, "Choose a strategy", "Live keeps what you approved.", []), f"Of a session whose setup is not known these are told: {name}, {title!r}, {line!r}, {limits}")
+
+
+def _check_ways(window) -> None:
+    """From the page for real money to the one for play money and back nothing is lost, and in Practice the chosen card is in sight."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    page, play = begun(window)
+    window.paper_strategy.set_profile(None)
+    window.frame.show_page("practice")
+    window.open_practice_strategy()
+    card = play.cards.checked()
+    _until(lambda: _seen(card) == 1)
+    require(_seen(card) == 1 and play._title.text() == card.rule["label"], f"The chosen card is in sight by {_seen(card):.0%}, and the page says {_said(play)}")
+    window.frame.go_back()
+    for ends, leads in ((window.frame.go_back, "strategy"), (play.done.click, "practice")):
+        window.frame.show_page("limits")
+        begun(window)
+        window.frame.show_page("limits")
+        window.frame.show_page("strategy")
+        page._choose("day")
+        QTest.keyClick(page.slides[0].steps, Qt.Key.Key_Right)
+        kept = page.profile()
+        QTest.mouseClick(page.cards.more, Qt.MouseButton.LeftButton)
+        require(window.frame.shown == "play strategy", "More in Practice leads nowhere")
+        answered(play)
+        ends()
+        require(window.frame.shown == leads, f"From there the way leads to {window.frame.shown}, not to {leads}")
+    window.frame.show_page("limits")
+    window.frame.show_page("strategy")
+    answered(page)
+    require(page.profile() == kept, f"On the way {kept} became {page.profile()}")
+
+
+def _check_sizes(directory: Path) -> None:
+    """In every window and with large text the picture is in sight while a slider is moved, Tab goes as the page is read, and the button keeps its place."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QLabel
+
+    from grande_alpha.ui.page import Facts
+    from grande_alpha.ui.stop_seal import StopSeal
+
+    for scale, sizes in ((1, ((390, 420), (600, 700), (800, 600), (1280, 800))), (2, ((585, 630), (800, 630), (1280, 800)))):
+        with _text_size(scale), _window(directory) as window:
+            page, _other = begun(window)
+            window.setMinimumSize(1, 1)
+            window.activateWindow()
+            for size in sizes:
+                for status in ({**READY, "scope_digest": ""}, live() | {"scope_digest": "a"}):  # With and without the bar.
+                    window.resize(*size)
+                    window._apply_status(status)
+                    window.frame.show_page("strategy")
+                    page._choose("qqq_momentum")
+                    answered(page)
+                    at = f"At {size} with text x {scale}{', live' if window.frame.bar.isVisible() else ''}"
+                    page.lead.setFocus()
+                    for _step in ("Open file", "the chosen card"):
+                        QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+                    require(page.cards.checked().hasFocus(), f"{at} Tab goes from the head of the page to {QApplication.focusWidget()}")
+                    for slide in page.slides:
+                        page._count.setFocus()
+                        while not slide.steps.hasFocus():
+                            QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+                        _until(lambda slide=slide: _seen(slide.steps) == 1)
+                        require(_seen(slide.steps) == 1 and page.plot.visibleRegion().boundingRect().height() >= .8 * page.plot.height(),
+                                f"{at} the slider is in sight by {_seen(slide.steps):.0%}, the picture by {_seen(page.plot):.0%}")
+            window._apply_status({**READY, "scope_digest": ""})
+            window.resize(1280, 800)
+            answered(page)
+            page._info.click()
+            QTest.qWait(50)
+            broken = [value.text() for facts in page._past.shown.findChildren(Facts) for value in facts.findChildren(QLabel, "strong") if value.height() > 1.7 * value.fontMetrics().height()]
+            seal = page._past.findChild(StopSeal)
+            require(not broken and seal.width() == seal.height() == 78 * scale, f"With text x {scale} these values are broken: {broken}, and STOP is {seal.width()} wide")
+    with _window(directory) as window:
+        window._apply_status({**READY, "scope_digest": ""})  # Nothing runs, so there is no bar.
+        for size, least in (((1280, 800), 300), ((2560, 1440), 900)):
+            window.resize(*size)
+            for page in begun(window):
+                window.frame.show_page("strategy" if page is window.strategy_page else "play strategy")
+                places = set()
+                for name in page._rules:
+                    page._choose(name)
+                    answered(page)
+                    places.add(page.done.mapTo(window, QPoint()).y())
+                    require(not page.slides or page.plot.height() >= least, f"At {size} the picture of {name} is {page.plot.height()} high")
+                require(len(places) == 1 and min(places) > size[1] - 70, f"At {size} the button stands at {places}")
 
 
 def _check_room(directory: Path) -> None:
@@ -161,22 +313,35 @@ def _check_numbers(window) -> None:
     QTest.mouseRelease(back.steps, Qt.MouseButton.LeftButton, pos=QPoint(back.steps.width() + 50, 20))
     require(back._value == stops[-1], f"Drawn past the end it gives {back._value}")
     QTest.keyClick(back.steps, Qt.Key.Key_Left)
-    # What is typed counts at once. What is no number of the range counts never, is said below its field, and cannot be saved.
+    # What is typed counts when it is complete. What is no number of the range counts never, stays in its field, is said below it, and cannot be saved.
     least.field.setFocus()
-    for text, value, fine in (("0,45", .45, True), ("0.5", .5, True), ("9", .5, False), ("", .5, False), ("x", .5, False), ("1e-1", .5, False), ("\u0660.5", .5, False), (".6", .6, True)):
+    for text in ("0.5", "0", ".7"):
         _type(least.field, text)
+        require(least._value == .33, f"{text!r}, still being typed, is taken as {least._value}")
+    answered(page)
+    for text, value, fine in (("0,45", .45, True), ("0.5", .5, True), ("9", .5, False), ("", .5, False), ("x", .5, False), ("1e-1", .5, False), ("\u0660.5", .5, False), (".6", .6, True)):
+        _enter(least.field, text)
+        answered(page)
         require(least._value == value and least.trouble.isHidden() is fine and page.done.isEnabled() is fine and bool(least.field.accessibleDescription()) is not fine,
                 f"{text!r} is taken as {least._value}, says {least.trouble.words.text()!r}")
-    _type(least.field, "9")
-    QTest.keyClick(least.field, Qt.Key.Key_Tab)
-    require(least.field.text() == "0.60" and least.trouble.isHidden() and page.done.isEnabled(), f"Left, the field shows {least.field.text()!r}")
+    # A press on Save ends the typing too. What cannot be used is then neither replaced nor saved, by one press or by two.
+    for text, field in (("9", least.field), ("500", back.field), ("130", back.field)):
+        field.setFocus()
+        _type(field, text)
+        kept = page.profile()
+        for _press in range(2):
+            QTest.mouseClick(page.done, Qt.MouseButton.LeftButton)
+        require(page.isVisible() and used == [] and field.text() == text and page.profile() == kept and not page.done.isEnabled(), f"Save after {text!r} gave {used}, and the field shows {field.text()!r}")
+        _enter(field, f"{(least if field is least.field else back)._value:g}")
+        answered(page)
+        require(page.done.isEnabled() and page.profile() == kept, f"After {text!r} the corrected number is taken as {page.profile()}")
     window.resize(800, 420)
     answered(page)
     page.area.verticalScrollBar().setValue(0)
-    _type(least.field, "9")
+    _enter(least.field, "9")
     answered(page)
-    require(least.trouble.visibleRegion().boundingRect().height() == least.trouble.height() > 0, "What is wrong with a number is said out of sight")
-    _type(least.field, "0.60")
+    require(_seen(least.trouble) == 1, "What is wrong with a number is said out of sight")
+    _enter(least.field, "0.60")
     window.resize(1280, 800)
     least.home.click()
     require(least._value == least._slider["preset"] and least.home.isHidden() and not back.home.isHidden(), "Preset does not lead back")
@@ -192,9 +357,13 @@ def _check_answers(window) -> None:
     from PySide6.QtTest import QTest
 
     from grande_alpha.ui import strategy_page
+    from grande_alpha.ui.page import Facts, Row
 
     page, _other = begun(window)
     window.frame.show_page("strategy")
+    page._count.click()
+    page._info.click()
+    require(page._moments.shown.findChildren(Row) and page._past.shown.findChildren(Facts), "The moments and the past years are not told")
     gate, asked, look = threading.Event(), [], strategy_page.look
 
     def slow(directory, name, *rest, **more):
@@ -209,21 +378,35 @@ def _check_answers(window) -> None:
         steps = page.slides[0].steps
         for key in (Qt.Key.Key_End, Qt.Key.Key_Left, Qt.Key.Key_Left):
             QTest.keyClick(steps, key)
-        _until(lambda: not page._title.text())
-        require(page.isVisible() and page._shown["name"] == "qqq_momentum" and page._title.text() == "" and EDGE in page._line.text(), f"While it waits the page says {_said(page)}")
+        # At once Save is closed and tells the approval. Soon nothing of the other rule is left, neither on the page nor in its windows.
+        require(not page.done.isEnabled() and page._cost.text() == "Needs your approval.", f"Without an answer the page says {page._cost.text()!r}, and Save is open: {page.done.isEnabled()}")
+        QTest.mouseClick(page.done, Qt.MouseButton.LeftButton)
+        _until(lambda: not page._title.text().strip())
+        left = {part.text().strip() for part in (page._title, page._why, page._limit, page._nights, page._from, page._until, page._count)}
+        require(page.isVisible() and left == {""} and page._line.text().endswith(f"{EDGE}</span> ") and page.plot._spot["marks"] == [], f"While it waits the page says {left}, {page._line.text()}")
+        require(page._moments.windowTitle() == "Moments" and not page._moments.shown.findChildren(Row) and not page._past.shown.findChildren(Facts), "The windows beside the page still tell of the other rule")
         gate.set()
         answered(page)
     values = [slide._value for slide in page.slides]
     require([name for name, _positions in asked] == ["day", "opening_breakout"] and page._shown["name"] == "opening_breakout" and asked[-1][1] == [values]
             and page._shown["spot"]["values"] == values, f"These were asked: {asked}, shown is {page._shown['name']}")
-    for error, told, logged in ((ValueError("Fixture words"), "Fixture words", 0), (KeyError("fixture"), "The log says why", 1)):
-        with patch.object(strategy_page, "look", side_effect=error), patch.object(window, "_log") as log:
+    require(page.done.isEnabled() and "Day only." in page._cost.text(), f"With its answer the rule costs {page._cost.text()!r}")
+    page._count.click()
+
+    def many(*rest, **more):
+        (found := look(*rest, **more))["positions"][0]["error"] = "Fixture words"
+        return found
+
+    for fault, told, logged in ((ValueError("Fixture words"), "Fixture words", 0), (KeyError("fixture"), "The log says why", 1), (many, "Fixture words", 0)):
+        with patch.object(strategy_page, "look", side_effect=fault), patch.object(window, "_log") as log:
             page._ask()
             answered(page)
-            require(_said(page) == ("Cannot be shown", told) and EDGE in page._line.text() and log.call_count == logged, f"{error!r} is told as {_said(page)}")
+            require(_said(page) == ("Cannot be shown", told) and EDGE in page._line.text() and log.call_count == logged, f"{fault!r} is told as {_said(page)}")
+            require(not page._count.isVisible() and not (page.plot.isVisible() and page.plot._spot["marks"]) and not page._moments.isVisible() and not page._limit.text() and not page.done.isEnabled(),
+                    f"With {fault!r} the page still tells of moments, or can be saved")
     page._ask()
     answered(page)
-    require(page._shown is not None and page._error == "", "After an error the picture does not come back")
+    require(page._shown is not None and page._error == "" and page.done.isEnabled(), "After an error the picture does not come back")
 
 
 def _check_words(window) -> None:
@@ -232,6 +415,7 @@ def _check_words(window) -> None:
     from PySide6.QtTest import QTest
 
     from grande_alpha.ui import strategy_page
+    from grande_alpha.ui.page import Row
 
     page, _other = begun(window)
     window.frame.show_page("strategy")
@@ -275,6 +459,10 @@ def _check_words(window) -> None:
     require(page._moments.isVisible() and page._moments.windowTitle().endswith(", 1 buy, 1 buy at night"), f"The moments are called {page._moments.windowTitle()!r}")
     rows = page._make_moments([(0, "buys", "TQQQ", "a", "b", True)], False)
     require("Would buy TQQQ" in rows[0].accessibleName() and "The rule alone" in rows[-1].text(), f"A moment is told as {rows[0].accessibleName()!r}")
+    # Limits may stop a purchase, never a sale.
+    told(real=False, marks=[done | {"at": at, "buys": buys} for at, buys in ((60, True), (90, False), (120, True), (150, False))], others=[], stops=1)
+    rows = [row.accessibleName() for row in page._moments.shown.findChildren(Row) if row.isVisibleTo(page._moments)]
+    require([word in row for word, row in zip(("$125.00", "$125.00", "Limits may stop this", "Only if it was bought"), rows, strict=True)] == [True] * 4, f"After the limits the moments are told as {rows}")
     page._info.click()
     require(page._past.isVisible(), "The past years do not open")
     window.frame.go_back()
@@ -317,11 +505,21 @@ def _check_saving(window) -> None:
     require(choose("day")["scope"]["night"] is False and choose("qqq_momentum")["scope"]["night"] is False, "The night came back that the owner had turned off")
     wish.unlink(missing_ok=True)
     # From the open form: Done fills it in and saves nothing.
+    window._last_worker_status = {"money": {"account": "FIXTURE", "value": 1000.0}}  # How many buys the limits allow depends on it.
     window._edit_candidate(new=False)
     form, kept = window._candidate_editor, target.read_bytes()
+    for key, amount in (("max_daily_notional_usd", "2000"), ("max_orders", "40")):
+        form.inputs[key].setText(amount)
+    form.policy_inputs["min_regime_confidence"].setText("0.9")
     form.strategy.edit.click()
     answered(page)
     require(page.isVisible() and not form.isVisible() and page.done.text() == "Done", "The form does not lead to the page")
+    require(page._shown["spot"]["stops"] == 2 and page._from.text() == "Buys from 0.45%", f"The page counts with {page._limit.text()!r}, {page._from.text()!r}, not with what stands in the form")
+    window.frame.go_back()
+    form.inputs["max_daily_notional_usd"].setText("x")
+    form.strategy.edit.click()
+    answered(page)
+    require(page._limit.text() == "", f"With an amount that nobody can read the page says {page._limit.text()!r}")
     page._choose("opening_breakout")
     answered(page)
     page.done.click()
@@ -395,10 +593,17 @@ def _check_files(window) -> None:
     page.done.click()
     QApplication.processEvents()
     require(row.profile == changed and row.title_label.text() == "Two averages, changed", f"Done gave the play money {row.profile}")
+    # For real money too the opened rule is drawn as it is, with its own bars and with numbers that no slider has.
     begun(window)
+    real = window.strategy_page
     window.frame.show_page("strategy")
-    window.strategy_page.open_rule(path)
-    require(window.strategy_page.profile().name == "qqq_momentum", "Real money takes a rule that is for paper only")
+    real.open_rule(path)
+    require(real.profile().name == "qqq_momentum", "Real money takes a rule that is for paper only")
+    for opened in (strategy_profile("opening_breakout", interval_seconds=300), strategy_profile("opening_breakout", breakout_buffer_bps=12.0), strategy_profile("qqq_momentum", entry_bps=20.0)):
+        path.write_text(json.dumps(opened.as_dict()), encoding="utf-8")
+        real.open_rule(path)
+        answered(real)
+        require(real.profile() == opened and real._shown["spot"]["profile"] == opened.as_dict() and real._error == "", f"{opened} is drawn as {real._shown['spot']['profile']}, {_said(real)}")
     for file in (path, broken):
         file.unlink()
 
@@ -428,7 +633,9 @@ async def check_strategy_page(directory: Path) -> None:
             require(page._made_up.isVisibleTo(page) and not page._day_chips and page._shown["day"]["id"], "Without a recorded day none is made up, or it is not called so")
             for number, day in enumerate((date(2026, 12, 24), date(2026, 12, 28), date(2026, 12, 29))):
                 _store(directory, _walk(number + 3, day, 600.0, .01, returns=False)[::12])
-            for check in (_check_cards, _check_numbers, _check_answers, _check_words, _check_saving, _check_files):
+            for check in (_check_cards, _check_numbers, _check_answers, _check_words, _check_saving, _check_files, _check_ways):
                 check(window)
                 await asyncio.gather(*window._tasks)
         _check_room(directory)
+        _check_sizes(directory)
+        await _check_running(directory)

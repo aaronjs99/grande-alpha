@@ -17,7 +17,7 @@ PAGES.settings = () => {
 
 const phonePage = (title, keys, ready, action, always) => () => {
   const found = android.find(({ key }) => keys.includes(key));
-  return { title, body: h`<p><b>${found ? found.words : ready}</b>${found && found.text}</p>${always && h`<p>${always}</p>`}<p>If the phone is off or Android ends the app, nothing is traded and holdings stay. Open GRANDE again, then resume or press STOP.</p>`,
+  return { title, body: h`<p><b>${found ? found.words : ready}</b>${found && found.text}</p>${always && h`<p>${always}</p>`}<p>While the phone is off or Android has ended the app, nothing is traded. Then GRANDE goes on by itself, or calls you.</p>`,
     foot: button(action, found ? "Allow" : "Open settings", "filled") };
 };
 PAGES["settings/battery"] = phonePage("Battery", ["restricted", "battery"], "Android does not limit GRANDE.", "battery");

@@ -38,12 +38,12 @@ from grande_alpha.research.sandbox_models import SandboxConfig
 from grande_alpha.research.strategy_selection import compare_strategies
 from grande_alpha.strategy.base import SETTINGS, WAITS, reset_intraday_strategy
 from grande_alpha.strategy.market import MarketHistory, market_input
-from grande_alpha.strategy.mixed_portfolio import AllocationPolicy
+from grande_alpha.strategy.mixed_portfolio import ETFS, AllocationPolicy
+from grande_alpha.strategy.past_years import CHANGED, approval_evidence
 from grande_alpha.strategy.registry import (
     DEFAULT_LIVE_STRATEGY,
     OUTDATED,
     STRATEGIES,
-    UNTESTED,
     build_strategy,
     load_strategy,
     parse_strategy,
@@ -77,9 +77,9 @@ def _real_money():
             draft["strategy"] = profile.as_dict()
             said = refusal(lambda: validate_candidate(draft))  # noqa: B023, a live rule fails later, on the empty limits
             require((f"{rule.label} is for paper and comparison only: " in said) is (name not in live), f"{rule.label} is answered with: {said}")
-            require(bool(profile.evidence) is rule.live and profile.evidence != UNTESTED
-                    and ("of the nights." in profile.evidence) is (rule.live and name != "cash"), f"{rule.label} has no sentence on its evidence")
-    require(strategy_profile("opening_breakout", breakout_buffer_bps=4).evidence == UNTESTED, "Untested settings borrow the evidence of the tested ones")
+            require(bool(rule.evidence) is rule.live and (not rule.live or approval_evidence(ETFS, profile).startswith(rule.evidence)
+                    and ("of the nights." in rule.evidence) is (name != "cash")), f"{rule.label} has no sentence on its evidence")
+    require(approval_evidence(ETFS, strategy_profile("opening_breakout", breakout_buffer_bps=4)).startswith(CHANGED[None]), "Untested settings borrow the evidence of the tested ones")
     check_live_rule(strategy_profile("opening_breakout", interval_seconds=300, opening_range_minutes=80))
     require("Opening range (minutes): enter at most 80." in refusal(lambda: check_live_rule(
         strategy_profile("opening_breakout", interval_seconds=300, opening_range_minutes=85))), "A rule may wake up after its holding was sold")

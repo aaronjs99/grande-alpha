@@ -28,9 +28,10 @@ from grande_alpha.broker.base import (
 )
 from grande_alpha.data.earnings import _number, _time
 from grande_alpha.domain.clock import utc_now
+from grande_alpha.domain.order_models import CLOCKS_DIFFER
 from grande_alpha.domain.policy import market_stretch, night_quiet, trading_date
 from grande_alpha.execution.candidate_profile import check_live_rule
-from grande_alpha.execution.check_words import why_failed
+from grande_alpha.execution.check_words import ANOTHER_DEVICE, why_failed
 from grande_alpha.execution.equity_execution import (
     NIGHT_ROUTE,
     EquityOrderIntent,
@@ -43,7 +44,7 @@ from grande_alpha.execution.equity_execution import (
 from grande_alpha.execution.equity_ledger import NightOrder
 from grande_alpha.execution.order_watch import OrderWatch
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
-from grande_alpha.execution.settling import HINT, UNCLEAR_FOR, Settling
+from grande_alpha.execution.settling import HINT, Settling, agent_made, failure_wait
 from grande_alpha.execution.standing import night_possible
 from grande_alpha.strategy.mixed_portfolio import (
     ETFS,
@@ -64,7 +65,6 @@ POSITION_LAG_GRACE = timedelta(seconds=30)
 NIGHT_ORDER_LIFE = timedelta(seconds=60)  # So long a night order gets to fill.
 # No new night order goes out in the last five minutes of a stretch, so what is open now had its time already.
 NIGHT_END_MARGIN = timedelta(minutes=4)
-UNFILLED_WAITS = tuple(timedelta(minutes=minutes) for minutes in (5, 15, 60))  # After one, two, and three or more tries in vain.
 # The shortest pause between two checks at night, except beside an open order, and in the day the longest one while
 # something that the night bought waits for its sale.
 NIGHT_CHECK_SECONDS = 30
@@ -271,8 +271,9 @@ class MixedExecutionEngine:
         self._loss: dict | None = None  # What the loss stop said at the last mark. Only the outlook reads it.
         self._sent: str | None = None  # The last order that this session sent itself.
         self.night = scope.night  # Whether the night is worked now. Beside this session only the status reads it.
+        # Set for a session that goes on after its process ended: from then on no other agent may have traded the account.
+        self.alone_since: datetime | None = None
         self.watch = OrderWatch(broker, ledger, audit, scope.account_number, due=self._night_order_is_over)
-        self._unlisted: datetime | None = None  # Since when Robinhood's list has lacked the present state of an order that it had taken.
         self._settling = Settling(broker, ledger, audit, scope.account_number)
         self.said = ""  # Robinhood's own words on the last order that it did not take. Only the status of this device reads them.
 
@@ -292,6 +293,7 @@ class MixedExecutionEngine:
         self.ledger.acquire_lease(self.scope.account_number, lease_owner, now=utc_now())
         try:
             self._prepare_session()
+            self.ledger.looked(self.scope.account_number)  # A new approval begins with the account as it is.
             self.audit.register_standing(authority_id, self._digest)
             self.audit.receipt("mixed_authority", "Mixed-engine session armed",
                                {"scope_digest": self._digest, "authority_id": authority_id}, "warning")
@@ -389,7 +391,7 @@ class MixedExecutionEngine:
 
     def order_told(self) -> dict | None:
         """The last order for the status, and whether Robinhood has it for all that is known."""
-        return self.last_order and {"text": self.last_order["text"], "at": self.last_order["at"], "taken": self.ledger.taken(self.last_order["ref"])}
+        return self.last_order and {"text": self.last_order["text"], **self.ledger.sent(self.last_order["ref"])}
 
     def failures(self) -> dict | None:
         """The orders in a row that never reached Robinhood, for the status."""
@@ -404,7 +406,7 @@ class MixedExecutionEngine:
                 async with asyncio.timeout(120):
                     looked = await self._settling.step()
                 found = self._settling.found  # Perhaps one of an earlier session, which this one has not named yet.
-                if found and (self.last_order is None or self.last_order["at"] < found["at"]):
+                if found and (self.last_order is None or self.ledger.sent(self.last_order["ref"])["at"] < self.ledger.sent(found["ref"])["at"]):
                     self.last_order = found
                 return looked
             except BaseException as exc:
@@ -487,7 +489,7 @@ class MixedExecutionEngine:
         stretch = market_stretch(now, True)[0]
         ends_at = min(stretch.ends_at, self.scope.expires_at or stretch.ends_at)
         return (self.authority_id is None or order.ref != self._sent
-                or not timedelta(0) <= now-self._settling.out_since(order.ref, order.submitted_at) < NIGHT_ORDER_LIFE
+                or not timedelta(0) <= now-order.submitted_at < NIGHT_ORDER_LIFE
                 or order.submitted_at < stretch.starts_at or ends_at-now <= NIGHT_END_MARGIN)
 
     def _refuse_strays(self) -> None:
@@ -501,15 +503,16 @@ class MixedExecutionEngine:
         return {"status": "READ_UNAVAILABLE", "submitted": False,
                 **({"reasons": [f"The night order to {order.text} may still be open"]} if order else {})}
 
-    def next_night_try(self) -> datetime | None:
-        """Until when no night order goes out, after tries in this stretch that nobody took; None when it may go at once."""
+    def next_night_try(self, what: str = "buy") -> datetime | None:
+        """Until when no night order goes out for `what`, "buy" or the symbol to sell, after tries of it in this stretch that nobody
+        took; None when it may go at once. Tries to buy say nothing about a sale, and a sale waits no longer than after a failure."""
         stretch, in_vain = market_stretch(utc_now(), True)[0], []
         for order in self.ledger.night_orders(self.scope.account_number, stretch.starts_at):
             if order.submitted_at < stretch.starts_at or order.filled:
                 break
-            if order.state == "terminal" and not order.rejected:  # For a rejected one `failures` says when the next may go.
-                in_vain.append(order.ended_at)
-        return in_vain[0] + UNFILLED_WAITS[min(len(in_vain), len(UNFILLED_WAITS)) - 1] if in_vain else None
+            if order.state == "terminal" and not order.rejected and what in {order.side, order.symbol if order.side == "sell" else ""}:
+                in_vain.append(order.ended_at)  # For a rejected one `failures` says when the next may go.
+        return in_vain[0] + failure_wait("buy" if what == "buy" else "sell", len(in_vain)) if in_vain else None
 
     async def _snapshot(self):
         started = utc_now()
@@ -524,7 +527,8 @@ class MixedExecutionEngine:
         orders = await self.watch.read()
         self._refuse_strays()
         self._require_none_back(orders, {})
-        self._require_no_open_order(orders)
+        self._require_alone(orders)
+        await self._require_no_open_order(orders)
         portfolio = await read_with_backoff(lambda: self.broker.get_portfolio(self.scope.account_number))
         portfolio.validate()
         note_money(self.money, self.scope.account_number, portfolio=portfolio)
@@ -544,7 +548,8 @@ class MixedExecutionEngine:
             quote for quote in quotes.values() if quote_executable(quote, self.scope, utc_now())))
         self._check()
         now = utc_now()
-        day, ordered = trading_date(now, "all_day_hours").isoformat(), self._used_today(now)[0] > 0
+        day = trading_date(now, "all_day_hours").isoformat()
+        ordered = self.ledger.prepared_on(self.scope.account_number, day)
         if not self._can_mark(positions, quotes):
             self.audit.carry_mixed_daily_pnl(self.scope.account_number, day, self.scope.max_daily_loss_usd,
                                              require_existing=ordered)
@@ -564,11 +569,10 @@ class MixedExecutionEngine:
         """A stale or wide quote is no observed loss. It bars every buy until a usable one is marked."""
         return all(p.symbol in quotes and quote_executable(quotes[p.symbol], self.scope, utc_now()) for p in positions)
 
-    def _require_no_open_order(self, orders) -> None:
-        """Wait for a known order; anything unknown, foreign or lastingly missing stays fatal."""
+    async def _require_no_open_order(self, orders) -> None:
+        """Wait for a known order, also while the list lacks it; only one that is not ours ends the session."""
         pending = self.ledger.unresolved(self.scope.account_number)
         live = {order.order_id: order for order in orders if not order_is_terminal(order)}
-        missing, self._unlisted = self._unlisted, None
         if not pending and not live:
             return
         if all(row["state"] == "open" for row in pending) and {row["order_id"] for row in pending} == set(live):
@@ -586,15 +590,24 @@ class MixedExecutionEngine:
             if (self.ledger.orders_since(account, since) or self.ledger.recent_fill_quantities(account, since)
                     or set(live) & {order.order_id for order in self.watch.just_ended()}):
                 raise _NotSent("WAITING_ON_ORDER", "The broker's order list does not show the last order's current state yet")
-            self._unlisted = missing or utc_now()
-            if utc_now()-self._unlisted < UNCLEAR_FOR:  # As for an order without an answer: look again, and send nothing meanwhile.
-                raise _NotSent("SETTLING")
-        hint = HINT if any(row["order_id"] not in live for row in pending) else ""
-        unknown = sorted(f"{order.symbol} {order.side}" for key, order in live.items() if key not in bound)
-        if unknown and not hint:
+            if (told := await self._settling.unlisted(orders)) is not None:
+                raise _NotSent(told["status"], *told["reasons"])
+            return  # The holdings have shown its fill.
+        if unknown := sorted(f"{order.symbol} {order.side}" for key, order in live.items() if key not in bound):
             raise RuntimeError(f"Robinhood lists an open order that is not in GRANDE's records ({', '.join(unknown)}). "
                                "Let it finish or cancel it in the Robinhood app, then start again")
-        raise RuntimeError(f"Outstanding order must reconcile before another allocation{hint}")
+        raise RuntimeError(f"One order has no known end{HINT}")
+
+    def _require_alone(self, orders: list) -> None:
+        """A session that goes on after its process ended stops once another device has traded the account meanwhile, or does now."""
+        if self.alone_since is None:
+            return
+        account = self.scope.account_number
+        bound, known = self.ledger.bound_order_ids(account), self.ledger.references(account)
+        if any(agent_made(order) and order.order_id not in bound and str(order.raw.get("ref_id")) not in known
+               and order.created_at > self.alone_since - CLOCKS_DIFFER for order in orders):
+            raise RuntimeError(f"{ANOTHER_DEVICE}. GRANDE sends nothing beside it")
+        self.ledger.looked(account)
 
     def _require_none_back(self, orders: list, differing: dict[str, float]) -> None:
         """Send nothing beside an order that seemed absent and shows up after all."""
@@ -804,14 +817,14 @@ class MixedExecutionEngine:
                                  quantity=float(int(shares[least])), order_type=kind, limit_price=float(price), time_in_force=lasts,
                                  market_hours=hours, created_at=utc_now())
 
-    def _held_back(self, night: bool) -> str | None:
-        """Why no order of the night, or of the day, may go out at this very moment."""
+    def _held_back(self, night: bool, what: str = "buy") -> str | None:
+        """Why no order of the night, or of the day, for `what` may go out at this very moment."""
         now = utc_now()
         if market_stretch(now, self.scope.night)[0].kind != ("night" if night else "day"):
             return "NIGHT_MARKET_CLOSED" if night else "REGULAR_SESSION_CLOSED"
         if night and night_quiet(now, self.scope.expires_at):
             return "NIGHT_PAUSE"
-        return "NIGHT_ORDER_WAS_NOT_TAKEN" if night and (until := self.next_night_try()) is not None and now < until else None
+        return "NIGHT_ORDER_WAS_NOT_TAKEN" if night and (until := self.next_night_try(what)) is not None and now < until else None
 
     def _ticket(self, selected, snapshot, theses, night: bool) -> EquityOrderIntent:
         _, _, positions, quotes, _ = snapshot
@@ -846,7 +859,7 @@ class MixedExecutionEngine:
                 account.account_number, utc_now()-POSITION_LAG_GRACE):
             # This size follows from the broker's account total, which may trail the fill. A full exit does not need it.
             raise _NotSent("WAITING_ON_POSITION", "The account total may not include the last fill yet")
-        if night and (why := self._held_back(night)):
+        if night and (why := self._held_back(night, "buy" if selected["delta_usd"] > 0 else selected["symbol"])):
             raise _NotSent("RISK_BLOCKED", why)
         intent = self._ticket(selected, snapshot, theses, night)
         if not night and (blocked := self._projected_caps(intent, snapshot, request)) is not None:  # The night was sized by them.
@@ -981,7 +994,7 @@ class MixedExecutionEngine:
                     self._check()
                     if self._lease_lapses != lapses:
                         raise _NotSent("WAITING_ON_DATA", "The computer slept while the account was being read")
-                    if why := self._held_back(intent.night):  # Nothing is awaited from here to the order.
+                    if why := self._held_back(intent.night, "buy" if intent.side == "buy" else symbol):  # Nothing is awaited from here to the order.
                         raise _NotSent("RISK_BLOCKED", why)
                     reserving = True
                     self.ledger.reserve(account.account_number, self.authority_id, intent)
@@ -989,7 +1002,7 @@ class MixedExecutionEngine:
                     self.ledger.mark_submitting(ref, submitted_at=now, notional=notional)
                     self._check(sending=True)
                     # Named before it goes out: a lost answer or a STOP meanwhile must not hide it.
-                    self.last_order = {"ref": ref, "text": f"{intent.side} {intent.symbol}, about ${notional:,.2f}", "at": now.isoformat()}
+                    self.last_order = {"ref": ref, "text": f"{intent.side} {intent.symbol}, about ${notional:,.2f}"}
                     if intent.side == "sell":
                         self._exit_turns[intent.symbol] = next(self._next_turn)
                     reasons = [selected["exit_reason"]] if selected["exit_reason"] else []

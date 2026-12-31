@@ -294,8 +294,8 @@ async def _barred(directory: Path, clock: list) -> None:
             (night, {}, cash, "Not enough settled cash; SGOV, BIL and unsettled money do not count", "SQQQ TQQQ"),
             (day, {"max_orders": 3}, {"used": 3}, "Daily limit used up", "SQQQ TQQQ"), (day, {"max_orders": 3}, {"used": 2}, "", ""),
             (night, {"max_orders": 3}, {"used": 3}, "Daily limit used up", "SQQQ TQQQ"), (night, {"max_order_usd": 15.0}, {}, small, "SQQQ TQQQ"),
-            (night, {"max_order_usd": 100.0, "max_exposure_usd": 115.0, "symbols": ("TQQQ", "SQQQ", "AAPL")}, {"stock": True}, "Holds all it may buy", "SQQQ TQQQ"),
-            (night, {"max_order_usd": 100.0, "max_exposure_usd": 125.0, "symbols": ("TQQQ", "SQQQ", "AAPL")}, {"stock": True}, "Holds all it may buy", "TQQQ"),
+            (night, {"max_order_usd": 100.0, "max_exposure_usd": 115.0, "symbols": ("TQQQ", "SQQQ", "AAPL")}, {"stock": True}, "No room for another order", "SQQQ TQQQ"),
+            (night, {"max_order_usd": 100.0, "max_exposure_usd": 125.0, "symbols": ("TQQQ", "SQQQ", "AAPL")}, {"stock": True}, "No room for another order", "TQQQ"),
             (night, {"max_order_usd": 80.0}, {}, small, "TQQQ"), (day, {"max_order_usd": 15.0}, {}, "", ""),
             (quiet, {}, {}, pause, "SQQQ TQQQ"), (quiet, {}, cash, "Not enough settled cash; SGOV, BIL and unsettled money do not count", "SQQQ TQQQ"),
             (night, {"expires_at": _at("11-04 22:04")}, {}, pause, "SQQQ TQQQ"),
@@ -524,7 +524,7 @@ async def _held(directory: Path, clock: list) -> None:
             await desk.check()
             desk.advance(minutes=1)
             told = await desk.check()
-            require(desk.orders[1:] == [("sell", "TQQQ")] and (told["kind"], told["why"]) == ("blocked", "Loss stop reached") and (
+            require(desk.orders[1:] == [("sell", "TQQQ")] and (told["kind"], told["why"]) == ("blocked", "Loss limit reached") and (
                 told["until"] is None if until is None else told["until"].startswith(_utc(_at(f"{until}:00"))[:13])), f"After a loss stop of {delay} {unit} it tells {told}")
         finally:
             desk.close()

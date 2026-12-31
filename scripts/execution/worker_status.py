@@ -30,6 +30,8 @@ def leftover_text(status: dict[str, Any]) -> str:
         until = datetime.fromisoformat(night["until"])
         return (f"The night order to {night['text']} may still be open until {until:%I:%M %p} New York time on {until:%b} {until.day}. "
                 "Cancel it in the Robinhood app.").replace(" 0", " ")
+    if status.get("order_look") == "SETTLING":
+        return "GRANDE is checking what became of the last order. It trades nothing meanwhile."
     if status.get("order_unresolved") is True:
         return ("An order was open or its outcome unknown when trading stopped. Check your orders and holdings in the "
                 "Robinhood app.")
@@ -185,6 +187,15 @@ def saved_live_session(data_dir: Path) -> dict[str, Any]:
     except (OSError, sqlite3.Error) as error:
         raise RuntimeError("The saved worker control record could not be read") from error
     return {"running": running, "account": account, "scope_digest": scope_digest}
+
+
+def continuing_status(data_dir: Path) -> dict[str, Any] | None:
+    """What a worker that is just being started to go on with the saved session will say first. None if none goes on."""
+    status = disconnected_worker_status(data_dir)
+    if status["recorded_running"] is not True:
+        return None
+    return {"version": __version__, "running": True, "phase": "Recovering", "connected": False, "last_cycle": {}, "research": {}, "error": "",
+            "generation": status["generation"], "order_unresolved": False, "held": []}
 
 
 def stop_existing_worker(data_dir: Path) -> dict[str, Any]:

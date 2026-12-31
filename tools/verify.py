@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from acceptance.broker import check_broker, check_control, check_exit, check_transport
 from acceptance.common import require
+from acceptance.continuation import check_continuation
 from acceptance.daily import check_daily_research, check_decisions
 from acceptance.engine import check_engine
 from acceptance.money import check_money
@@ -68,6 +69,7 @@ CHECKS = (
     check_words,
     check_preview,
     check_strategy_page,
+    check_continuation,
 )
 
 

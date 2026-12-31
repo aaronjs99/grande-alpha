@@ -51,7 +51,7 @@ def left_behind(connection: sqlite3.Connection, besides: str = "") -> dict[str, 
         "SELECT state,account,payload FROM equity_v1_intents WHERE state IN ('submitting','unknown','open') AND account<>?", (besides,))], utc_now()
     states, accounts, sides = ({row[column] for row in rows} for column in (0, 1, 2))
     nights = [order for order in night_orders(connection, now) if order.open and order.account != besides] if "equity_v1_night_orders" in tables else []
-    waiting = [order for order in nights if order.until > now]
+    waiting = [order for order in nights if order.until > now and order.order_id]  # Without a number it may never have arrived.
     answered = states == {"open"}
     # The next session settles an order without an answer itself, unless one has looked and could not tell.
     unclear = "equity_v1_unanswered" in tables and connection.execute(
@@ -64,7 +64,9 @@ def left_behind(connection: sqlite3.Connection, besides: str = "") -> dict[str, 
         "order_unclear": bool(unclear),
         "order_side": sides.pop() if len(sides) == 1 else None,  # Whether more or less than `held` may be held by now.
         # It may fill until then, although nothing manages it.
-        "night_order": {"text": waiting[0].text, "until": waiting[0].until.isoformat()} if waiting else None,
+        "night_order": {"text": waiting[0].text, "until": waiting[0].until.isoformat(),
+                        "asked": waiting[0].asked_at and waiting[0].asked_at.isoformat()} if waiting else None,
+        "night_open": bool(waiting) or any(order.order_id is None for order in nights),
         "order_open": answered,  # Robinhood had answered: it only has not ended yet.
         "order_over": answered and not waiting and len(nights) == len(rows),  # Its time has run out; whether it filled is not known.
         "order_elsewhere": bool(accounts and reviewed and reviewed[0] and reviewed[0] not in accounts),

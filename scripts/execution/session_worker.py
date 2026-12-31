@@ -59,6 +59,7 @@ class SessionWorker:
             "generation": state.generation,
             **self.control.left_behind(besides=state.account if running else ""),  # What the running session holds is in its last check.
             "ending_order": getattr(self.runtime, "ending_order", False),
+            "order_look": getattr(self.runtime, "order_look", ""),
             "stopping": not running and self._task is not None and not self._task.done(),  # Until then an order may still go out or fill.
             "stopped_at": self._stopped_at,
             "orders_cancelled": not running and getattr(self.runtime, "orders_cancelled", False),

@@ -16,6 +16,7 @@ from mcp.types import ErrorData
 
 from grande_alpha.broker.permissions import VerifiedBrokerEligibility
 from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
+from grande_alpha.execution.day_records import read_day
 from grande_alpha.execution.mixed_engine import run_cycles
 from grande_alpha.execution.session_runtime import BrokerSessionRuntime
 from grande_alpha.execution.session_worker import SessionWorker
@@ -726,6 +727,9 @@ async def _settling_retries(directory: Path, clock: list) -> None:
             desk.trend(-.006)
             await desk.cycle("WAITING_TO_RETRY", "A refused sale was repeated at once")
             require(desk.engine.unsold == {"TQQQ": "LAST_ORDER_FAILED"} and len(server.placed) == turn + 1, "The waiting sale is not told")
+            with contextlib.closing(WorkerControlStore(desk.directory / "grande_alpha.db")) as control:
+                control.review(account=ACCOUNT, scope_digest=desk.engine.digest(), candidate_path="x", authorization_path="x", earnings_database="x", poll_seconds=5)
+            require([item["unsold"] for item in read_day(desk.directory)["held"]] == [True], "The records do not tell that the last sale failed")
             clock[0] = since
             desk.advance(minutes=minutes)
         vars(server).update(answer="order", arrives=True)

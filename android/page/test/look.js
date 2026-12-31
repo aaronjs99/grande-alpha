@@ -9,12 +9,13 @@ window.Look = (() => {
   function* texts(box) {
     const walk = document.createTreeWalker(document.querySelector(box), NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
-      const node = walk.currentNode, range = document.createRange(), cut = node.parentNode.closest(".cut,#words span");
+      const node = walk.currentNode, range = document.createRange(), cut = node.parentNode.closest(".cut,#words span"), strip = node.parentNode.closest(".picks");  // The strategies stand in a row that goes on beside the window.
       if (!node.data.trim() || !drawn(node.parentNode) || node.parentNode.closest("option")) continue;
       range.selectNodeContents(node);
       for (const { left, top, right, bottom } of range.getClientRects()) {
         const line = { left, top, right: cut ? Math.min(right, rect(cut).right) : right, bottom };
-        if (line.right - left >= 1 && bottom - top >= 1) yield { node, line };
+        if (strip) Object.assign(line, { left: Math.max(left, rect(strip).left), right: Math.min(line.right, rect(strip).right) });
+        if (line.right - line.left >= 1 && bottom - top >= 1) yield { node, line };
       }
     }
   }
@@ -25,10 +26,12 @@ window.Look = (() => {
   const contrast = (one, two) => { const [low, high] = [light(one), light(two)].sort((a, b) => a - b); return (high + .05) / (low + .05); };
   const red = colour => { const [r, g, b, a = 1] = parts(colour); return a > 0 && r > 140 && r > 2.5 * g && r > 2.5 * b; };
 
+  /** The foot stays in sight, and may cover this node: on a wide window it can stand beside it. */
+  const covers = (foot, node) => foot && getComputedStyle(foot).position === "sticky" && rect(node).right > rect(foot).left && rect(node).left < rect(foot).right;
   /** The cards of the strategies are swiped sideways, and the name of a slider is no button: its knob is.
       Nothing crossed, cut off, too small to hit or underlined, one title, at most one filled button, and red only for STOP. */
   function layout() {
-    const bad = [], view = document.getElementById("view"), foot = document.querySelector("#page .foot"), sticks = foot && getComputedStyle(foot).position === "sticky";
+    const bad = [], view = document.getElementById("view"), foot = document.querySelector("#page .foot");
     if (all("#page h1").length !== 1) bad.push(`${all("#page h1").length} titles`);
     if (document.documentElement.scrollWidth > innerWidth || view.scrollWidth > view.clientWidth) bad.push(`wider than the window: ${view.scrollWidth}`);
     for (const layer of ["#page", "#sheet", "#dialog", "#snack", "#session", "#nav"]) {
@@ -54,7 +57,7 @@ window.Look = (() => {
       if ([color, backgroundColor, borderTopWidth === "0px" ? "rgb(0, 0, 0)" : borderTopColor].some(red)) bad.push(`${named(node)} is red like STOP`);
     }
     // A sentence about a risk is in sight or still to come, never hidden behind the button that it is about.
-    for (const node of sticks ? all("#page .body p,#page .risks").filter(drawn) : []) if (/No proven edge|can lose|does not sell/.test(node.textContent) && rect(node).bottom > rect(foot).top + 1) bad.push(`${named(node)} is hidden behind the button`);
+    for (const node of all("#page .body p,#page .risks").filter(drawn)) if (covers(foot, node) && /No proven edge|can lose|does not sell/.test(node.textContent) && rect(node).bottom > rect(foot).top + 1) bad.push(`${named(node)} is hidden behind the button`);
     // A finger needs room between two buttons.
     const buttons = all(".acts .btn").filter(drawn);
     for (const one of buttons) for (const two of buttons) if (one !== two && one.parentNode === two.parentNode && Math.abs(rect(one).top - rect(two).top) < 8 && rect(two).left >= rect(one).left && rect(two).left - rect(one).right < 7.5) bad.push(`${named(one)} is too close to ${named(two)}`);
@@ -65,7 +68,7 @@ window.Look = (() => {
   function end() {
     const view = document.getElementById("view"), foot = document.querySelector("#page .foot"), last = all("#page .body p,#page .body .row,#page .body .btn,#page .body dd,#page .body .field,#page .body summary").filter(drawn).filter(node => !node.closest(".foot")).pop();
     for (const box of [view, ...all("#sheet>section>div")]) box.scrollTop = 1e6;
-    const edge = foot && getComputedStyle(foot).position === "sticky" ? rect(foot).top : rect(view).bottom;
+    const edge = last && covers(foot, last) ? rect(foot).top : rect(view).bottom;
     return last && rect(last).bottom > edge + 1 ? [`${named(last)} stays hidden at the end of the page`] : [];
   }
 

@@ -24,6 +24,7 @@ from grande_alpha.domain.policy import (
     trading_date,
     trading_day_began,
 )
+from grande_alpha.execution.candidate_profile import validate_candidate
 from grande_alpha.execution.equity_ledger import (
     Holding,
     counted_dollars,
@@ -33,7 +34,7 @@ from grande_alpha.execution.equity_ledger import (
     replay_fills,
     used_up,
 )
-from grande_alpha.execution.mixed_engine import NIGHT_ORDER_LIFE
+from grande_alpha.execution.mixed_engine import NIGHT_ORDER_LIFE, mixed_candidate_digest
 from grande_alpha.strategy.mixed_portfolio import ETFS, RESIDUE_USD
 
 PRICE_STEP = 180  # Seconds. A regular day of 6.5 hours then has at most 130 prices, and a night of 17.5 hours 350.
@@ -220,6 +221,15 @@ def _reviewed(db: sqlite3.Connection) -> tuple[set[str], sqlite3.Row | None]:
     return tables, state if state is not None and state["account"] else None
 
 
+def approved_setup(directory: Path, scope_digest: str) -> dict | None:
+    """The setup of the reviewed session. None when its file is gone or no longer holds these terms: what may trade is then not known here."""
+    with suppress(OSError, ValueError, KeyError, TypeError, sqlite3.Error), open_records(directory, "grande_alpha.db") as db:
+        document = load_json(Path(_reviewed(db)[1]["candidate_path"]), max_bytes=65_536)
+        if mixed_candidate_digest(*validate_candidate(document)) == scope_digest:
+            return document
+    return None
+
+
 def _read_account(db: sqlite3.Connection, found: dict, night: bool | None) -> None:
     """Add to the day what the records say of the reviewed account. `night` is as for `read_day`."""
     (tables, state), now = _reviewed(db), utc_now()
@@ -246,6 +256,9 @@ def _read_account(db: sqlite3.Connection, found: dict, night: bool | None) -> No
     held, results = _fills(db, account)
     found["held"] = [item | {"sells_by": _sells_by(item, days) if days and item["symbol"] in ETFS else None} for item in held]
     sent, why = _orders(db, account, "receipts" in tables)
+    tried = {(ticket := json.loads(order["payload"]))["symbol"]: ticket["side"] == "sell" and not order["filled"] and order["state"] in {"terminal", "resolved_absent"} for order in sent}
+    for item in found["held"]:  # Whether the last order was a sale that failed.
+        item["unsold"] = tried.get(item["symbol"], False)
     counted = _counted(order for order in sent if began <= order["submitted_at"] < ended)
     found |= {"last_order_at": sent[-1]["submitted_at"] if sent else None, "used": {"orders": len(counted), "traded": sum(counted)},
               "orders": [_told(order, results, why) for order in sent if shown_since(found) <= order["submitted_at"] < ended]}
@@ -254,7 +267,7 @@ def _read_account(db: sqlite3.Connection, found: dict, night: bool | None) -> No
         found["night_order"] = {
             "side": waiting.side, "symbol": waiting.symbol, "shares": waiting.rest, "price": waiting.limit_price, "at": _utc(waiting.submitted_at),
             # GRANDE ends it after its minute. If it cannot, Robinhood does at the end of the trading day.
-            "asked": waiting.asks > 0, "waits_until": _utc(waiting.submitted_at + NIGHT_ORDER_LIFE), "until": _utc(waiting.until)}
+            "asked": waiting.asked_at and _utc(waiting.asked_at), "waits_until": _utc(waiting.submitted_at + NIGHT_ORDER_LIFE), "until": _utc(waiting.until)}
 
 
 def read_day(directory: Path, night: bool | None = None) -> dict:
@@ -296,7 +309,11 @@ def used_between(directory: Path, since: datetime, until: datetime) -> tuple[int
 
 
 def filled_orders(directory: Path, since: datetime, until: datetime) -> list[dict]:
-    """What was really bought and sold in this time, the oldest first. Before it comes the last purchase of whatever was held when it began."""
+    """What was really bought and sold in this time, the oldest first. Before it comes the last purchase of whatever was held when it began.
+
+    A purchase often takes several orders. Those of one kind that follow each other within ten minutes are one here, with the time of the first,
+    as in the list of the app (`grouped` in state.js), so that both count alike.
+    """
     began, ended = _utc(since), _utc(until)
     with open_records(directory) as db:
         tables, state = _reviewed(db)
@@ -304,7 +321,15 @@ def filled_orders(directory: Path, since: datetime, until: datetime) -> list[dic
             return []
         account = state["account"]
         sent, held, results = _orders(db, account, False)[0], _fills(db, account, began)[0], _fills(db, account)[1]
-    filled = [order for order in sent if order["filled"]]
-    bought = {ticket["symbol"]: order for order in filled if order["submitted_at"] < began and (ticket := json.loads(order["payload"]))["side"] == "buy"}
-    return [*(_told(bought[item["symbol"]], results, {}) | {"dollars": item["cost"]} for item in held if item["cost"] > RESIDUE_USD and item["symbol"] in bought),
-            *(_told(order, results, {}) for order in filled if began <= order["submitted_at"] < ended)]
+    found, before, last = [], None, None
+    for order in (_told(order, results, {}) for order in sent):
+        at, kind = datetime.fromisoformat(order["at"]), (order["symbol"], order["side"], bool(order["quantity"]))
+        if kind == before and at - last <= timedelta(minutes=10):
+            found[-1]["dollars"] += order["dollars"]
+        else:
+            found.append({key: order[key] for key in ("at", "symbol", "side", "dollars", "quantity")})
+        before, last = kind, at
+    filled = [order for order in found if order.pop("quantity")]
+    bought = {order["symbol"]: order for order in filled if order["at"] < began and order["side"] == "buy"}
+    return [*(bought[item["symbol"]] | {"dollars": item["cost"]} for item in held if item["cost"] > RESIDUE_USD and item["symbol"] in bought),
+            *(order for order in filled if began <= order["at"] < ended)]

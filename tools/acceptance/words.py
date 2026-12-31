@@ -64,9 +64,9 @@ STRAY = "Robinhood lists an open order that is not in GRANDE's records (TQQQ buy
 NEARLY = {"used": {"orders": 8, "traded": 360}, "limits": {"max_orders": 10, "max_order_usd": 50, "max_daily_notional_usd": 400}}
 
 
-def _day(*held, night=False, **more) -> dict:
+def _day(*held, night=False, unsold=False, **more) -> dict:
     """The records of a day: symbols that are held, with a star when a night order bought them."""
-    return {"account": None, "held": [{"symbol": item.strip("*"), "quantity": (TWO | HELD)[item.strip("*")], "cost": 20.0, "at_night": item.endswith("*")} for item in held],
+    return {"account": None, "held": [{"symbol": item.strip("*"), "quantity": (TWO | HELD)[item.strip("*")], "cost": 20.0, "at_night": item.endswith("*"), "unsold": unsold} for item in held],
             "orders": [], "loss": None, "approval": {"starts_at": None, "expires_at": None, "night": night}, "night_order": None, **more}
 
 
@@ -77,7 +77,7 @@ def _at_night(now=NIGHT, code="NO_TICKET", *reasons, held=None, phase="Running",
 
 def _waiting(asked=False) -> dict:
     """An order of 9:59:30 PM; at 10 PM half of its minute is over."""
-    return {"side": "buy", "symbol": "SQQQ", "shares": 4.0, "price": 20.01, "at": _at("12-28 21:59:30").isoformat(), "asked": asked,
+    return {"side": "buy", "symbol": "SQQQ", "shares": 4.0, "price": 20.01, "at": _at("12-28 21:59:30").isoformat(), "asked": _at("12-28 21:59:55").isoformat() if asked else None,
             "waits_until": _at("12-28 22:00:30").isoformat(), "until": _at("12-29 20:00").isoformat()}
 
 
@@ -198,6 +198,9 @@ BARS = (
     ("interrupted", NOON, {**AWAY, **LEFT, "absent": True}, {"last": LAST | {"last_cycle": {"at": _at("12-28 12:40").isoformat()}}}, "triangle | Live, interrupted | Last check {12-28 12:40}"),
     ("interrupted, after a restart of the phone", NOON, {**AWAY, **LEFT, "absent": True}, {"day": _day("TQQQ", checks=[{"from": _at("12-28 10:00").isoformat(),
      "to": _at("12-28 12:41").isoformat(), "count": 9, "status": "NO_TICKET", "said": ""}])}, "triangle | Live, interrupted | Last check {12-28 12:41}"),
+    # The engine tells the second at which it sells. Whole minutes would name another time at every second check.
+    *((f"a sale without a signal, checked {second} seconds later", NOON, live("HOLDING_WITHOUT_DATA", f"TQQQ: {5 + second // 30} of 90 minutes", held=HELD, cover={"rule_state": "collecting"}, without=lacks(5, "signal"),
+       outlook={"sells_by": {"TQQQ": _at("12-28 14:14:45").isoformat()}}), {}, "sun | Live, holds TQQQ | Sells by {12-28 14:14:45}") for second in (0, 30)),
     ("interrupted two weeks ago", NOON, {**AWAY, **LEFT, "absent": True}, {"last": LAST | {"last_cycle": {"at": _at("12-14 15:58").isoformat()}}},
      "triangle | Live, interrupted | Last check {12-14 15:58}"),
     ("the engine does not answer", NOON, {**AWAY, **LEFT}, {"last": LAST, "seen": _at("12-28 12:41")}, "question | May still trade | No answer since {12-28 12:41}"),
@@ -242,6 +245,9 @@ TROUBLES = (
     ("records", NOON, {**AWAY, "control_record": "unavailable", "recorded_running": None, "absent": True}, {}, "Records unreadable | Check Robinhood.",
      "question | Records unreadable | Check Robinhood", "unknown"),
     ("interrupted", NOON, {**AWAY, **LEFT, "absent": True}, {"last": live()}, "Nobody is watching | 0.3282 TQQQ still held.", "triangle | Live, interrupted | Last check {12-28 12:50}", "gone"),
+    # Resume is what helps, also while an order has no answer.
+    ("interrupted", NOON, {**AWAY, **LEFT, "absent": True, "order_unresolved": True}, {"last": live()}, "Nobody is watching | 0.3282 TQQQ still held.",
+     "triangle | Live, interrupted | Last check {12-28 12:50}", "gone"),
     ("left", NOON, {**READY, **LEFT}, {"day": DAY}, "Nobody is watching | 0.3282 TQQQ still held. GRANDE does not sell it now.", None, "gone"),
     ("ended", NOON, {**READY, **LEFT, "phase": "Error", "error": "The approved time window has ended; review again"}, {}, "Approved time is over | Nobody manages 0.3282 TQQQ.", None, "gone"),
     ("ended", NOON, {**READY, **LEFT, "phase": "Recovery blocked", "error": "x"}, {}, "Could not continue | Nobody manages 0.3282 TQQQ.", None, "gone"),
@@ -259,6 +265,13 @@ TROUBLES = (
      None, "gone"),
     ("night", NOON, {**READY, "order_unresolved": True, "order_open": True, "night_order": {"text": "buy 4 SQQQ at $20.01", "until": _at("12-28 12:55").isoformat()}}, {},
      "An order may still be open | Until {12-28 12:55}. Cancel it in the Robinhood app.", None, "gone"),
+    # After STOP the engine still looks for an order, and asks for the end of one by night. Only what lasts goes to the owner.
+    ("looking", NOON, {**READY, "order_unresolved": True, "order_look": "SETTLING"}, {}, "Checking the last order | ", None, "gone"),
+    ("looking", NIGHT, {**READY, "order_unresolved": True, "order_open": True, "order_look": "WAITING_ON_ORDER", "night_order": {"text": "buy 4 SQQQ at $20.01",
+     "until": _at("12-29 20:00").isoformat(), "asked": _at("12-28 21:59:55").isoformat()}}, {}, "Cancelling the night order | ", None, "gone"),
+    ("night", _at("12-28 22:05"), {**READY, "order_unresolved": True, "order_open": True, "order_look": "WAITING_ON_ORDER", "night_order": {"text": "buy 4 SQQQ at $20.01",
+     "until": _at("12-28 22:30").isoformat(), "asked": _at("12-28 21:59:55").isoformat()}}, {}, "An order may still be open | Until {12-28 22:30}. Cancel it in the Robinhood app.", None, "gone"),
+    ("asked", NOON, {**READY, "order_unresolved": True, "order_look": "WAITING_FOR_YES"}, {}, "One order waits for your yes | Refuse the request in the Robinhood app.", None, "gone"),
     ("elsewhere", NOON, live(held=HELD) | {"held": ["1.000000 SQQQ"], "order_unresolved": True, "order_open": True, "night_order": {"text": "buy 4 SQQQ at $20.01",
      "until": _at("12-28 12:55").isoformat()}}, {}, "Left in another account | 1 SQQQ still held. An order may still be open until {12-28 12:55}.", "sun | Live, holds TQQQ | Checked {12-28 12:50}", "warm"),
     ("elsewhere", NOON, live() | {"order_unresolved": True}, {}, "Left in another account | One order has no answer.", "half | Live, watching | Checked {12-28 12:50}", "point"),
@@ -269,12 +282,22 @@ TROUBLES = (
      "Night order still open | Cancel it in the Robinhood app.", "triangle | Live, order open | Since {12-28 21:59:30}", "veiled"),
     ("open", NOON, live("WAITING_ON_ORDER", held=HELD, order={"at": _at("12-28 12:41").isoformat(), "text": "buy SQQQ, $10.00"}), {},
      "Order still open | It holds back all others, even a sale.", "triangle | Live, order open | Since {12-28 12:41}", "veiled"),
+    ("unlisted", NOON, live("SETTLING", "ORDER_NOT_LISTED", order={"at": _at("12-28 12:39").isoformat(), "text": "buy SQQQ, $10.00"}), {},
+     "Last order not listed | If it is open in the Robinhood app, cancel it there.", "triangle | Live, checking an order | Sent {12-28 12:39}", "veiled"),
+    ("unsold", NIGHT, _at_night(held=HELD), {"day": _day("TQQQ", night=True, unsold=True)}, "TQQQ could not be sold | It rests until {12-29 09:30}.",
+     "triangle | Live, TQQQ not sold | Rests until {12-29 09:30}", "warm"),
+    ("unsold", NIGHT, live(held=HELD, phase="Waiting for market"), {"day": _day("TQQQ", unsold=True, approval={"starts_at": None, "expires_at": _at("12-29 08:00").isoformat(), "night": False})},
+     "TQQQ could not be sold | The approval ends {12-29 08:00}, before the next try.", "triangle | Live, TQQQ not sold | Approval ends {12-29 08:00}", "none"),
+    ("unsold", WEEKEND, _at_night(WEEKEND, held=HELD, phase="Waiting for market"), {"day": _day("TQQQ*", night=True, unsold=True)}, "TQQQ could not be sold | It rests until {12-27 20:00}.",
+     "triangle | Live, TQQQ not sold | Rests until {12-27 20:00}", "none"),
     ("approve", NOON, live("WAITING_ON_ORDER", "TQQQ buy is pending_approval"), {}, "Order needs your yes | Say yes in the Robinhood app.",
      "triangle | Live, needs your yes | In the Robinhood app", "veiled"),
     ("approve", NOON, live("WAITING_FOR_YES", "TQQQ sell", held=HELD), {}, "Robinhood wants your yes | Answer in the Robinhood app. Until then 0.3282 TQQQ cannot be sold.",
      "triangle | Live, needs your yes | In the Robinhood app", "veiled"),
     ("failing", NOON, live("WAITING_TO_RETRY", "x", failed=failed(3)), {}, "Robinhood takes no orders | Not enough buying power.",
      f"triangle | Live, orders fail | Next try {clock(NOW + timedelta(minutes=5))}", "point"),
+    ("failing", _at("12-28 15:57"), live("WAITING_TO_RETRY", "x", failed=failed(3) | {"again": {"TQQQ": _at("12-28 16:01").isoformat()}}, at=_at("12-28 15:57").isoformat()), {},
+     "Robinhood takes no orders | Not enough buying power.", "triangle | Live, orders fail | Checked {12-28 15:57}", "point"),
     ("approvals", NOON, live(held=HELD) | {"approvals_required": True}, {}, "Robinhood asks you | About each order.", "sun | Live, holds TQQQ | Checked {12-28 12:50}", "warm"),
     ("approvals", NOON, {**READY, "approvals_required": True}, {}, "Robinhood asks you | About each order.", None, "none"),
     ("sell", NOON, live("WAITING_ON_DATA", held=HELD, without=lacks(5, "TQQQ")), {}, "Cannot sell | No usable price for 0.3282 TQQQ.", "triangle | Live, cannot sell | TQQQ, no price", "veiled"),
@@ -343,6 +366,14 @@ SAID = (
     ("Resume before the first question", WEEKEND, {**LAST, "phase": "Waiting for Robinhood", "last_cycle": {}}, {}, "ring | Live, starting | Takes up to 3 minutes", "Starting | The first check is running"),
     ("one share costs more than the limit", NOON, live("RISK_BLOCKED", "ONE_SHARE_OVER_LIMIT"), {}, "half | Live, watching | Checked {12-28 12:50}",
      "Watching | One share costs more than your limit"),
+    # The night sells what the night bought, and goes on trying after a sale that nobody took.
+    ("a sale of the night that nobody took", NIGHT, _at_night(held=HELD), {"day": _day("TQQQ*", night=True, unsold=True)}, "moon | Live, holds TQQQ | Checked {12-28 22:00}", "$20.00 | put into 0.3282 TQQQ"),
+    # The minutes until the owner is asked to cancel count from GRANDE's own first request, not from when the order went out.
+    ("a night order that was found late", LATE, live(phase="Waiting for market"), {"day": _day(night_order=_waiting(asked=True) | {"at": _at("12-28 21:30").isoformat()})},
+     "moon | Live, buying SQQQ | Order is being cancelled", "Market closed | Opens {12-29 09:30}"),
+    # What is said of a last order is said by the bar, too, although the records know the order by now.
+    ("a night order with a number that is not listed yet", NIGHT, _at_night(NIGHT, "SETTLING", "SQQQ buy", **AWAITED), {"day": _day(night=True, night_order=_waiting(), orders=[_listed("open")])},
+     "ring | Live, checking an order | Sent {12-28 21:59:30}", "Checking the last order | Nothing else is sent meanwhile"),
     ("a night order that a session of the day ends", LATE, live(phase="Waiting for market"), {"day": _day(night_order=_waiting(asked=True))},
      "moon | Live, buying SQQQ | Order is being cancelled", "Market closed | Opens {12-29 09:30}"),
 )
@@ -414,6 +445,17 @@ def _last_sales() -> None:
                                        ("11-04 22:00", True, "11-05 09:30"), ("11-06 17:00", True, "11-09 09:30")):
         found = day_records._sells_by({"opened_at": _at(opened).astimezone(UTC).isoformat(), "at_night": at_night}, 2)
         require(instant(found) == _at(expected), f"What was bought at {opened} is sold by {found}, not by {expected}")
+
+
+def _unsettled() -> None:
+    """Nobody can say that nothing is held while the end of an order is not known. An order in another account changes nothing here."""
+    for status, known, line in (
+            (live(), {"day": _day()}, "Nothing held"), (live("SETTLING"), {"day": _day(orders=[_listed("unknown")])}, "One order is still open"),
+            ({**READY, "order_unresolved": True, "order_look": "SETTLING"}, {"day": _day()}, "Holdings not known"), ({**READY, "order_unresolved": True}, {"day": _day()}, "Holdings not known"),
+            (live() | {"order_unresolved": True}, {"day": _day()}, "Nothing held"), (live(held=HELD), {"day": _day("TQQQ", orders=[_listed("open")])}, "0.3282 TQQQ held"),
+            ({**READY, "held": None}, {"unread": "fixture"}, "Holdings not known")):
+        require((found := _told(status, known, NOON)["holding"]) == line, f"What is held is told as {found!r} instead of {line!r}")
+    require(why(["TQQQ buy is partially_filled"]) == "TQQQ buy is partly filled", "A part of an order is told in Robinhood's own word")
 
 
 def _hours() -> None:
@@ -625,6 +667,7 @@ async def check_words(directory: Path) -> None:
     _states()
     _doubts()
     _last_sales()
+    _unsettled()
     _hours()
     _earlier(directory / "earlier")
     clock = [NOW]

@@ -78,6 +78,7 @@ QPushButton#primary:hover { background: $quiet; border-color: $quiet; }
 QPushButton#primary:focus { border-color: $gold; }
 QPushButton#primary:disabled { background: transparent; color: $faint; border-color: $line; }
 QPushButton#stopAgent { background: $stop; color: #ffffff; border: none; border-radius: 9px; padding: 0; margin: 0; min-width: 78px; min-height: 78px; font-family: $bold; font-size: ${seal}px; }
+QDialog#popup QPushButton#stopAgent { min-width: ${grown_seal}px; min-height: ${grown_seal}px; font-size: 20px; }
 QPushButton#stopAgent:hover, QPushButton#stopAgent:pressed { background: #8f1720; }
 QPushButton#stopAgent:disabled { background: $line; color: $quiet; }
 
@@ -138,6 +139,7 @@ QLabel#value { font-family: $light; font-size: 56px; }
 QLabel#result, QLabel#hero { font-size: 18px; }
 QLabel#small, QLabel#settingsDescription { color: $soft; }
 QLabel#strong, QLabel#mark { font-family: $bold; }
+QLabel:disabled, QLabel#small:disabled, QLabel#strong:disabled { color: $edge; }
 QLabel#note { background: $ink; color: $ground; border-radius: 8px; padding: 10px 16px; }
 QFrame#card { background: $card; border-radius: 16px; }
 QFrame#trouble { background: $card; border: 1px solid $fill; border-radius: 16px; }
@@ -186,7 +188,7 @@ def _sheet(template, names):
 
 def stylesheet(theme):
     """The one stylesheet in the colours of a theme."""
-    return _sheet(STYLESHEET, COLORS[theme] | {"seal": min(25, round(20 * text_scale()))})  # STOP must fit its seal.
+    return _sheet(STYLESHEET, COLORS[theme] | {"seal": min(25, round(20 * text_scale())), "grown_seal": grown(78)})  # STOP must fit its seal.
 
 
 def page_sheet(theme):

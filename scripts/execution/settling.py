@@ -19,6 +19,7 @@ from grande_alpha.broker.base import (
 )
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.domain.order_models import BrokerOrder
+from grande_alpha.domain.policy import market_stretch, session_bounds
 from grande_alpha.execution.equity_execution import without_cash_funds
 from grande_alpha.execution.equity_ledger import TicketDiffers, for_the_night, other_terms
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
@@ -39,7 +40,7 @@ CLOCK_SKEW = timedelta(minutes=5)
 CREATED_BEFORE, CREATED_AFTER = timedelta(minutes=1), timedelta(minutes=2)
 UNCLEAR_FOR = timedelta(minutes=10)  # Then only the owner can say what the signs mean.
 LATE_FILL = timedelta(hours=1)  # For so long, shares that appear may be those of an order that seemed absent.
-# Minutes until the next order of that side, after the first, the second and every further failure in a row.
+# Minutes until the next order of that side, after the first, the second and every further one in a row that failed or that nobody took.
 FAILURE_WAITS = {"buy": (5, 15, 60), "sell": (1, 2, 5)}
 FAILURES_COUNT = timedelta(hours=12)  # A failure of an earlier session day says nothing about today.
 HINT = ". Choose Resolve the order"
@@ -51,6 +52,15 @@ APPROVAL_DOUBTS = {
 }
 
 
+class OrderUnclear(LocalBrokerError):
+    """The signs have contradicted each other for too long, and only the owner can say what they mean."""
+
+
+def failure_wait(side: str, count: int) -> timedelta:
+    waits = FAILURE_WAITS[side]
+    return timedelta(minutes=waits[min(count, len(waits)) - 1])
+
+
 @dataclass(frozen=True)
 class Look:
     """What one complete look at the broker shows of a ticket."""
@@ -59,6 +69,7 @@ class Look:
     approval: str = ""  # The state of the request for the owner's yes that fits it, or "unreadable".
     approval_id: str = ""
     reasons: tuple[str, ...] = ()  # Every other sign that the order may exist.
+    filling: bool = False  # The only such sign is that shares of just this ticket are held, or gone. The list may only be late.
     offered: BrokerOrder | None = None  # Only the owner can say whether it is this ticket.
     orders: int = 0
     positions: int = 0
@@ -82,6 +93,11 @@ def _fits(ticket: dict, order: BrokerOrder) -> bool:
 def listing_age(ticket: dict) -> timedelta:
     """How long after its sending an order may still be missing in Robinhood's list although it arrived."""
     return REFUSED_AGE if ticket["refused"] else NIGHT_AGE if for_the_night(ticket) else MINIMUM_AGE
+
+
+def agent_made(order: BrokerOrder) -> bool:
+    """Whether Robinhood says that an agent placed it, such as GRANDE on any device. The owner's own orders are none of these."""
+    return order.raw.get("agent_initiated") is True or order.raw.get("placed_agent") == "agentic"
 
 
 def named(ticket: dict, order: BrokerOrder, known: dict[str, str]) -> bool:
@@ -108,7 +124,7 @@ def own_order(ticket: dict, orders: list[BrokerOrder], ledger, account: str) -> 
     # Named or not, an order over another amount is not the one that was sent.
     fitting = [order for order in ours or free if _fits(ticket, order) and (ours or (
         str(order.raw.get("ref_id")) not in known
-        and (order.raw.get("agent_initiated") is True or order.raw.get("placed_agent") == "agentic")
+        and agent_made(order)
         and order.created_at is not None and sent - CREATED_BEFORE <= order.created_at <= sent + CREATED_AFTER))]
     return fitting[0] if len(fitting) == 1 and len(ours) <= 1 else None
 
@@ -135,6 +151,16 @@ def _differing(recorded: dict[str, float], positions: list) -> list[str]:
     actual = {position.symbol: position.quantity for position in without_cash_funds(positions, recorded)}
     return [symbol for symbol in sorted(set(recorded) | set(actual))
             if not math.isclose(recorded.get(symbol, 0), actual.get(symbol, 0), abs_tol=1e-8, rel_tol=1e-8)]
+
+
+def _filled(ticket: dict, positions: list, ledger, account: str) -> float:
+    """How many shares of this ticket the holdings show as traded beyond the records, if they differ in nothing else."""
+    recorded, symbol = ledger.inventory(account), ticket["symbol"]
+    if _differing(recorded, positions) != [symbol] or len({position.symbol for position in positions}) != len(positions):
+        return 0.0
+    shares = next((position.quantity for position in positions if position.symbol == symbol), 0.0) - recorded.get(symbol, 0)
+    shares *= 1 if ticket["side"] == "buy" else -1
+    return shares if shares > 0 and (ticket["quantity"] is None or shares <= ticket["quantity"] + 1e-8) else 0.0
 
 
 def presence_evidence(ticket: dict, orders: list, positions: list, ledger, account: str) -> list[str]:
@@ -197,7 +223,8 @@ async def look(broker, ledger, ticket: dict, account: str) -> Look:
         return Look(own=own, orders=len(orders))
     positions = await read_with_backoff(lambda: broker.get_positions(account))
     approval, approval_id = await _approval(broker, ticket, account)
-    return Look(None, approval, approval_id, tuple(presence_evidence(ticket, orders, positions, ledger, account)),
+    reasons = tuple(presence_evidence(ticket, orders, positions, ledger, account))
+    return Look(None, approval, approval_id, reasons, len(reasons) == 1 and _filled(ticket, positions, ledger, account) > 0,
                 # While a request waits, another order could still follow the one that fits.
                 None if approval == "pending" else offered_order(ticket, orders, positions, ledger, account), len(orders), len(positions))
 
@@ -211,6 +238,7 @@ class Settling:
         self._absent = self._unclear = None  # Since when every look has shown it so.
         self._held: datetime | None = None  # When its request last waited for the owner: until then nothing had gone out.
         self._waits = False  # It waited when Robinhood's approvals were last read.
+        self._unlisted: datetime | None = None  # Since when Robinhood's list has lacked an order that it had taken.
         self.found: dict[str, str] | None = None  # The last order that a look has found, for the status.
 
     async def step(self) -> dict | None:
@@ -231,8 +259,9 @@ class Settling:
                 raise  # An outage. It ends by itself.
             found = Look(approval="unreadable", reasons=(str(error),))  # An answer came, and the next one may be whole.
         if found.own is not None and self._bind(ref, found.own):
-            amount = f"about ${ticket['dollar_amount']:,.2f}" if ticket["dollar_amount"] is not None else f"{ticket['quantity']:g} shares"
-            self.found = {"ref": ref, "text": f"{ticket['side']} {ticket['symbol']}, {amount}", "at": ticket["submitted_at"]}
+            quantity = ticket["quantity"]
+            amount = f"about ${ticket['dollar_amount']:,.2f}" if quantity is None else f"{quantity:g} share{'s' * (quantity != 1)}"
+            self.found = {"ref": ref, "text": f"{ticket['side']} {ticket['symbol']}, {amount}"}
             return None
         if found.approval != "unreadable":
             self._waits = found.approval == "pending"
@@ -244,6 +273,7 @@ class Settling:
             self.ledger.note_unanswered(ref, refused=0)
             self._absent, self._unclear, self._held = None, None, asked
             return self._told("WAITING_FOR_YES", ticket)
+        out_for = asked - self.out_since(ticket)
         reasons = list(found.reasons)
         if found.own is not None:
             reasons.append("The listed order does not match the ticket")
@@ -251,40 +281,81 @@ class Settling:
             reasons.append(doubt)
         if reasons:
             self._absent, self._unclear = None, self._unclear or asked
-            if asked - self._unclear < UNCLEAR_FOR:  # A list that cannot be read does not end the wait for the owner.
+            if asked - self._unclear < UNCLEAR_FOR or found.filling and out_for < listing_age(ticket):
+                # A list that cannot be read does not end the wait for the owner.
                 return self._told("WAITING_FOR_YES" if self._waits else "SETTLING", ticket)
             self.ledger.note_unanswered(ref, unclear=1)
-            raise LocalBrokerError(f"Order to {ticket['side']} {ticket['symbol']}: {reasons[0]}{HINT}")
+            raise OrderUnclear(f"Order to {ticket['side']} {ticket['symbol']}: {reasons[0]}{HINT}")
         self._unclear = None
         # Declined, it never went to the market, so no list can still be late with it.
         age = MINIMUM_AGE if found.approval in {"declined", "expired"} else listing_age(ticket)
-        out_for = asked - self.out_since(ref, datetime.fromisoformat(ticket["submitted_at"]))
         pause = min(age, MINIMUM_AGE)
         if self._absent is None:
             if out_for >= pause:
                 self._absent = asked
         elif asked - self._absent >= pause and out_for >= age:
-            with self.audit.transaction():
-                self.ledger.resolve_absent(self.account, ref, failed_at=utc_now())
-                self.audit.receipt("mixed_order_absent", "An order without an answer never reached Robinhood",
-                                   {"ref": ref, "orders_checked": found.orders, "positions_checked": found.positions}, "warning")
+            self._record_absent(ref, found.orders, found.positions)
             return None
         return self._told("SETTLING", ticket)
 
-    def out_since(self, ref: str, submitted_at: datetime) -> datetime:
-        """From when on an order could be at the market: since it was sent, or since it last waited for the owner's yes."""
-        return self._held if ref == self._ref and self._held else submitted_at
+    def out_since(self, ticket: dict) -> datetime:
+        """From when on the order of the last look could be at the market: since it was sent, or since it last waited for the owner's yes."""
+        return self._held if ticket["ref"] == self._ref and self._held else datetime.fromisoformat(ticket["submitted_at"])
+
+    def _record_absent(self, ref: str, orders: int, positions: int) -> None:
+        with self.audit.transaction():
+            self.ledger.resolve_absent(self.account, ref, failed_at=utc_now())
+            self.audit.receipt("mixed_order_absent", "Neither Robinhood's list nor the holdings show an order that was sent",
+                               {"ref": ref, "orders_checked": orders, "positions_checked": positions}, "warning")
+
+    async def unlisted(self, orders: list[BrokerOrder]) -> dict | None:
+        """What the status says while Robinhood's list lacks an order that it had taken, or still calls one open that has ended.
+        None: there is none such.
+
+        The missing one is ours, so the holdings can tell its fill, too: just its shares, at what they should have cost. Of one that
+        they do not show nobody knows the end before its trading day is over. After ten minutes the owner is told, and nothing else
+        goes out meanwhile.
+        """
+        ticket, bound = next(iter(self.ledger.unresolved_tickets(self.account, ("open",))), None), self.ledger.bound_order_ids(self.account)
+        if ticket is not None and any(order.order_id == ticket["order_id"] for order in orders):
+            ticket = None
+        if ticket is None and not any(order.order_id in bound and not order_is_terminal(order) for order in orders):
+            self._unlisted = None
+            return None
+        now = utc_now()
+        self._unlisted = self._unlisted or now
+        told = {"status": "SETTLING", "submitted": False, "reasons": ["ORDER_NOT_LISTED"] if now - self._unlisted >= UNCLEAR_FOR else []}
+        if ticket is None or now - self._unlisted < MINIMUM_AGE:
+            return told
+        positions = await read_with_backoff(lambda: self.broker.get_positions(self.account))
+        ends_at = session_bounds(datetime.fromisoformat(ticket["submitted_at"]), ticket["market_hours"])[1]
+        if now >= ends_at + LATE_FILL and not _differing(self.ledger.inventory(self.account), positions):  # It can fill no more.
+            self._record_absent(ticket["ref"], len(orders), len(positions))
+            self._unlisted = None
+            return None
+        shares = _filled(ticket, positions, self.ledger, self.account)
+        paid = next((position.average_price for position in positions if position.symbol == ticket["symbol"]), None) or 0.0
+        if not shares or not (math.isclose(shares, ticket["quantity"], abs_tol=1e-8) if ticket["quantity"] is not None
+                              else math.isclose(shares * paid, ticket["dollar_amount"], rel_tol=2e-2)):
+            return told
+        with self.audit.transaction():
+            self.ledger.record_unlisted_fill(self.account, ticket["ref"], shares, seen_at=now)
+            self.audit.receipt("mixed_order_held", "The holdings show the fill of an order that Robinhood took and does not list",
+                               {"ref": ticket["ref"], "quantity": shares}, "warning")
+        self._unlisted = None
+        return None
 
     def failures(self) -> dict | None:
         """How many orders in a row Robinhood did not take, why not the last one, and when the next may go out: "buy", or the symbol to sell.
 
         What keeps one purchase away, such as too little cash, does so with every other. One sale never holds back that of another symbol.
+        The night trades on another way than the day, so its failures say nothing about the day, nor the reverse.
         """
-        failed = self.ledger.failures(self.account, utc_now() - FAILURES_COUNT)
+        failed = self.ledger.failures(self.account, market_stretch(utc_now(), True)[0].starts_at)
         again = {}
         for side, what in {(row["side"], row["symbol"] if row["side"] == "sell" else "buy") for row in failed}:
-            at, waits = [row["at"] for row in failed if what in {row["side"], row["symbol"]} and row["side"] == side], FAILURE_WAITS[side]
-            again[what] = (max(at) + timedelta(minutes=waits[min(len(at), len(waits)) - 1])).isoformat()
+            at = [row["at"] for row in failed if what in {row["side"], row["symbol"]} and row["side"] == side]
+            again[what] = (max(at) + failure_wait(side, len(at))).isoformat()
         return {"count": len(failed), "kind": failed[0]["kind"], "at": failed[0]["at"].isoformat(), "again": again} if failed else None
 
     @staticmethod
@@ -296,7 +367,7 @@ class Settling:
         try:
             with self.audit.transaction():
                 try:
-                    self.ledger.observe(self.account, ref, order, observed_at=utc_now(), ours=True)
+                    self.ledger.observe(self.account, ref, order, observed_at=utc_now(), ours=True, waited=self._held)
                 except TicketDiffers as error:  # Its number is recorded, and must stay so, for it to be cancelled.
                     differs = error
                 self.audit.receipt("mixed_order_found", "An order without an answer was found at Robinhood", {"ref": ref}, "warning")

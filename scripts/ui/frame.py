@@ -200,7 +200,7 @@ class Frame(QWidget):
         self.scrim.hide()
         self.pane.chosen.connect(self.show_page)
         self.bar.lines.clicked.connect(lambda: open_details())
-        self.shown, self._below, self._opened = "", "", False
+        self.shown, self._below, self._opened = "", [], False
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setAccessibleName("GRANDE Alpha")
 
@@ -210,14 +210,16 @@ class Frame(QWidget):
         self.stack.addWidget(page)
         page.lead.clicked.connect(self._lead)
 
-    def show_page(self, name: str) -> None:
-        """Show a page. One that is no place lies below the place from which it was opened."""
+    def show_page(self, name: str, *, over: bool = False) -> None:
+        """Show a page. One that is no place lies below the place from which it was opened, or with `over` below the page that is shown now."""
         left = self.pages[self.shown] if self.shown not in ("", name) else None
         if name in PLACES:
             self.pane.places[name].setChecked(True)
-            self._below = ""
+            self._below = []
+        elif over:
+            self._below.append(self.shown)
         elif self.shown in PLACES:
-            self._below = self.shown
+            self._below = [self.shown]
         self.shown, self._opened = name, False
         self.stack.setCurrentWidget(self.pages[name])  # Before the pane goes: the focus that it had needs a page to go to.
         self.arrange()
@@ -229,7 +231,8 @@ class Frame(QWidget):
         if self._opened:
             self.close_pane()
         elif self._below:
-            self.show_page(self._below)
+            self.show_page(self._below.pop())
+            self.pages[self.shown].go_on()
 
     def _lead(self) -> None:
         if self._below:
@@ -267,7 +270,7 @@ class Frame(QWidget):
         """Tab goes through the pane, the page and the bar, and past a page that an opened pane covers. Qt would put what a page has
         built again behind the bar."""
         page = self.pages[self.shown]
-        parts = [part for place in (self.pane, *(() if self._opened else (page, self.note)), self.bar) for part in place.findChildren(QWidget)
+        parts = [part for part in (*self.pane.findChildren(QWidget), *(() if self._opened else (*page.in_order(), *self.note.findChildren(QWidget))), *self.bar.findChildren(QWidget))
                  if part.focusPolicy() & Qt.FocusPolicy.TabFocus and part.isVisibleTo(self) and part.isEnabled()]
         if not parts:  # Between two pages there may be none for a moment.
             return False
@@ -275,8 +278,7 @@ class Frame(QWidget):
         at = parts.index(chosen) if chosen in parts else -1 if forward else 0
         part = parts[(at + (1 if forward else -1)) % len(parts)]
         part.setFocus(Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason)
-        if page.area is not None and page.area.isAncestorOf(part):
-            page.area.ensureWidgetVisible(part)
+        page.reveal(part)
         return True
 
     def _narrow(self) -> bool:

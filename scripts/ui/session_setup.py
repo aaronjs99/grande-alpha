@@ -89,24 +89,30 @@ class SessionSetup:
         self.strategy_page.begin(rule, use, word, document=document, saved=saved, **more)
         self.frame.show_page("strategy")
 
-    def open_practice_strategy(self, row: RuleRow | None = None, asker: QWidget | None = None) -> None:
-        """The strategy for the play money, or for another `row` such as that of the comparison."""
+    def open_practice_strategy(self, row: RuleRow | None = None, asker: QWidget | None = None, *, over: bool = False) -> None:
+        """The strategy for the play money, or for another `row` such as that of the comparison. With `over` the way back leads to the page
+        that is shown, as it is, and Done to Practice."""
         self._play_row = row or self.paper_strategy
         self._follow_strategy()
-        self.play_strategy_page.begin(self._play_row.profile, self._play_row.set_profile, "Done", empty=self._play_row.empty, asker=asker)
-        self.frame.show_page("play strategy")
+        self.play_strategy_page.begin(self._play_row.profile, self._play_row.set_profile, "Done", empty=self._play_row.empty, asker=asker,
+                                      leads_to="practice" if over else "")
+        self.frame.show_page("play strategy", over=over)
 
     def _follow_strategy(self) -> None:
         """Tell both pages what the engine does. A session keeps the rule that was approved, and the play money the one with which it began."""
         status, live = self._status, may_trade(self._status, self._last_worker_status)
         rule = self.strategy_words()
-        self.strategy_page.follow(running=live, busy=self._terms_fixed(), keeps="" if not live else f"Live keeps {rule}." if status.get("running") is True else f"Approved: {rule}.")
+        self.strategy_page.follow(running=live, busy=self._terms_fixed(), approved=self._approved if live else None,
+                                  keeps="" if not live else "Live keeps what you approved." if not rule else f"Live keeps {rule}." if status.get("running") is True else f"Approved: {rule}.")
         plays = self._play_row is self.paper_strategy and not self.paper_strategy.isEnabled()
         self.play_strategy_page.follow(running=False, busy=False, keeps="It plays with the strategy of its start." if plays else "")
 
     def strategy_words(self) -> str:
-        """The strategy of the limits on screen: "Recent move, 120 min, 0.30%". Before there are any it is the one with which a form begins."""
-        document = self._candidate_document or first_candidate()
+        """The strategy of the limits on screen: "Recent move, 120 min, 0.30%". Before there are any it is the one with which a form begins.
+        While a session may trade it is the one that was approved, or none when that is not known: its setup need not be the one on screen."""
+        document = self._approved if may_trade(self._status, self._last_worker_status) else self._candidate_document or first_candidate()
+        if document is None:
+            return ""
         with suppress(KeyError, TypeError, ValueError):
             return in_words(candidate_strategy(document), least_confidence(document)) if ETFS & set(document["scope"]["allowed_symbols"] or ETFS) else ""
         return CHOOSE

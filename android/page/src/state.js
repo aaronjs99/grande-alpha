@@ -68,13 +68,13 @@ function bar() {
 const REMEDIES = {
   stop: () => button("stop", "STOP again", "stop"), saved: () => REMEDIES.stop(),
   interrupted: kind => setup && (resumable() ? link("home/resume", "Resume", kind) : button("change", "Stop, then approve again", kind)),
-  left: kind => link("limits", "Approve again", kind), ended: kind => REMEDIES.left(kind), unsettled: kind => REMEDIES.left(kind),
+  left: kind => link("limits", "Approve again", kind), ended: kind => REMEDIES.left(kind), unsettled: kind => !wrong("interrupted") && REMEDIES.left(kind),  // To resume is enough.
   order: kind => link("home/resolve", "Resolve the order", kind),
   loss: kind => day?.loss?.paused && !day.loss.today && button("clearPause", "Clear pause", kind),
   restricted: kind => button("battery", "Change", kind), battery: kind => button("battery", "Allow checks", kind),
   alarms: kind => button("notifications", "Turn on alarms", kind),
 };
-for (const key of ["open", "approve", "approvals", "failing", "sell", "remains", "differs", "stray", "night", "cancel", "elsewhere"]) REMEDIES[key] = kind => button("robinhood", "Open Robinhood", kind);
+for (const key of ["open", "unlisted", "asked", "unsold", "approve", "approvals", "failing", "sell", "remains", "differs", "stray", "night", "cancel", "elsewhere"]) REMEDIES[key] = kind => button("robinhood", "Open Robinhood", kind);
 const remedy = (key, kind = "filled") => REMEDIES[key]?.(kind);
 /** The text of a trouble goes on after its words; this is that part as sentences of its own, the first `n` of them. */
 const why = ({ text }, n = Infinity) => sentence(text.replace(/^[. ]+/, "").split(/(?<=[\w)]\.) /).slice(0, n).join(" "));
