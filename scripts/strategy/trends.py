@@ -5,7 +5,7 @@ import statistics
 from collections import deque
 from datetime import datetime
 
-from grande_alpha.domain.market_models import Bar, Regime, Signal
+from grande_alpha.domain.market_models import Bar, Gauge, Regime, Signal
 from grande_alpha.domain.policy import EASTERN, session_bounds
 
 from .base import WAITS, StrategyConfig
@@ -21,13 +21,13 @@ def ema(values: list[float], period: int) -> float:
     return result
 
 
-class _TrendRule:
+class ClosesRule:
     """Needs a number of closes of one session with no hole between them."""
 
     def __init__(self, config: StrategyConfig, required: int, keep: int = 0) -> None:
         config.validate()
         self.config = config
-        self.required = max(config.warmup_bars, required)
+        self.required = required
         self.bars: deque[Bar] = deque(maxlen=max(self.required, keep))
         self.reset()
 
@@ -52,9 +52,9 @@ class _TrendRule:
                       bar.start, ready=False) if missing > 0 else None
 
 
-class MomentumStrategy(_TrendRule):
+class MomentumStrategy(ClosesRule):
     def __init__(self, config: StrategyConfig) -> None:
-        super().__init__(config, max(config.slow_ema + 2, config.momentum_bars + 1), config.slow_ema * 3)
+        super().__init__(config, max(config.warmup_bars, config.slow_ema + 2, config.momentum_bars + 1), config.slow_ema * 3)
 
     def on_bar(self, bar: Bar) -> Signal:
         if warming := self._collect(bar):
@@ -68,16 +68,18 @@ class MomentumStrategy(_TrendRule):
         threshold = self.config.trend_threshold_bps
         regime = (Regime.BULLISH if separation_bps >= threshold and momentum_bps > 0 else
                   Regime.BEARISH if separation_bps <= -threshold and momentum_bps < 0 else Regime.FLAT)
-        return Signal(regime, min(1.0, abs(separation_bps) / max(threshold * 4.0, 1.0)),
+        least, full = threshold / 10_000, max(threshold * 4.0, 1.0)
+        return Signal(regime, min(1.0, abs(separation_bps) / full),
                       f"QQQ EMA separation {separation_bps:+.1f} bps; "
-                      f"{self.config.momentum_bars}-bar momentum {momentum_bps:+.1f} bps", bar.start)
+                      f"{self.config.momentum_bars}-bar momentum {momentum_bps:+.1f} bps", bar.start,
+                      gauge=Gauge(separation_bps / 10_000, fast, slow, (-least, least), least, full / 10_000))
 
 
-class MultiHorizonTrendStrategy(_TrendRule):
+class MultiHorizonTrendStrategy(ClosesRule):
     """Causal trend agreement across three horizons; disagreement means cash."""
 
     def __init__(self, config: StrategyConfig) -> None:
-        super().__init__(config, config.trend_long_bars + 1)
+        super().__init__(config, max(config.warmup_bars, config.trend_long_bars + 1))
 
     def on_bar(self, bar: Bar) -> Signal:
         if warming := self._collect(bar):
@@ -93,7 +95,7 @@ class MultiHorizonTrendStrategy(_TrendRule):
                       "QQQ multi-horizon returns " + "/".join(f"{value:+.1f}" for value in returns_bps) + " bps", bar.start)
 
 
-class CostAwareTrendStrategy(_TrendRule):
+class CostAwareTrendStrategy(ClosesRule):
     """Fixed three-horizon trend rule with an observed cost/noise hurdle.
 
     This hurdle tests past movement, not expected return or a probability of profit.
@@ -101,7 +103,7 @@ class CostAwareTrendStrategy(_TrendRule):
     """
 
     def __init__(self, config: StrategyConfig) -> None:
-        super().__init__(config, config.trend_long_bars + 1)
+        super().__init__(config, max(config.warmup_bars, config.trend_long_bars + 1))
 
     def reset(self) -> None:
         super().reset()

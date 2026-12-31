@@ -12,11 +12,10 @@ from decimal import Decimal
 from grande_alpha.data.earnings import _number
 from grande_alpha.domain.account_models import Account, Portfolio, Position
 from grande_alpha.domain.loss_recovery import validate_recovery
-from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.market_models import Quote
 from grande_alpha.domain.order_models import OrderIntent
-from grande_alpha.domain.policy import EASTERN
-from grande_alpha.strategy.mixed_portfolio import RESIDUE_USD
+from grande_alpha.domain.policy import market_stretch
+from grande_alpha.strategy.mixed_portfolio import ETFS, RESIDUE_USD
 
 # Treasury-bill funds in which the owner may keep idle money beside GRANDE's trades.
 CASH_FUNDS = frozenset({"SGOV", "BIL"})
@@ -30,6 +29,23 @@ def without_cash_funds(positions: list[Position], inventory: dict[str, float]) -
 
 def symbol_valid(symbol) -> bool:
     return isinstance(symbol, str) and re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", symbol) is not None
+
+
+# The only two ways an order goes out: order type, market hours, time in force. At night Robinhood takes whole shares at a fixed
+# price only, and such an order lives until 8 PM New York time.
+DAY_ROUTE = ("market", "regular_hours", "gfd")
+NIGHT_ROUTE = ("limit", "all_day_hours", "gfd")
+
+
+def night_refusal(allowed_symbols, strategy) -> str:
+    """Why a setup with this rule and these symbols cannot trade at night; empty when it can."""
+    if strategy.name == "cash":
+        return "night: the rule Cash buys nothing, so there is nothing to trade at night. Set night to false"
+    if strategy.interval_seconds:
+        return f"night: the rule {strategy.rule.label} needs bars of the regular session. Set night to false, or choose a rule that follows quotes"
+    if not ETFS & set(allowed_symbols):
+        return "night: only TQQQ and SQQQ are traded at night, and neither is allowed. Set night to false, or allow one of them"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -47,9 +63,10 @@ class EquityOrderIntent(OrderIntent):
             raise ValueError("Equity ticket requires a canonical UUID reference") from exc
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
             raise ValueError("Ticket creation time must be timezone-aware")
-        if (self.order_type, self.market_hours, self.time_in_force) != ("market", "regular_hours", "gfd"):
-            raise ValueError("Stock execution v1 supports only regular-hours market/GFD")
-        for value, precision in ((self.dollar_amount, Decimal(".01")), (self.quantity, Decimal(".000001"))):
+        if (self.order_type, self.market_hours, self.time_in_force) not in (DAY_ROUTE, NIGHT_ROUTE):
+            raise ValueError("Only a market order in regular hours, or a limit order for the 24 Hour Market, is supported")
+        # That a limit order has whole shares only is already sure here.
+        for value, precision in ((self.dollar_amount, Decimal(".01")), (self.quantity, Decimal(".000001")), (self.limit_price, Decimal(".01"))):
             if value is not None and Decimal(str(value)) % precision != 0:
                 raise ValueError("Ticket amount would change during broker serialization")
         if self.side == "sell" and self.quantity is None:
@@ -72,6 +89,7 @@ class EquityScope:
     max_orders_per_minute: int = 2
     loss_recovery_delay: int | None = None
     loss_recovery_unit: str = "manual"
+    night: bool = False  # Whether the approval covers the 24 Hour Market outside the regular session.
 
     def validate(self):
         if not isinstance(self.account_number, str) or not self.account_number.strip():
@@ -99,6 +117,8 @@ class EquityScope:
         if type(self.max_orders_per_minute) is not int or self.max_orders_per_minute <= 0:
             raise ValueError("An explicit positive order-rate limit is required")
         validate_recovery(self.loss_recovery_delay, self.loss_recovery_unit)
+        if type(self.night) is not bool:
+            raise ValueError("night: enter true or false")
 
 
 def quote_executable(quote: Quote, scope: EquityScope, now: datetime) -> bool:
@@ -136,11 +156,10 @@ def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Acc
     if (account.account_number != scope.account_number or account.agentic_allowed is not True
             or account.state != "active" or account.account_type.lower() != "cash" or portfolio.currency != "USD"):
         reasons.append("ACCOUNT_OR_CURRENCY_MISMATCH")
-    if intent.symbol not in scope.allowed_symbols:
+    if intent.symbol not in scope.allowed_symbols or intent.night and intent.symbol not in ETFS:
         reasons.append("SYMBOL_OUTSIDE_SCOPE")
-    session = regular_session_times(now.astimezone(EASTERN).date())
-    if session is None or not session[0] <= now.astimezone(EASTERN).time().replace(tzinfo=None) < session[1]:
-        reasons.append("REGULAR_SESSION_CLOSED")
+    if market_stretch(now, scope.night)[0].kind != ("night" if intent.night else "day"):
+        reasons.append("NIGHT_MARKET_CLOSED" if intent.night else "REGULAR_SESSION_CLOSED")
     if not tradable:
         reasons.append("INSTRUMENT_NOT_TRADABLE")
     by_symbol, exposure = {}, 0.0
@@ -165,7 +184,8 @@ def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Acc
         if symbol in by_symbol:
             exposure += by_symbol[symbol].quantity*quote.ask
     quote = quotes[intent.symbol]
-    notional = float(intent.dollar_amount) if intent.dollar_amount is not None else float(intent.quantity)*quote.ask
+    notional = (float(intent.dollar_amount) if intent.dollar_amount is not None
+                else float(intent.quantity)*(intent.limit_price or quote.ask))  # Only an order at night has a price of its own.
     if not math.isfinite(notional) or not math.isfinite(exposure):
         raise ValueError("Risk calculation overflowed")
     if not fractional and (intent.dollar_amount is not None or intent.quantity != int(intent.quantity)):
@@ -179,9 +199,9 @@ def assess_ticket(intent: EquityOrderIntent, scope: EquityScope, *, account: Acc
     if intent.side == "buy":
         if daily_loss_latched:
             reasons.append("DAILY_LOSS_STOP")
-        if exposure+notional > scope.max_exposure_usd:
+        if exposure+notional > scope.max_exposure_usd + 1e-8:
             reasons.append("PORTFOLIO_EXPOSURE_CAP")
-        if notional > min(portfolio.cash, portfolio.buying_power):
+        if notional > min(portfolio.cash, portfolio.buying_power) + 1e-8:
             reasons.append("INSUFFICIENT_SETTLED_BUYING_POWER")
         if any(s not in scope.allowed_symbols and p.quantity > 0 for s, p in by_symbol.items()):
             reasons.append("UNMANAGED_INVENTORY")

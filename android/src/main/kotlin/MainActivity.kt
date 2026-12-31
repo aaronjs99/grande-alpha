@@ -41,6 +41,8 @@ import java.util.concurrent.Executors
 
 private const val ORIGIN = "https://${WebViewAssetLoader.DEFAULT_DOMAIN}"
 private const val PAGE = "$ORIGIN/assets/index.html"
+private const val ROBINHOOD = "com.robinhood.android"
+const val HOME = "home"
 
 /** GRANDE's page, and the answers that only Android knows. */
 class MainActivity : ComponentActivity() {
@@ -77,6 +79,12 @@ class MainActivity : ComponentActivity() {
                 setPadding(60, 300, 60, 60)
             })
         }
+    }
+
+    /** A tap on the lasting notification while the page is open. A new page begins at Home anyway. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(HOME, false)) run("location.hash = '$HOME'")
     }
 
     override fun onResume() {
@@ -164,6 +172,7 @@ class MainActivity : ComponentActivity() {
         "app_bars" -> JSONObject().also { runOnUiThread { darkenIcons(payload.getString("icons") == "dark") } }
         "app_notification_settings" -> JSONObject().also { runOnUiThread(::askForNotifications) }
         "app_send_link" -> JSONObject().also { sendLink(payload.getString("link")) }
+        "app_robinhood" -> JSONObject().put("opened", openRobinhood())
         "app_licences" -> JSONObject().put("text", assets.open("licences.txt").reader().use { it.readText() })
         else -> JSONTokener(Engine.answer(this, operation, payload.toString())).nextValue()
     }
@@ -212,6 +221,7 @@ class MainActivity : ComponentActivity() {
 
     private fun device() = JSONObject()
         .put("starting", !Engine.running)
+        .put("continuing", EngineService.continuing)
         .put("version", packageManager.getPackageInfo(packageName, 0).versionName)
         .put("battery_unrestricted", unrestricted)
         .put("battery_restricted", EngineService.restricted(this))
@@ -243,6 +253,11 @@ class MainActivity : ComponentActivity() {
     private fun sendLink(link: String) = check(open(Intent.createChooser(
         Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "Robinhood sign-in for GRANDE Alpha").putExtra(Intent.EXTRA_TEXT, link),
         null))) { "This phone has nothing to send the link with" }
+
+    // ---- The Robinhood app ----
+
+    /** Its start screen, with nothing handed over. False if it is not installed. */
+    private fun openRobinhood() = packageManager.getLaunchIntentForPackage(ROBINHOOD)?.let(::open) ?: false
 
     companion object {
         private val requests = Executors.newCachedThreadPool()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -42,8 +43,7 @@ async def serve(runtime_data_dir: Path, *, recover_existing: bool = True) -> int
         worker = SessionWorker(control, BrokerSessionRuntime(runtime_data_dir, control=control))
         server = LocalControlServer(runtime_data_dir, worker.handle)
         await server.start()
-        if recover_existing:
-            await worker.recover()
+        await worker.recover()  # Without a saved session it only ends a night order that was left open.
         await worker.shutdown_requested.wait()
         # Let the final command response leave its pipe before closing it.
         await asyncio.sleep(0.1)
@@ -61,6 +61,24 @@ async def serve(runtime_data_dir: Path, *, recover_existing: bool = True) -> int
                 if control is not None:
                     control.close()
                 lock.release()
+
+
+async def end_night_orders(directory: Path) -> None:
+    """Without a session and without a worker: have a night order cancelled that was left open. Nothing else is sent."""
+    lock = ProcessLock(directory / "app.lock")
+    if not lock.acquire(timeout_seconds=0.1):
+        return  # A worker lives, and it looks after its orders.
+    try:
+        with contextlib.closing(WorkerControlStore(directory / "grande_alpha.db")) as control:
+            runtime = BrokerSessionRuntime(directory, control=control)
+            try:
+                runtime.look_after_orders()
+                while runtime.ending_order:  # The first seconds, in which it asks again and again.
+                    await asyncio.sleep(0.1)
+            finally:
+                await runtime.close()
+    finally:
+        lock.release()
 
 
 def _start_process(target: Path, recover_existing: bool) -> subprocess.Popen:

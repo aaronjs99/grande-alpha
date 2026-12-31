@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 from grande_alpha import __version__
-from grande_alpha.domain.policy import session_bounds
 from grande_alpha.execution.worker_control import left_behind
 
 # How long nothing can be read or sold before that is a trouble. A missed check is none, and neither is the pause of five
@@ -27,6 +26,12 @@ class NeverRun(RuntimeError):
 
 def leftover_text(status: dict[str, Any]) -> str:
     """Name what past sessions left at the broker; empty when GRANDE's records hold nothing open."""
+    if night := status.get("night_order"):
+        until = datetime.fromisoformat(night["until"])
+        return (f"The night order to {night['text']} may still be open until {until:%I:%M %p} New York time on {until:%b} {until.day}. "
+                "Cancel it in the Robinhood app.").replace(" 0", " ")
+    if status.get("order_look") == "SETTLING":
+        return "GRANDE is checking what became of the last order. It trades nothing meanwhile."
     if status.get("order_unresolved") is True:
         return ("An order was open or its outcome unknown when trading stopped. Check your orders and holdings in the "
                 "Robinhood app.")
@@ -159,15 +164,13 @@ def refused_order(status: dict[str, Any]) -> str:
     return "; ".join(str(reason) for reason in cycle.get("reasons") or () if ": The broker" in str(reason))
 
 
-def broker_silent(status: dict[str, Any], now: datetime) -> bool:
-    """Whether a running session has had no answer from Robinhood for so long, within the trading day that is on."""
+def broker_silent(status: dict[str, Any], opened: datetime) -> bool:
+    """Whether a running session has had no answer from Robinhood for so long since the market opened, by day or for the night."""
     cycle = status.get("last_cycle") or {}
     since = cycle.get("unread_since")
     if status.get("running") is not True or status.get("phase") not in {"Running", "Waiting for Robinhood"} or not since:
         return False
-    opens_at, closes_at = session_bounds(now, "regular_hours")
-    return (opens_at <= now < closes_at
-            and datetime.fromisoformat(cycle["at"]) - max(opens_at, datetime.fromisoformat(since)) > OUTAGE)
+    return datetime.fromisoformat(cycle["at"]) - max(opened, datetime.fromisoformat(since)) > OUTAGE
 
 
 def saved_live_session(data_dir: Path) -> dict[str, Any]:
@@ -184,6 +187,15 @@ def saved_live_session(data_dir: Path) -> dict[str, Any]:
     except (OSError, sqlite3.Error) as error:
         raise RuntimeError("The saved worker control record could not be read") from error
     return {"running": running, "account": account, "scope_digest": scope_digest}
+
+
+def continuing_status(data_dir: Path) -> dict[str, Any] | None:
+    """What a worker that is just being started to go on with the saved session will say first. None if none goes on."""
+    status = disconnected_worker_status(data_dir)
+    if status["recorded_running"] is not True:
+        return None
+    return {"version": __version__, "running": True, "phase": "Recovering", "connected": False, "last_cycle": {}, "research": {}, "error": "",
+            "generation": status["generation"], "order_unresolved": False, "held": []}
 
 
 def stop_existing_worker(data_dir: Path) -> dict[str, Any]:

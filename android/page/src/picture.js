@@ -1,119 +1,63 @@
-// ---------- The picture: what the page knows, as a view for Scene ----------
-/** A moment on the scale of the day: 0 is the opening, 1 the close. */
-const part = at => (at - ms(day.opens_at)) / (ms(day.closes_at) - ms(day.opens_at));
-const EMPTY = { light: "none", at: null, seen: [], held: [], curve: [], start: null };
+// ---------- Home's picture: the stretch of the market as a day in the mountains ----------
+const isOpen = () => !!told.stretch && told.stretch.kind !== "closed", opening = () => ms(told.stretch.next.starts_at) - now();
+/** What the sky is: nobody watching is gone, held is warm, night is night. The first start is a dawn, unless the market stays closed for long. */
+const mood = () => starting() ? isOpen() || opening() < 60 * MINUTE ? "dawn" : "night" : /gone|unknown/.test(told.light) ? "gone" : told.stretch?.kind !== "day" ? "night" : told.held ? "warm" : "day";
 
-/** The real day. Its light says whether something is held and whether anybody watches. */
-function dayView() {
-  const view = { kind: "live", ...EMPTY, light: told.light }, on = ends => ends.map(at => part(ms(at)));
-  if (!day?.opens_at) return view;
-  view.at = part(ms(day.now));
-  if (paperOn()) return view;
-  const length = (ms(day.closes_at) - ms(day.opens_at)) / 1e3;
-  return { ...view, seen: day.seen.map(on), held: day.spans.map(on), curve: (day.prices || []).map(([seconds, price]) => [seconds / length, price]) };
+/** The box in which the ridge stands, and the scale below it. The canvas reaches up to the edge of the window, behind the words. */
+function picture() {
+  const { stretch } = told, { prices = [], base } = day || {}, last = prices[prices.length - 1], move = last && base && (last[1] / base - 1) * 100, first = starting();
+  const next = known.bar?.line2;  // The same words here as in the bar.
+  const scale = !stretch ? [] : !isOpen() ? ["Market closed", /^Opens/.test(next) ? next : `Opens ${opening() < 60 * MINUTE ? `in ${count(Math.ceil(opening() / MINUTE), "minute")}` : coming(stretch.next.starts_at)}`] : first ? ["Market open", `Until ${clock(stretch.ends_at)}`]
+    : [clock(stretch.starts_at), move != null && !(awaited() && told.watch.gauge?.buys && told.watch.gauge.unit === "move") && `QQQ ${move < 0 ? "−" : "+"}${Math.abs(move).toFixed(2)}%`, clock(stretch.ends_at)];
+  return h`<canvas id="sky" aria-hidden="true"></canvas><p class="sr">${pictureWords()}</p><div class="picture ${first ? "first" : !isOpen() ? "low" : told.held && "less"}"></div><p class="scale">${scale.map(text => h`<span>${text}</span>`)}</p>`;
 }
 
-/** The same hour on the pages that have no word for the mountain. */
-const hour = () => ({ ...dayView(), curve: [] });
+/** The fund of a golden part: what was bought at its start or sold at its end, else what is still held. */
+const fundOf = ([from, to]) => [...day.orders.filter(({ side, at, quantity }) => quantity && ms(at) === ms(side === "buy" ? from : to)), ...day.held][0]?.symbol;
 
-/** Virtual money. The demo has an end; real quotes have none, so their picture keeps some room. */
-function paperView() {
-  const run = paperRun(), points = run?.equity_history || [];
-  if (!run) return { kind: "print", ...EMPTY, at: 0 };
-  if (points.length < 2) return { kind: "print", ...EMPTY, at: paperOn() ? 0 : 1 };
-  const length = run.source === "demo" ? demoMinutes(run) : Math.max(30, paperMinutes(run) / .8);
-  const curve = points.map(point => [paperMinutes(run, point) / length, +point.equity]), at = curve[curve.length - 1][0];
-  return { kind: "print", ...EMPTY, at, seen: [[0, at]], curve, start: +run.initial_cash };
+/** The picture for those who cannot see it. */
+function pictureWords() {
+  const { prices = [], spans = [], gaps = [] } = day || {}, say = (what, [from, to]) => `${what} from ${clock(from)} to ${to && ms(to) < now() ? clock(to) : "now"}. `;
+  return h`${told.market && `Market ${told.market}. `}${spans.map(span => say(`${fundOf(span)} held`, span))}${gaps.map(gap => say("No checks", gap))}${prices.length > 1 && `QQQ, as GRANDE read it, from ${usd(prices[0][1])} to ${usd(prices[prices.length - 1][1])}.`}`;
 }
 
-/** The approval as a banknote: gold from now to its end. */
-function noteView(ends) {
-  const now = day.opens_at ? Math.min(1, Math.max(0, part(ms(day.now)))) : 0;
-  return { kind: "note", at: now, until: ends === undefined ? now : ends ? day.opens_at ? part(ends) : 2 : null };
-}
-
-const night = () => ({ kind: "live", ...EMPTY, at: -.35 });
-const VIEWS = {
-  today: dayView,
-  settings: night,
-  paper: paperView,
-  trades: () => ({ kind: "lake", months: (results()?.groups || []).map(group => [group.realized_pnl, group.qqq_pnl ?? null]) }),
-  live() {
-    if (stuck() || !day) return hour();
-    if (live()) return noteView(ms(day.approval?.expires_at));
-    if (!setup || step() === 1) return night();
-    if (step() === 2) return noteView(amounts() || entry("expires_at") ? entry("expires_at") && Date.parse(entry("expires_at")) : undefined);
-    return noteView(ms(review ? review.expires_at : setup.document.scope.expires_at));
-  },
-};
-
-// ---------- Painting: at most once a minute, unless something happens. Between that, nothing is drawn ----------
-const GLIDE = .9, RING = 1.8, less = matchMedia("(prefers-reduced-motion:reduce)");
-let goal = {}, moving, rising;
-
-/** Whether more lies above or below the window. */
-function edges() {
-  const { classList } = document.documentElement;
-  classList.toggle("over", scrollY > 4);
-  classList.toggle("below", scrollY + innerHeight < document.body.offsetHeight - 4);
-}
-addEventListener("scroll", edges, { passive: true });
-addEventListener("toggle", edges, true);
-
-/** Another picture lies over the old one, which fades, and the words come from a little below. STOP and the tabs stay as they are. */
-function rise() {
-  const sky = $("sky"), old = sky.cloneNode();
-  rising?.cancel();
-  if (less.matches || !sky.width) return;
-  old.getContext("2d").drawImage(sky, 0, 0);
-  old.removeAttribute("id");
-  old.style.animation = "none";
-  sky.after(old);
-  put($("labels"), "");
-  old.animate({ opacity: [1, 0] }, { duration: 300, easing: "ease-out", fill: "forwards" }).onfinish = () => old.remove();
-  return () => {
-    rising = document.querySelector("#sheet section,main section").animate({ opacity: [0, 1], translate: ["0 24px", "0 0"] }, { duration: 240, easing: "ease-out" });
-    rising.onfinish = draw;
+/** The labels in the picture. What finds no free place is left out, so the low comes last, and the high before it. */
+function notes(view, pen) {
+  const { x, arc, r, line } = Sky.plan(view), { w, top, base, at, size, held, prices } = view, tall = size * 1.3, found = [];
+  if (line.length < 2) return found;
+  const light = [x(at), arc(at), 2 * r, 2 * r], lines = [...line, ...Array.from({ length: 101 }, (_, i) => [x(i / 100), arc(i / 100)])];
+  const touches = (box, others) => others.some(([a, b, wide = 0, high = 0]) => Math.abs(box[0] - a) < (box[2] + wide) / 2 + 5 && Math.abs(box[1] - b) < (tall + high) / 2 + 4);
+  /** Not outside, not on the light or another label, and if possible not on a line. */
+  const put = (text, places, gold) => {
+    const wide = pen.measureText(text).width + size, edge = 8 + wide / 2;
+    const free = places(wide).map(([px, py]) => [Math.min(w - edge, Math.max(edge, px)), py, wide, tall, text, gold]).filter(box => box[1] - tall / 2 > top && box[1] + tall / 2 < base && !touches(box, [light, ...found]));
+    if (free[0]) found.push(free.find(box => !touches(box, lines)) || free[0]);
   };
+  /** Tries these sides of a point: [1, 0] is right of it, [0, -1] over it. */
+  const price = (point, ...sides) => {
+    const text = prices[line.indexOf(point)][1].toFixed(2);
+    if (!found.some(box => Math.abs(box[4] - text) < .2)) put(text, wide => sides.map(([right, below]) => [point[0] + right * (wide / 2 + 10), point[1] + below * (tall / 2 + 8)]));
+  };
+  const [high, ...others] = [...line].sort((a, b) => a[1] - b[1]);
+  price(line[line.length - 1], [1, 0], [-1, 0], [0, 1], [0, -1]);
+  // The fund stands under its golden line, where that is highest.
+  for (const [from, to, fund] of held) put(fund, wide => line.filter(([, , part]) => part >= from && part <= to).filter((_, i, all) => i >= all.length * .2 - 1 && i < all.length * .8).map(([px]) => [px, Math.max(...line.filter(point => Math.abs(point[0] - px) < wide / 2 + 6).map(([, py]) => py)) + tall / 2 + 7]).sort((a, b) => a[1] - b[1]), true);
+  price(high, [0, -1], [1, 0], [-1, 0]);
+  price(others[others.length - 1], [0, 1], [1, 0], [-1, 0]);
+  return found;
 }
 
-/** The picture lies between the words and the controls, or beside them on a phone that lies on its side; so it is measured after them. */
-function paint(page, sheet) {
-  if (rising?.playState === "running") return;  // It measures where things stand, not where they pass.
-  edges();
-  if (goal.view && document.activeElement?.matches("input:not([type=checkbox])") && goal.page === page && goal.sheet === sheet && goal.width === innerWidth) return;  // The keyboard is only a guest.
-  const root = document.documentElement, canvas = $("sky"), edge = (selector, side) => document.querySelector(selector).getBoundingClientRect()[side] + scrollY;
-  root.style.setProperty("--high", innerHeight ? `${innerHeight}px` : "");  // Without a height yet, as behind a locked screen, the style asks the window.
-  edges();
-  const beside = canvas.offsetLeft > 0, width = canvas.offsetWidth, height = sheet || beside ? innerHeight : Math.max(innerHeight, document.body.offsetHeight), head = $("top").offsetHeight;
-  canvas.style.height = `${height}px`;
-  const view = { ...VIEWS[page](), wide: width > height * 1.1, dark: root.dataset.theme === "dark", ...page === "paper" && { head },
-    top: sheet || beside ? head : edge("#page .say", "bottom") + 8, land: beside ? $("stop").parentNode.getBoundingClientRect().top : sheet ? edge("#sheet section", "top") : edge("#page .foot", "top") };
-  // Times count by the minute, and the newest price only with them.
-  const key = JSON.stringify([page, sheet, width, height, { ...view, curve: view.curve?.slice(0, -1) }], (name, value) => typeof value === "number" && Math.abs(value) < 9 ? Math.round(value * 390) : value);
-  const now = performance.now(), check = live() && status.last_cycle?.at, rings = goal.check && check && check !== goal.check && now - goal.rung > 2e4;
-  if (key === goal.key && !rings) return;
-  const near = goal.page === page && Math.abs(view.at - goal.at) < .012;  // Farther away, the light does not glide.
-  goal = { key, page, sheet, check, rings, view: key === goal.key ? goal.view : view, width: innerWidth, from: near ? goal.at : view.at, rung: rings ? now : goal.rung ?? now, begun: now };
-  label(view, width, height);
-  if (!moving) move();
-}
-
-/** The light glides to its new place, and one soft ring tells of a check. A picture that fails leaves none, never the one from before. */
-function move() {
-  moving = 0;
-  const { view, from, begun, rings } = goal, passed = less.matches || document.hidden ? Infinity : (performance.now() - begun) / 1e3, part = Math.min(1, passed / GLIDE);
-  goal.at = view.at == null ? null : from + (view.at - from) * part * part * (3 - 2 * part);
-  const ringing = rings && passed < RING;
-  try { Scene.draw($("sky"), { ...view, at: goal.at, pulse: ringing ? passed : null }); } catch (error) {
-    $("sky").width = 0;
-    return console.error(error);
-  }
-  moving = (ringing || part < 1 && from !== view.at) && setTimeout(() => requestAnimationFrame(move), 25);
-}
-
-/** The amount at which the dotted line of the print stands. */
-function label(view, width, height) {
-  const [x, y] = Scene.place(view, width, height).start;
-  put($("labels"), !goal.sheet && view.start != null && y > view.top && h`<span style="left:${Math.round($("sky").offsetLeft + x + 14)}px;top:${Math.round(y + 7)}px">${cap(view.start)}</span>`);
+/** Paint it when the page stands, because only then its places are known. */
+function paint() {
+  const canvas = $("sky"), { offsetLeft: side, offsetTop: top, offsetWidth, offsetHeight, offsetParent } = find(".picture"), base = top + offsetHeight, w = Math.min(offsetParent.offsetWidth, wide() ? side + offsetWidth + 40 : Infinity);
+  const open = isOpen() && !starting(), { seen = [], prices = [], spans = [], gaps = [] } = open && day || {}, start = ms(told.stretch?.starts_at), looked = told.light !== "none" && ms(seen[seen.length - 1]?.[1]);
+  const part = at => Math.round(1e3 * Math.min(1, Math.max(0, (at - start) / (ms(told.stretch.ends_at) - start)))) / 1e3, size = Math.min(20, parseFloat(getComputedStyle(root).fontSize));
+  const view = { w, h: base + 40, top, base, side, size, font: `600 ${size}px Office`, mode: mood(), veil: /veiled|unknown/.test(told.light), large: starting(), at: open ? part(looked || now()) : null,
+    prices: prices.map(([seconds, price]) => [part(start + seconds * 1e3), price]), held: spans.map(span => [...span.map(at => part(ms(at))), fundOf(span)]), gaps: gaps.map(gap => gap.map(at => at ? part(ms(at)) : 1)) };
+  const key = JSON.stringify(view), pen = canvas.getContext("2d");
+  if (canvas.drawn === key) return;  // The sky does not move by itself, only with a check.
+  canvas.drawn = key;
+  pen.font = view.font;
+  Object.assign(canvas.style, { width: `${w}px`, height: `${view.h}px` });
+  Sky.draw(canvas, { ...view, notes: notes(view, pen) });
 }

@@ -16,7 +16,7 @@ def check_desktop() -> dict:
     # This diagnostic must never open an operator window, worker or broker session.
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     from PySide6.QtGui import QIcon
-    from PySide6.QtWidgets import QApplication, QScrollArea
+    from PySide6.QtWidgets import QApplication
 
     from grande_alpha.strategy.registry import strategy_profile
     from grande_alpha.ui.file_window import FileWindow
@@ -43,8 +43,14 @@ def check_desktop() -> dict:
         window.show()
         for _ in range(3):
             app.processEvents()
-        if not window.desk.isVisible() or window._worker_seen or window._tasks:
+        if not window.home.isVisible() or window._worker_seen or window._tasks:
             raise RuntimeError("Desktop startup did not remain local and idle")
+        for page in narrow(window).frame.pages.values():
+            window.frame.stack.setCurrentWidget(page)
+            app.processEvents()
+            if page.area is not None and page.area.horizontalScrollBar().maximum():
+                raise RuntimeError(f"The page {page.title.text()} overflows at narrow width")
+        window.frame.show_page("home")
         selected = strategy_profile("ema_momentum", interval_seconds=300, fast_ema=7)
         window._show_setup()
         window.paper_strategy.set_profile(selected)
@@ -71,21 +77,19 @@ def check_desktop() -> dict:
         editor.strategy.set_profile(chosen)
         narrow(editor)
         if (any(editor.tabs.widget(page).horizontalScrollBar().maximum() for page in (0, 1))
-                or editor._document()["strategy"] != chosen.as_dict()):
-            raise RuntimeError("The packaged setup form overflows at narrow width or lost its rule")
+                or editor._document()["strategy"] != chosen.as_dict() or editor._document()["scope"]["night"]):
+            raise RuntimeError("The packaged setup form overflows at narrow width, lost its rule or trades it at night")
         editor.strategy.edit.click()
-        settings = narrow(editor.strategy._editor)
-        if app.activeModalWidget() is not None or window.review_button.isEnabled() or not settings.stop_button.isEnabled():
-            raise RuntimeError("The rule editor must open without blocking STOP")
-        settings.details_button.click()
-        if narrow(settings).sheet.findChild(QScrollArea).horizontalScrollBar().maximum():
-            raise RuntimeError("The settings of a rule overflow at narrow width")
-        settings.fields["opening_range_minutes"].setText("30")
-        if settings.read().config.opening_range_minutes != 30 or editor.strategy.profile != chosen:
-            raise RuntimeError("Unsaved settings changed the original profile")
-        settings.reject()
-        if editor.strategy.profile != chosen or editor.strategy._editor is not None:
-            raise RuntimeError("Cancelled settings changed the broker strategy")
+        page = window.strategy_page
+        app.processEvents()
+        if not page.isVisible() or editor.isVisible() or window.review_button.isEnabled() or page.area.horizontalScrollBar().maximum():
+            raise RuntimeError("The page Strategy did not open for the form, or overflows at narrow width")
+        page.slides[0].steps.setValue(30)
+        if page.profile().config.opening_range_minutes != 30 or editor.strategy.profile != chosen:
+            raise RuntimeError("A slider changed the original profile")
+        window.frame.go_back()
+        if editor.strategy.profile != chosen or not editor.isVisible():
+            raise RuntimeError("Going back changed the broker strategy, or lost its form")
         editor.reject()
         window._show_strategy_comparison()
         comparison = narrow(window._strategy_dialog)
@@ -94,8 +98,9 @@ def check_desktop() -> dict:
         comparison.show_details(True)
         pick = comparison.strategy
         pick.edit.click()
-        pick._editor.buttons["ema_momentum"].click()
-        pick._editor.use_button.click()
+        app.processEvents()
+        window.play_strategy_page.cards.chosen.emit("ema_momentum")
+        window.play_strategy_page.done.click()
         if pick.for_bars(300).interval_seconds != 300 or pick.for_bars(60).interval_seconds != 60:
             raise RuntimeError("An unchanged rule does not follow the bars of the prices")
         pick.set_profile(selected)

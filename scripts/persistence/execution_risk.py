@@ -4,7 +4,7 @@ import math
 from datetime import UTC, date, datetime
 
 from grande_alpha.domain.loss_recovery import recovery_deadline
-from grande_alpha.domain.policy import EASTERN
+from grande_alpha.domain.policy import trading_date
 
 from .validation import _parse_aware_utc
 
@@ -219,7 +219,7 @@ class ExecutionRiskMethods:
                 raise ValueError("Stored submission provenance is invalid") from exc
             if submitted_at.tzinfo is None or not math.isfinite(notional) or notional < 0:
                 raise ValueError("Stored submission provenance is invalid")
-            if submitted_at.astimezone(EASTERN).date() == requested_date:
+            if trading_date(submitted_at, "all_day_hours") == requested_date:
                 daily_notional += notional
                 submitted_orders += 1
         return {

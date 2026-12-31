@@ -84,7 +84,7 @@ def _datetime(value: str | None) -> datetime | None:
         return None
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
-    except ValueError:
+    except (ValueError, OverflowError, OSError):  # "Never" is often written as year 1 or 9999, which has no place in every zone.
         return None
 
 
@@ -137,23 +137,35 @@ def _required_bool(value: Any, *, field: str) -> bool:
     return value
 
 
+def _night_tradable(row: dict[str, Any], now: datetime) -> bool:
+    """Whether the 24 Hour Market takes this symbol now. Anything unclear counts as no, and none of it disturbs the day."""
+    if row.get("all_day_tradability") != "tradable":
+        return False
+    halt = [row.get(f"internal_halt_{name}") for name in ("reason", "details", "start_time", "end_time", "sessions")]
+    if not any(halt):
+        return True
+    *_, ends_at, sessions = halt
+    over = _datetime(ends_at) if isinstance(ends_at, str) else None
+    return not sessions and over is not None and over <= now
+
+
 def _next_cursor(data: dict[str, Any], *, resource: str) -> str | None:
+    """The value that asks for the next page: Robinhood gives it as it is, or inside a link."""
     if any(data.get(key) for key in ("next_page_token", "next_cursor", "cursor")):
         raise LocalBrokerError(
-            f"Robinhood returned a paginated {resource} set without its exact continuation URL"
+            f"Robinhood returned a paginated {resource} set without its exact continuation"
         )
     continuation = data.get("next")
     if continuation is None or continuation == "":
         if data.get("has_more") is True:
-            raise LocalBrokerError(
-                f"Robinhood {resource} pagination claimed more data without a continuation URL"
-            )
+            raise LocalBrokerError(f"Robinhood {resource} pagination claimed more data without a continuation")
         return None
-    if not isinstance(continuation, str):
-        raise LocalBrokerError(f"Robinhood {resource} pagination continuation must be a URL")
-    if "://" not in continuation and "?" not in continuation and continuation.strip():
+    if not isinstance(continuation, str) or not continuation.strip():
+        raise LocalBrokerError(f"Robinhood {resource} pagination continuation must be text")
+    link = urlparse(continuation)
+    if link.scheme not in {"http", "https"}:
         return continuation.strip()  # The cursor itself: the trading tools name it so, other lists give a URL with it.
-    values = parse_qs(urlparse(continuation).query, keep_blank_values=True).get("cursor", [])
+    values = parse_qs(link.query, keep_blank_values=True).get("cursor", [])
     if len(values) != 1 or not values[0].strip():
         raise LocalBrokerError(
             f"Robinhood {resource} pagination continuation omitted one exact cursor"
@@ -161,11 +173,11 @@ def _next_cursor(data: dict[str, Any], *, resource: str) -> str | None:
     return values[0].strip()
 
 
-def _require_order_identity(echo: dict[str, Any], intent: OrderIntent, *, context: str) -> None:
+def _require_order_identity(echo: dict[str, Any], intent: OrderIntent, *, context: str, terms: bool = True) -> None:
     for key, expected in (
         ("symbol", intent.symbol),
         ("side", intent.side),
-        ("type", intent.order_type),
+        *([("type", intent.order_type)] if terms else ()),
     ):
         if str(echo.get(key, "")).strip().lower() != str(expected).strip().lower():
             raise LocalBrokerError(f"Robinhood {context} echoed a different {key}")
@@ -190,9 +202,15 @@ def _require_review_echo(data: dict[str, Any], intent: OrderIntent) -> None:
 
 
 def _require_placement_echo(row: dict[str, Any], intent: OrderIntent) -> None:
-    """Bind a placed order using fields declared by the order response schema."""
+    """Bind a placed order using fields declared by the order response schema.
 
-    _require_order_identity(row, intent, context="placement")
+    A night order waits at Robinhood. With other terms than ours it has to be cancelled by its number, so it goes on to
+    the ledger, which compares them too, but records the number first.
+    """
+
+    _require_order_identity(row, intent, context="placement", terms=not intent.night)
+    if intent.night:
+        return
     for key, expected in (
         ("market_hours", intent.market_hours),
         ("time_in_force", intent.time_in_force),

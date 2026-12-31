@@ -33,13 +33,16 @@ from grande_alpha.broker.oauth import CALLBACK_PORT, SIGN_IN_SECONDS, OAuthCallb
 from grande_alpha.broker.robinhood_contract import _exception_details, _refused_placement, _tool_contract
 
 TOOL_PRIORITIES = {
+    "cancel_equity_order": 0,
     "place_equity_order": 1,
     "review_equity_order": 2,
 }
 TOOL_TIMEOUT_SECONDS = {
+    "cancel_equity_order": 10.0,  # Half of what STOP waits for the end of a night order.
     "place_equity_order": 20.0,
     "review_equity_order": 15.0,
 }
+# A cancel request is none of these: asking twice for the end of an order changes nothing, and only the order list tells the end.
 PLACEMENT_TOOLS = frozenset({"place_equity_order"})
 # These ask about one ticket and send nothing, so a refusal says nothing about another ticket.
 TICKET_TOOLS = frozenset({"get_equity_tradability", "review_equity_order"})
@@ -64,7 +67,7 @@ UNREACHABLE = "Robinhood cannot be reached. Check your internet connection; it i
 
 
 def _unanswered(name: str, problem: str, outcome: str) -> LocalBrokerError:
-    """Only a read or a review may be repeated; a placement may have taken effect."""
+    """A read, a review or a cancel request may be repeated; a placement may have taken effect."""
     if name in PLACEMENT_TOOLS:
         return LocalBrokerError(f"Robinhood {name} {problem}; {outcome}")
     return BrokerReadUnavailable(f"Robinhood {name} {problem}; it is safe to try again")
@@ -106,7 +109,7 @@ class _ToolRequest:
 
 
 class RobinhoodTransport:
-    """One MCP connection. A read that finds it lost reopens it; a placement never does.
+    """One MCP connection. A read or a cancel request that finds it lost reopens it; a placement never does.
 
     `_lost` marks a connection that has ended or is ending.
     `_reopen_contract` is the tool contract a reopened connection must still have. It is None

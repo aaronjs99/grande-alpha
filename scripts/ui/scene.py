@@ -161,7 +161,7 @@ def _wood():
 
 
 VIEW = {"kind": "live", "light": "none", "at": None, "seen": (), "held": (), "curve": (), "start": None, "until": None,
-        "months": (), "lamps": (), "dark": False, "wide": False, "head": 0, "top": 0, "land": 0, "name": 0, "pulse": None}
+        "months": (), "lamps": (), "night": False, "dark": False, "wide": False, "head": 0, "top": 0, "land": 0, "name": 0, "pulse": None}
 
 
 @dataclass(frozen=True)
@@ -252,7 +252,9 @@ def place(view, width, height):
     lake = view["kind"] == "lake"
     shore = _lake_shore(frame) if lake else frame.shore
     dark = shore + (frame.land - shore) * .66 if level is None else max(level, *(point.y() for point in runs[0][:2]))  # Never across an edge.
-    return {"start": (frame.box.x() + 20 * frame.scale, dark + 3), "shore": shore, "words": frame.words.getRect(),
+    light = None if view["at"] is None else frame.at(_clamp(view["at"]))
+    return {"curve": [(point.x(), point.y()) for run in runs for point in run], "light": light and (light.x(), light.y(), 16 * frame.scale),
+            "start": (frame.box.x() + 20 * frame.scale, dark + 3), "shore": shore, "words": frame.words.getRect(),
             "lamps": [(lamp.x(), lamp.y()) for lamp in _lamps(view, frame)], "names": shore + (frame.land - shore) * (.86 if lake else .775),
             "months": _month_row(frame, len(view["months"]))[0]}
 
@@ -301,7 +303,7 @@ def _down(top, bottom, *stops):
 
 def _sky_down(top, bottom, colors, words=None):
     """The seven colours as a soft gradient; Qt alone would mix the steps in RGB. Down to the end of the words it stays deep."""
-    deep = 1 if words is None else max(1, math.log(.42) / math.log(_clamp((words - top) / (bottom - top), .1, .95)))
+    deep = 1 if words is None else max(1, math.log(.3) / math.log(_clamp((words - top) / (bottom - top), .1, .95)))
 
     def at(share):
         share **= deep
@@ -491,26 +493,26 @@ def _ridge(painter, frame, runs, index, whole, bottom, draw):
 # ---------------------------------------------------------------------------------------------- live: light and air
 def _live(painter, image, frame, view):
     box, scale, base, water = frame.box, frame.scale, frame.base, view["wide"]
-    light, gone, lost = view["light"], view["light"] == "gone", view["light"] == "unknown"
+    light, night, gone, lost = view["light"], view["night"], view["light"] == "gone", view["light"] == "unknown"
     time = _last(view) if gone or lost else view["at"]
     if light == "veiled":
         time = _clamp(.5 if time is None else time, .03, .97)
     open_now = time is not None and 0 <= time <= 1
-    hour = NIGHT if view["at"] is None else view["at"]
-    if light == "point" and time is not None and time > .5:  # Warm sky means that something is held, so without a holding the evening comes late.
+    hour = NIGHT if night or view["at"] is None else view["at"]
+    if light == "point" and not night and time is not None and time > .5:  # Warm sky means that something is held, so without a holding the evening comes late.
         hour = .5 + 2 * (min(time, 1) - .5) ** 2 + max(0, time - 1)
     colors, veil = ECLIPSE if gone else _sky(LIVE, hour), .9 if light in ("veiled", "unknown") else 0
     dark = _clamp(1 - _lab(colors[3])[0] * 2.1)
     if veil:
         colors = [_mix(one, two, veil - .45 * dark) for one, two in zip(colors, FOG if lost else HAZE, strict=True)]
-    if light == "warm":
+    if light == "warm" and not night:
         colors = [_mix(one, two, part * (1 - dark)) for one, two, part in zip(colors, WARM, (.35, .45, .55, .6, .62, .7, .75), strict=True)]
     horizon, mist = colors[6], _mix(colors[3 if gone else 6], colors[4], .35)
     painter.fillRect(QRectF(0, 0, frame.width, frame.height), _sky_down(
         0, base - (24 * scale if gone else 0), colors, None if gone else frame.words.bottom()))
     if gone:  # A few, high up.
         _stars(painter, frame.width, .6 * base, 2 * max(1, scale), .85, frame.words if water else None)
-    elif light == "none" and dark:
+    elif (night or light == "none") and dark:
         _stars(painter, frame.width, base, scale, min(1, dark + .35))
     # Dawn and dusk: the place where the light will rise, or has set.
     ember = _smooth(-.3, 0, hour) if hour < 0 else 1 - _smooth(1, NIGHT, hour) if hour > 1 else 0
@@ -530,8 +532,8 @@ def _live(painter, image, frame, view):
     elif lost:  # Somewhere there is a light, but no disc.
         _glow(painter, point, 120 * scale, [(step / 5, _color("#eef3f5", alpha)) for step, alpha in enumerate((.66, .54, .34, .16, .05, 0))])
     elif open_now:
-        _light(painter, point, light, scale)
-    ground = _mix({"none": "#142449", "veiled": "#2b3440", "unknown": "#2b3440", "gone": "#05080e"}.get(light, "#0d2140"), "#1a2244", .8 if light == "warm" else 0)
+        _light(painter, point, "moon" if night and light != "veiled" else light, scale)
+    ground = _mix({"none": "#142449", "veiled": "#2b3440", "unknown": "#2b3440", "gone": "#05080e"}.get(light, "#142449" if night else "#0d2140"), "#1a2244", .8 if light == "warm" else 0)
 
     def far(share):
         return _mix(ground, mist, share)
@@ -554,7 +556,7 @@ def _live(painter, image, frame, view):
         layer.save()
         layer.setCompositionMode(MODE.CompositionMode_SourceAtop)
         _facets(layer, points, point.x(), _mix(first, "#040a1a", .55), .3 if veil else .5, bottom)
-        if light == "warm":
+        if light == "warm" and not night:
             _glow(layer, point + QPointF(0, 30 * scale), 300 * scale, (
                 (0, _color("#ffbe78", .3)), (.45, _color("#ffb870", .13)), (1, _color("#ffb46e", 0))))
         layer.restore()
@@ -652,6 +654,13 @@ def _light(painter, point, kind, scale):
                                            (1, _color("#c8e6ff", 0))))
         painter.setCompositionMode(OVER)
         _dot(painter, point, 3.6 * scale ** .5, "#ffffff")
+    elif kind == "moon":
+        painter.setCompositionMode(MODE.CompositionMode_Screen)
+        _glow(painter, point, 90 * size, [(step / 8, _color("#bcd2f2", .34 * (1 - step / 8) ** 2.4)) for step in range(9)])
+        painter.setCompositionMode(OVER)
+        _dot(painter, point, 13 * size, "#eef2f8")
+        for x, y, wide in ((-4, -3, 4), (3, 2, 5), (-3, 7, 2.5)):
+            _dot(painter, point + QPointF(x, y) * size, wide * size, _color("#aebdd3", .4))
     elif kind == "veiled":
         _glow(painter, point, 120 * scale, ((0, _color("#eccea4", .42)), (.3, _color("#e2c6a0", .2)), (1, _color("#dcc4a4", 0))))
         _glow(painter, point, 30 * scale, ((0, _color("#f6e0bc", .92)), (.72, _color("#f0d6b0", .84)), (.86, _color("#eccea6", .3)),
@@ -1081,7 +1090,7 @@ def move(painter, width, height, view, seconds):
 
 
 def _breathes(view):
-    return view["kind"] == "live" and view["light"] == "warm" and 0 <= view["at"] <= 1
+    return view["kind"] == "live" and view["light"] == "warm" and not view["night"] and 0 <= view["at"] <= 1
 
 
 def _rings(view):

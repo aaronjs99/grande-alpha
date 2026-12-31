@@ -102,6 +102,32 @@ class Bar:
     volume: float = 0.0
 
 
+@dataclass(frozen=True, slots=True)
+class Gauge:
+    """What a rule compared for one signal, so that a screen can show how far it is from a purchase or a sale. No decision reads it."""
+    value: float  # QQQ's move as a fraction, or its price for a rule that watches a range.
+    price: float  # What is compared with `first`: the price now, or the fast average.
+    first: float | None  # The price from which the move counts, or the average that the price is compared with.
+    turns: tuple[float, float]  # The fund for falling prices is kept below the first value, the one for rising prices above the second.
+    least: float  # The smallest move that may buy.
+    full: float  # The confidence grows evenly from none at no move, or at the edge of the range, to all of it here.
+    band: tuple[float, float] | None = None  # The range that the rule watches.
+    settled: bool = False  # No later price of the day changes the value.
+    since: datetime | None = None  # The time of the first price that counts.
+    line: tuple[float, ...] = ()  # The line that the rule lays through the prices, evenly spread from `since` to now.
+    second: float | None = None  # A second value that must point the same way: whether the move gets faster.
+    unit: float = 1.0  # What 1 of `value` is as a share of `first`. Below 0 where the fund for rising prices is bought after a fall.
+
+    def price_at(self, value: float) -> float | None:
+        """The price of QQQ at which the rule measures this value. None where no single price says it, as for a slope."""
+        return value if self.band else self.first * (1 + value * self.unit) if self.first else None
+
+    def buys(self, confidence: float) -> tuple[float, float]:
+        """The values from which on the rule buys the fund for falling prices, and the one for rising prices, at this least confidence."""
+        reach = max(self.least, confidence * self.full)
+        return (self.turns[0] / (1 + reach), self.turns[1] * (1 + reach)) if self.band else (-reach, reach)
+
+
 @dataclass(frozen=True)
 class Signal:
     regime: Regime
@@ -111,3 +137,4 @@ class Signal:
     # Missing evidence and a deliberate flat target have different exit semantics.
     ready: bool = True
     can_enter: bool = True
+    gauge: Gauge | None = None  # Only of the rules that compare one value, and only while they judge.

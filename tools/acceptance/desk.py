@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import threading
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
@@ -13,9 +14,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from grande_alpha import __version__
-from grande_alpha.execution.situation import clock, holdings, situation
+from grande_alpha.execution.situation import clock, holdings, play_money, situation
 
-from .common import require
+from .common import before_the_night, require
 
 NOW = datetime(2026, 12, 28, 17, 50, tzinfo=UTC)  # A Monday, 12:50 in New York.
 SEEN, BOUGHT = NOW - timedelta(minutes=9), datetime(2026, 12, 28, 15, 23, tzinfo=UTC)
@@ -32,9 +33,11 @@ DAY = {"held": [{"symbol": "TQQQ", "quantity": .3282, "cost": 20.0}], "loss": No
        "orders": [{"at": BOUGHT.isoformat(), "side": "buy", "symbol": "TQQQ", "quantity": .3282}]}
 
 
-def live(code="NO_TICKET", *reasons, held=None, phase="Running", cover=None, **cycle) -> dict:
+def live(code="NO_TICKET", *reasons, held=None, phase="Running", cover=None, at=None, **cycle) -> dict:
+    checked, blind = datetime.fromisoformat(at) if at else NOW, re.findall(r"(\S+): (\d+) of (\d+) minutes", " ".join(reasons))
+    outlook = {"blind_until": {symbol: (checked + timedelta(minutes=int(most) - int(gone))).isoformat() for symbol, gone, most in blind}}  # As the engine does.
     return {**LAST, "phase": phase, "data_coverage": cover or {},
-            "last_cycle": {"status": code, "reasons": list(reasons), "at": NOW.isoformat(), "holdings": held or {}, **cycle}}
+            "last_cycle": {"status": code, "reasons": list(reasons), "at": checked.isoformat(), "holdings": held or {}, "outlook": outlook, **cycle}}
 
 
 def lacks(minutes, *names, cause="QUOTE_NOT_EXECUTABLE") -> dict:
@@ -75,30 +78,31 @@ TABLE = (
     ("failed action", READY, {"error": "Could not connect"}, "GRANDE Alpha", "Connected", "Could not connect", ""),
     ("research", {**READY, "research": {"running": True}}, {}, "Research", "Reading prices", "No orders, no play money", ""),
     # Paper.
-    ("paper starts", paper("Starting", 0, points=0, equity="1000"), {}, "Demo", "$1,000.00", "Starting", ""),
-    ("demo", paper(), {}, "Demo", "$999.57", "24 of 30 minutes", ""),
-    ("demo repeats", paper(cycle=900), {}, "Demo", "$999.57", "Repeats until you stop it", ""),
-    ("ETF demo", paper(cycle=300, **RULE), {}, "Demo", "$999.57", "Three trends, day 1 of 2", ""),
-    ("ETF demo, next day", paper(cycle=500, equity_history=NEXT_DAY, **RULE), {}, "Demo", "$999.57", "Three trends, day 2 of 2", ""),
-    ("real prices", paper(source="broker_quotes"), {}, "Paper", "$999.57", "with real prices", ""),
-    ("ETF rule, real prices", paper(source="broker_quotes", **RULE), {}, "Paper", "$999.57", "Three trends, real prices", ""),
-    ("ETF rule, old prices", paper(source="broker_quotes", stale_marks=True, **RULE), {}, "Paper", "$999.57", "Prices are old", ""),
-    ("old prices", paper(source="broker_quotes", stale_marks=True), {}, "Paper", "$999.57", "Prices are old", ""),
-    ("no prices", paper(source="broker_quotes", stage="Unavailable"), {}, "Paper", "$999.57", "No prices right now", ""),
-    ("demo over", paper("Demo complete", 60), {}, "Demo", "$999.57", "Demo over, −$0.43", ""),
-    ("paper stopped", paper("Stopped", source="broker_quotes"), {}, "Paper", "$999.57", "Play money stopped, −$0.43", ""),
-    ("paper disconnected", paper("Disconnected", source="broker_quotes"), {}, "Paper", "$999.57", "Robinhood disconnected, results saved", "paper-lost"),
-    ("paper error", paper("Error"), {}, "Demo", "$999.57", "Stopped by an error, saved until then", "paper-error"),
+    ("paper starts", paper("Starting", 0, points=0, equity="1000"), {}, "Play money", "$1,000.00", "Starting", ""),
+    ("demo", paper(), {}, "Play money", "$999.57", "6 min left", ""),
+    ("demo repeats", paper(cycle=900), {}, "Play money", "$999.57", "Until you stop it", ""),
+    ("ETF demo", paper(cycle=300, **RULE), {}, "Play money", "$999.57", "Three trends, day 1 of 2", ""),
+    ("ETF demo, next day", paper(cycle=500, equity_history=NEXT_DAY, **RULE), {}, "Play money", "$999.57", "Three trends, day 2 of 2", ""),
+    ("real prices", paper(source="broker_quotes"), {}, "Play money", "$999.57", "with real prices", ""),
+    ("ETF rule, real prices", paper(source="broker_quotes", **RULE), {}, "Play money", "$999.57", "Three trends, real prices", ""),
+    ("ETF rule, old prices", paper(source="broker_quotes", stale_marks=True, **RULE), {}, "Play money", "$999.57", "Prices are old", ""),
+    ("old prices", paper(source="broker_quotes", stale_marks=True), {}, "Play money", "$999.57", "Prices are old", ""),
+    ("no prices", paper(source="broker_quotes", stage="Unavailable"), {}, "Play money", "$999.57", "No prices right now", ""),
+    ("demo over", paper("Demo complete", 60), {}, "Play money", "$999.57", "Run over, −$0.43", ""),
+    ("paper stopped", paper("Stopped", source="broker_quotes"), {}, "Play money", "$999.57", "Stopped, −$0.43", ""),
+    ("paper disconnected", paper("Disconnected", source="broker_quotes"), {}, "Play money", "$999.57", "Robinhood disconnected, results saved", "paper-lost"),
+    ("paper error", paper("Error"), {}, "Play money", "$999.57", "Stopped by an error, saved until then", "paper-error"),
     ("silent without records", {"worker_reachable": False, "phase": "Unknown"}, {}, "GRANDE Alpha", "No contact", "GRANDE does not answer", "silent"),
-    ("paper silent", PAPER_SILENT, {"last": paper()}, "GRANDE Alpha", "No contact", "The play money run may have ended", "lost"),
+    ("paper silent", PAPER_SILENT, {"last": paper()}, "GRANDE Alpha", "No contact", "The play money run does not answer", "lost"),
     ("paper silent after STOP", PAPER_SILENT, {"last": paper(), "stop_requested": True}, "GRANDE Alpha", "STOP not confirmed", "No contact",
      "saved lost"),
     ("paper silent after live", PAPER_SILENT, {"last": {**paper(), "account": "4821", "account_masked": "•••4821"}}, "Account 4821",
      "STOP not confirmed", "No contact", "saved lost"),
-    ("paper beside a holding", {**paper(), **LEFT}, {}, "Demo", "$999.57", "Nobody manages 0.3282 TQQQ", "left"),
-    ("paper beside an order", {**paper(), "order_unresolved": True}, {}, "Demo", "$999.57", "One order has no answer", "unsettled"),
+    ("paper beside a holding", {**paper(), **LEFT}, {}, "Play money", "$999.57", "Nobody manages 0.3282 TQQQ", "left"),
+    ("paper beside an order", {**paper(), "order_unresolved": True}, {}, "Play money", "$999.57", "One order has no answer", "unsettled"),
     ("paper, stop failed", paper(), {"stop_failed": True}, "GRANDE Alpha", "STOP failed", "Press it again", "stop"),
-    ("paper over beside a holding", {**paper("Demo complete", 60), **LEFT}, {}, "GRANDE Alpha", "Nobody is watching", "0.3282 TQQQ still held", "left"),
+    ("paper over beside a holding", {**paper("Demo complete", 60), **LEFT}, {}, "GRANDE Alpha", "Nobody is watching",
+     "0.3282 TQQQ still held. GRANDE does not sell it now", "left"),
     # Real money.
     ("just begun", {**LAST, "last_cycle": {}, "phase": "Connected"}, {}, "Live 4821", "Starting", "The first check is running", ""),
     ("no first check", {**LAST, "last_cycle": {}}, {"unchecked": 200}, "Live 4821", "No check yet", "for 3 minutes", ""),
@@ -116,7 +120,8 @@ TABLE = (
     ("collecting while holding", live("HOLDING_WITHOUT_DATA", "TQQQ: 5 of 90 minutes", held=HELD, cover={"rule_state": "collecting"}, without=lacks(5, "signal")), {}, "Live 4821",
      "Collecting prices", "The rule cannot judge yet. 0.3282 TQQQ held", "judging"),
     ("QQQ missing while holding", live("HOLDING_WITHOUT_DATA", "TQQQ: 5 of 45 minutes", held=HELD, cover={"rule_state": "no_prices"}, without=lacks(5, "signal", "QQQ")), {}, "Live 4821",
-     "No QQQ prices", "The rule cannot judge yet. 0.3282 TQQQ held", "prices"),
+     "No QQQ prices", "No buying yet. 0.3282 TQQQ held", "prices"),
+    ("QQQ missing, nothing held", live(cover={"rule_state": "no_prices"}, without=lacks(5, "signal", "QQQ")), {}, "Live 4821", "No QQQ prices", "No buying yet", "quotes"),
     ("QQQ missing for a moment", live("HOLDING_WITHOUT_DATA", "TQQQ: 4 of 45 minutes", held=HELD, cover={"rule_state": "no_prices"}, without=lacks(4.9, "signal", "QQQ")), {"day": DAY},
      "Live 4821", "$20.00", "put into 0.3282 TQQQ. No QQQ prices", ""),
     ("no quote", live("WAITING_ON_DATA", held=HELD, without=lacks(5, "TQQQ")), {"day": DAY}, "Live 4821", "Cannot sell", "No usable price for 0.3282 TQQQ", "sell"),
@@ -127,9 +132,9 @@ TABLE = (
     ("trading halt at a due sale", live("RISK_BLOCKED", "TQQQ: INSTRUMENT_NOT_TRADABLE", held=HELD, without=lacks(5, "TQQQ", cause="INSTRUMENT_NOT_TRADABLE")), {"day": DAY}, "Live 4821",
      "Cannot sell", "0.3282 TQQQ held", "sell"),
     ("loss stop without a quote", live("WAITING_ON_DATA", held=HELD, without=lacks(5, "TQQQ")), {"day": {**DAY, "loss": {"today": True}}}, "Live 4821", "Cannot sell",
-     "Loss stop reached. 0.3282 TQQQ held", "sell loss"),
+     "Loss limit reached. 0.3282 TQQQ held", "sell loss"),
     ("loss stop, no quote for a moment", live("WAITING_ON_DATA", held=HELD, without=lacks(1, "TQQQ")), {"day": {**DAY, "loss": {"today": True}}}, "Live 4821",
-     "Loss stop reached", "No more buys today. 0.3282 TQQQ held", "loss"),
+     "Loss limit reached", "No more buys today. 0.3282 TQQQ held", "loss"),
     ("selling at the approved pace", live("RISK_BLOCKED", "TQQQ: ORDER_RATE_LIMIT", held=HELD), {"day": DAY}, "Live 4821", "$20.00",
      "put into 0.3282 TQQQ. Selling, one order a minute", ""),
     ("collecting, holding judged", live(held=HELD, cover={"rule_state": "collecting"}), {"day": DAY}, "Live 4821", "$20.00", "put into 0.3282 TQQQ. Collecting prices", ""),
@@ -156,14 +161,14 @@ TABLE = (
     ("no prices at the close", live("HOLDING_WITHOUT_DATA", held=HELD, phase="Waiting for market"), {"now": NOW.replace(hour=22)}, "Live 4821", "Market closed",
      f"Opens tomorrow {MORNING}. 0.3282 TQQQ held", ""),
     ("wants a yes", live("WAITING_ON_ORDER", "TQQQ buy is pending_approval"), {}, "Live 4821", "Order needs your yes",
-     "Approve or cancel it in the Robinhood app", "approve"),
+     "Say yes in the Robinhood app", "approve"),
     # An order whose answer did not say what became of it, and orders that Robinhood does not take.
     ("last order looked for", live("SETTLING", "TQQQ buy"), {}, "Live 4821", "Checking the last order", "Nothing else is sent meanwhile", ""),
     ("last order looked for, held", live("SETTLING", "TQQQ sell", held=HELD), {"day": DAY}, "Live 4821", "Checking the last order", "0.3282 TQQQ held", ""),
     ("last order looked for at night", live("SETTLING", "TQQQ buy"), {"now": NOW.replace(hour=23)}, "Live 4821", "Checking the last order",
      "Nothing else is sent meanwhile", ""),
     ("last order looked for beside a loss stop", live("SETTLING", "TQQQ sell", held=HELD), {"day": {**DAY, "loss": {"today": True}}}, "Live 4821",
-     "Loss stop reached", "No more buys today. 0.3282 TQQQ held", "loss"),
+     "Loss limit reached", "No more buys today. 0.3282 TQQQ held", "loss"),
     ("Robinhood waits for a yes", live("WAITING_FOR_YES", "TQQQ buy") | {"approvals_required": True}, {}, "Live 4821", "Robinhood wants your yes",
      "Answer in the Robinhood app", "approve"),
     ("Robinhood waits for a yes while something is held", live("WAITING_FOR_YES", "TQQQ sell", held=HELD), {"day": DAY}, "Live 4821", "Robinhood wants your yes",
@@ -189,17 +194,17 @@ TABLE = (
      "It needs your approval. 0.3282 TQQQ held", "failing"),
     ("three orders failed, closed", live("WAITING_TO_RETRY", "x", failed=failed(3), phase="Waiting for market"), {"now": NOW.replace(hour=22)}, "Live 4821",
      "Market closed", f"Opens tomorrow {MORNING}", ""),
-    ("loss stop", live("RISK_BLOCKED", "DAILY_LOSS_STOP", held=HELD), {}, "Live 4821", "Loss stop reached",
-     "No more buys today, sales still run. 0.3282 TQQQ held", "loss"),
-    ("loss stop, quiet", live(), {"day": {**DAY, "loss": {"today": True}, "held": [], "orders": []}}, "Live 4821", "Loss stop reached",
-     "No more buys today, sales still run", "loss"),
+    ("loss stop", live("RISK_BLOCKED", "DAILY_LOSS_STOP", held=HELD), {}, "Live 4821", "Loss limit reached",
+     "No more buys today. It still sells. 0.3282 TQQQ held", "loss"),
+    ("loss stop, quiet", live(), {"day": {**DAY, "loss": {"today": True}, "held": [], "orders": []}}, "Live 4821", "Loss limit reached",
+     "No more buys today. It still sells", "loss"),
     ("loss stop, closed", live("RISK_BLOCKED", "DAILY_LOSS_STOP", held=HELD, phase="Waiting for market"), {"now": NOW.replace(hour=22)}, "Live 4821",
-     "Loss stop reached", "No more buys today. Market closed. 0.3282 TQQQ held", "loss"),
-    ("recovery", live(), {"day": {**DAY, "loss": {"paused": True}, "held": [], "orders": []}}, "Live 4821", "Buying is paused", "since the loss stop. Sales still run", "loss"),
+     "Loss limit reached", "No more buys today. Market closed. 0.3282 TQQQ held", "loss"),
+    ("recovery", live(), {"day": {**DAY, "loss": {"paused": True}, "held": [], "orders": []}}, "Live 4821", "Buying is paused", "After the loss limit. It still sells", "loss"),
     ("silent broker", live("READ_UNAVAILABLE", held=HELD, unread_since=SEEN.isoformat()), {}, "Live 4821", "Robinhood is silent",
      "for 9 minutes. Nothing is sold meanwhile. 0.3282 TQQQ held", "broker"),
     ("Robinhood not reached yet", live("READ_UNAVAILABLE", held=HELD, phase="Waiting for Robinhood", unread_since=NOW.isoformat()), {}, "Live 4821",
-     "Waiting for Robinhood", "Nothing is sold meanwhile. 0.3282 TQQQ held", "waiting"),
+     "Waiting for Robinhood", "0.3282 TQQQ held", "waiting"),
     ("Robinhood not reached at night", live("READ_UNAVAILABLE", phase="Waiting for Robinhood", unread_since=NOW.isoformat()), {"now": NOW.replace(hour=23)}, "Live 4821",
      "Asking again", "Robinhood did not answer", ""),
     ("no checks", live(), {"unchecked": 480}, "Live 4821", "No checks", "for 8 minutes. Nothing is sold meanwhile", "checks"),
@@ -214,8 +219,8 @@ TABLE = (
      "Set it now. Until then nothing trades. 0.3282 TQQQ held", "clock"),
     ("refused", live("RISK_BLOCKED", "TQQQ: The broker refused to check this order"), {}, "Live 4821", "Order refused",
      "by Robinhood. GRANDE asks again", "refused"),
-    ("foreign shares", live("RISK_BLOCKED", "UNMANAGED_INVENTORY"), {}, "Live 4821", "Nothing is bought", "while a rest of another fund is held", "foreign"),
-    ("three at once", live("RISK_BLOCKED", "DAILY_LOSS_STOP", held=HELD, cover={"clock_slow": True}), {"unchecked": 480}, "Live 4821", "Loss stop reached",
+    ("foreign shares", live("RISK_BLOCKED", "UNMANAGED_INVENTORY"), {}, "Live 4821", "Buys nothing", "while a rest of another fund is held", "foreign"),
+    ("three at once", live("RISK_BLOCKED", "DAILY_LOSS_STOP", held=HELD, cover={"clock_slow": True}), {"unchecked": 480}, "Live 4821", "Loss limit reached",
      "No checks for 8 minutes, and 1 more. 0.3282 TQQQ held", "loss checks clock"),
     # After it, and without an answer.
     ("ended", {**READY, "phase": "Error", "error": "x", "account_masked": "•••4821"}, {}, "Account 4821", "Ended by itself", "Nothing is bought or sold now", "ended"),
@@ -223,9 +228,9 @@ TABLE = (
      "Nothing is bought or sold now", "ended"),
     ("not continued", {**READY, **LEFT, "phase": "Recovery blocked", "error": "x"}, {}, "GRANDE Alpha", "Could not continue", "Nobody manages 0.3282 TQQQ", "ended"),
     ("sold by the owner", {**READY, **LEFT, "phase": "Error", "error": "The broker reports 0.0 TQQQ but GRANDE recorded 0.3282. It cannot trade"}, {}, "GRANDE Alpha",
-     "Holdings differ", "Robinhood has 0 TQQQ. GRANDE recorded 0.3282", "differs"),
+     "Holdings differ", "Robinhood has 0 TQQQ, GRANDE recorded 0.3282", "differs"),
     ("left in another account", {**READY, **LEFT}, {"day": {**DAY, "held": [], "orders": []}}, "GRANDE Alpha", "Nobody is watching",
-     "0.3282 TQQQ still held, in another account", "left"),
+     "0.3282 TQQQ still held, in another account. GRANDE does not sell it now", "left"),
     ("ended with a holding", {**READY, **LEFT, "phase": "Error", "error": "x", "account_masked": "•••4821"}, {}, "Account 4821", "Ended by itself",
      "Nobody manages 0.3282 TQQQ", "ended"),
     ("order left", {**READY, **LEFT, "order_unresolved": True}, {}, "GRANDE Alpha", "One order has no answer",
@@ -241,7 +246,7 @@ TABLE = (
     ("order left open", {**READY, **LEFT, "order_unresolved": True, "order_open": True}, {}, "GRANDE Alpha", "One order was left open",
      "Nobody manages 0.3282 TQQQ", "remains left"),
     ("only an order left open", {**READY, "order_unresolved": True, "order_open": True}, {}, "GRANDE Alpha", "One order was left open",
-     "To cancel it, use the Robinhood app", "remains"),
+     "Cancel it in the Robinhood app", "remains"),
     ("crash", {**AWAY, **LEFT, "absent": True}, {"last": LAST}, "Live 4821, interrupted", "Nobody is watching", "0.3282 TQQQ still held", "interrupted"),
     ("crash, nothing held", {**AWAY, "absent": True}, {"last": LAST}, "Live 4821, interrupted", "Nobody is watching", "Live was interrupted", "interrupted"),
     ("silent worker", {**AWAY, **LEFT}, {"last": LAST, "seen": SEEN}, "Live 4821", "May still trade",
@@ -251,10 +256,10 @@ TABLE = (
     ("silent, order open", {**AWAY, **LEFT, "order_unresolved": True}, {"last": LAST}, "Live 4821", "May still trade",
      "One order has no answer. 0.3282 TQQQ held", "silent unsettled"),
     ("order left, worker ended", {**STOPPED, "idle": False, "order_unresolved": True, "order_unclear": True}, {}, "GRANDE Alpha", "One order has no answer", "Look for it in the Robinhood app", "order"),
-    ("records", {**AWAY, "control_record": "unavailable", "recorded_running": None}, {}, "GRANDE Alpha", "May still trade", "Its records cannot be read", "records"),
+    ("records", {**AWAY, "control_record": "unavailable", "recorded_running": None}, {}, "GRANDE Alpha", "Records unreadable", "It may still trade. Check Robinhood", "records"),
     ("stop saved", {**STOPPED, **LEFT}, {"stop_requested": True}, "GRANDE Alpha", "STOP not confirmed", "Nobody manages 0.3282 TQQQ", "saved left"),
     ("stop failed", live(held=HELD), {"stop_failed": True, "error": "x"}, "Live 4821", "STOP failed",
-     "Stop your orders in the Robinhood app now. 0.3282 TQQQ held", "stop"),
+     "It may still trade. 0.3282 TQQQ held", "stop"),
     ("other version", {**READY, "version": "0.1"}, {}, "GRANDE Alpha", "Older version", "still runs. Stop and exit, then start again", "version"),
     ("stopping", live(held=HELD), {"moment": "stopping"}, "Live 4821", "Stopping", "0.3282 TQQQ held", ""),
     ("closing", READY, {"moment": "closing"}, "GRANDE Alpha", "Stopping", "then GRANDE closes", ""),
@@ -281,6 +286,13 @@ def _ink(part):
         letters = metrics.tightBoundingRect(line).translated(box.x(), box.y() + metrics.ascent() + number * metrics.lineSpacing())
         ink = ink.united(QRectF(box.x(), letters.y(), box.width(), letters.height()))
     return ink
+
+
+def _written(desk) -> list:
+    """What the play money page says and offers now. Its mark is left out: it has the head to itself."""
+    from PySide6.QtWidgets import QLabel
+
+    return [part for part in (*desk.findChildren(QLabel), desk.action, desk.set_up) if not part.isHidden() and part.text() and part is not desk.mark]
 
 
 def _crowded(window, parts) -> list:
@@ -334,14 +346,11 @@ def _text_size(scale: float):
 
 def check_situations() -> None:
     """The words, their order when several things are wrong, their number, and their room in windows of all sizes."""
-    from PySide6.QtWidgets import QLabel
-
-    from grande_alpha.ui import scene
-    from grande_alpha.ui.research_desk import ResearchDesk, live_view, paper_view
+    from grande_alpha.ui.research_desk import ResearchDesk, paper_view
     from grande_alpha.ui.themes import load_fonts
 
     load_fonts()
-    desk = ResearchDesk()
+    desk = ResearchDesk(print, print, print)
     for name, status, known, *told, keys in TABLE:
         known = {"now": NOW, **known}
         found = situation(status, **known)
@@ -350,23 +359,19 @@ def check_situations() -> None:
         require((found.light == "gone") is (name in ECLIPSED) and (found.light == "unknown") is (keys.split()[:1] in (["stop"], ["silent"], ["saved"], ["records"])),
                 f"The light of {name} is {found.light!r}")
         count = len(found.spoken.split())
-        require(count <= (20 if found.trouble else 30 - len(desk.names) - 5), f"{name} needs {count} words")
+        require(count <= (20 if found.trouble else 19), f"{name} needs {count} words")
         last, day = known.get("last") or {}, known.get("day")
         held = holdings(status, last, day)
         require(not held or any(symbol in found.spoken for symbol in held) or found.paper, f"{name} hides what is held")
-        view = paper_view(status.get("research") or last["research"], trouble=found.trouble) if found.paper else live_view(
-            day, held, known["now"], running=status.get("running") is True, light=found.light)
-        for width, height in ((390, 420), (390, 780), (700, 500), (1120, 780), (2560, 1440)):
+        play = play_money(status, last)  # The words of its own page.
+        require(play.paper and (not found.paper or found.trouble or (play.words, play.line) == (found.words, found.line)), f"The play money page says for {name}: {play}")
+        view = paper_view(status.get("research") or last.get("research") or {}, trouble=play.trouble)
+        for width, height in ((390, 300), (390, 660), (700, 380), (1040, 660), (2320, 1320)):  # What the frame leaves in windows of all sizes.
             desk.resize(width, height)
-            desk.tell(found, view, team=found.paper or not found.trouble)
-            shown = [part for part in (*desk.findChildren(QLabel), desk.action, desk.details, desk.trades, desk.live, desk.stop, desk.menu)
-                     if not part.isHidden() and part.text() or part is desk.menu]
-            shown.remove(desk.mark)  # It has the head to itself, up to the menu.
-            require(not (crowded := _crowded(desk, shown)), f"{name} at {width} x {height}: {crowded}")
+            desk.tell(play, view, team=True)
+            require(not (crowded := _crowded(desk, _written(desk))), f"{name} at {width} x {height}: {crowded}")
             require(desk.large.sizeHint().width() <= desk.large.width() and desk.mark.sizeHint().width() <= desk.mark.width(),
                     f"{name} at {width} x {height} is cut off")
-        for drawn in (view, live_view(day, held, NOW - timedelta(days=1), running=False, light=found.light)):  # The other one on a Sunday.
-            scene.still(390, 420, 1, drawn)
     desk.deleteLater()
 
 
@@ -381,6 +386,7 @@ async def check_safety(directory) -> None:
     from grande_alpha.ui.approval import StartApprovalDialog
     from grande_alpha.ui.file_window import FileWindow
     from grande_alpha.ui.session_window import SessionWindow
+    from grande_alpha.ui.stop_seal import StopSeal
     from grande_alpha.ui.strategy_comparison import StrategyComparisonDialog
     from grande_alpha.ui.trade_history import TradeHistoryDialog
 
@@ -405,13 +411,12 @@ async def check_safety(directory) -> None:
     window._review_result = {"scope_digest": "a", "generation": 2}
     window._status = {**window._status, "running": False}
     await window._authorize_and_start("AUTHORIZE a")
-    require(sent == ["authorize", "start", "status"] and window.desk.situation.words == "Watching" and not window._failure,
-            f"A session that runs is shown as not started: {window.desk.situation.spoken}")
-    # Trade approvals hinder no play money, and are quiet while a session runs. What needs the owner is said in the tray, once each time it begins.
-    for state, action in (({**READY, "approvals_required": True}, "Try play money"), ({**status, "approvals_required": True}, "")):
+    require(sent == ["authorize", "start", "status"] and window.situation.words == "Watching" and not window._failure,
+            f"A session that runs is shown as not started: {window.situation.spoken}")
+    # Trade approvals are quiet, also while a session runs. What needs the owner is said in the tray, once each time it begins.
+    for state in ({**READY, "approvals_required": True}, {**status, "approvals_required": True}):
         window._apply_status(state)
-        shown = "" if window.desk.action.isHidden() else window.desk.action.text()
-        require("Robinhood asks you" in window.desk.situation.spoken and shown == action, f"With Trade approvals on, the desk offers {shown!r}")
+        require("Robinhood asks you" in window.situation.spoken, f"With Trade approvals on, the window says {window.situation.spoken!r}")
     window._activity_log.clear()
     order = {"text": "buy TQQQ, about $10.00", "at": NOW.isoformat()}
     for change in (("SETTLING", False), ("WAITING_FOR_YES", False), ("WAITING_FOR_YES", False), ("NO_TICKET", False), ("WAITING_FOR_YES", False), ("NO_TICKET", True)):
@@ -423,12 +428,12 @@ async def check_safety(directory) -> None:
     window._apply_status(status)
     window._show_error("Fixture", "Live did not start")
     window._apply_status({**status, "running": False, "phase": "Connected", "error": "Fixture of the worker"})
-    require("Live did not start" in window.desk.situation.spoken, f"A failed start is no longer told: {window.desk.situation.spoken}")
+    require("Live did not start" in window.situation.spoken, f"A failed start is no longer told: {window.situation.spoken}")
     window._apply_status(status)
-    require("did not start" not in window.desk.situation.spoken + window.banner.text(), "A failed start is still told while Live trades")
+    require("did not start" not in window.situation.spoken + window.banner.text(), "A failed start is still told while Live trades")
     # Closing, holdings and STOP while GRANDE does not answer: nothing is called over or empty.
     asked = []
-    for name, away, last, wanted in (("silent", {**AWAY, "control_record": "unavailable"}, status, "May still trade"), ("crashed", {**AWAY, "absent": True}, status, "Live was interrupted"),
+    for name, away, last, wanted in (("silent", {**AWAY, "control_record": "unavailable"}, status, "It may still trade"), ("crashed", {**AWAY, "absent": True}, status, "Live was interrupted"),
                                      ("order", {**STOPPED, "order_unresolved": True}, {}, "One order has no answer"),
                                      ("silent paper", PAPER_SILENT, paper(), "No contact"), ("stopped", STOPPED, {}, "Close GRANDE?")):
         window._last_worker_status, window._status_epoch = last, window._status_epoch + 1
@@ -452,7 +457,7 @@ async def check_safety(directory) -> None:
     keys, window._strategy_dialog = (Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier), compare
     for show in (None, lambda: window._show_setup("broker"), window._show_details, window._show_chat, window._show_paper_journal,
                  window._show_trade_history, window._show_strategy_comparison, window._strategy_dialog._open_download,
-                 window._show_about, lambda: window._edit_candidate(new=True), window.paper_strategy.edit.click,
+                 window._show_about, lambda: window._edit_candidate(new=True), window.strategy_page._open_past,
                  lambda: StartApprovalDialog(window, {"scope_digest": "a" * 64}).show(), window.close,
                  *((lambda opener=opener, choose=choose: (opener.show(), choose())) for opener, choose in (
                      (setup, window._choose_candidate), (setup, window._choose_authorization), (setup, window._choose_earnings_database),
@@ -468,7 +473,8 @@ async def check_safety(directory) -> None:
             require(len(opened) == (show is not None) + len(files), f"These windows are open: {[part.windowTitle() for part in opened]}")
             require(QApplication.activeModalWidget() is None, f"{[part.windowTitle() for part in opened]} holds up the other windows")
             part = (files or opened or [window])[0]
-            name, seal = part.windowTitle(), next(seal for seal in part.findChildren(type(window.stop_button)) if seal.window() is part)
+            name, seal = part.windowTitle(), window.stop_button if part is window else next(
+                seal for seal in part.findChildren(StopSeal) if seal.window() is part)
             require(part.focusWidget() is not seal, f"{name} opens with STOP under the space bar")
             part.resize(370, 650)
             part.activateWindow()
@@ -513,12 +519,11 @@ async def check_safety(directory) -> None:
         window._begin_stop_and_exit()
         await settle()
         require(sent[0] == "stop" and "shutdown" in sent, f"A picture that cannot be drawn held STOP up: {sent}")
-        require("Look at your account in the Robinhood app" in window.desk.situation.spoken, "The desk hides that its picture failed")
+        require("Look at your account in the Robinhood app" in window.situation.spoken, "The desk hides that its picture failed")
     if window._exit_warning_box is not None:
         window._exit_warning_box.accept()
     window._stop_requested = window._exit_in_flight = window._stop_in_flight = False
     await check_stop(directory / "first")
-    check_rules(directory)
     check_limits(window)
     await check_session(window, sent)
     await check_compare(window)
@@ -551,30 +556,32 @@ async def check_stop(directory) -> None:
         took = perf_counter() - at
         while window._tasks:
             await asyncio.gather(*window._tasks, return_exceptions=True)
-        desk = window.desk
-        shown = "" if desk.action.isHidden() else desk.action.text()
+        desk, told = window.practice.desk, window.situation.spoken
+        shown = desk.action.text() if desk.action.isVisibleTo(desk) and desk.action.isEnabled() else ""
+        bar = window.frame.bar
+        seen = window.frame.note_text.text() or " ".join(bar.lines.lines if bar.told else ()) or desk.situation.spoken  # The line above the bar, the bar, or the play money.
         require(took < .1, f"STOP answers after {took * 1000:.0f} ms")
-        require(wanted in desk.situation.spoken and (wanted == "STOP failed" or "STOP" not in desk.situation.spoken) and shown == action,
-                f"STOP says {desk.situation.spoken!r} beside {shown!r}, not {wanted!r}")
+        require(wanted in told and wanted in seen and (wanted == "STOP failed" or "STOP" not in told) and shown == action,
+                f"STOP says {told!r} and {seen!r} beside {shown!r}, not {wanted!r}")
 
     window._request = request
     window._apply_disconnected_status({"worker_reachable": False, "control_record": "missing", "idle": True, "phase": "Not started", "guidance": "Fixture"})
     for _press in range(2):
-        await stop("Nothing was running", "Try play money")
+        await stop("Nothing was running", "Start")
     require(not any(directory.iterdir()), "STOP left something on a PC where nothing ever ran")
     with patch.object(window, "_write_durable_stop_fence", side_effect=RuntimeError("Fixture records")):
         await stop("STOP failed")
         answers |= {"research_paper_start": paper()["research"], "status": paper()}
         window._launcher = lambda *_args, **_options: SimpleNamespace(request=None)
         await window._start_paper()
-        require("STOP" not in window.desk.situation.spoken, f"An old failure stands over a new run: {window.desk.situation.spoken}")
+        require("STOP" not in window.situation.spoken, f"An old failure stands over a new run: {window.situation.spoken}")
     ended = paper("Stopped")
-    for number, wanted in ((3, "Play money stopped"), (4, "Nothing was running"), (6, "Play money stopped")):  # Five was a run from the phone.
+    for number, wanted in ((3, "Stopped, −"), (4, "Nothing was running"), (6, "Stopped, −")):  # Five was a run from the phone.
         answers["stop"] = {**ended, "generation": number}
-        await stop(wanted, "Again")
+        await stop(wanted, "Start again")
     # While the browser waits for the sign-in, STOP answers there. A session that was ended together with its worker is stopped for certain.
     window._busy, answers["stop"] = "connect", {**ended, "generation": 7}
-    await stop("Nothing was running", "Again")
+    await stop("Nothing was running", "Start again")
     require(not window._busy and window._can_start_paper(), "After STOP a sign-in still holds up play money")
     window._busy, window._last_worker_status, answers["stop"] = "", {}, WorkerNotRunning()
     with contextlib.closing(WorkerControlStore(directory / "grande_alpha.db")) as control:
@@ -600,8 +607,8 @@ async def check_stop(directory) -> None:
         control.start("x")
     window._request = request
     window._apply_disconnected_status(disconnected_worker_status(directory, absent=True))
-    require("Nobody is watching" in window.desk.situation.spoken, f"A session whose worker is gone is told as {window.desk.situation.spoken!r}")
-    await stop("Stopped", "Try play money")
+    require("Nobody is watching" in window.situation.spoken, f"A session whose worker is gone is told as {window.situation.spoken!r}")
+    await stop("Stopped", "Start")
 
     async def late(*_args, **_options):  # Windows needs half a second to know that no worker is there.
         await asyncio.sleep(.6)
@@ -614,11 +621,11 @@ async def check_stop(directory) -> None:
         return {**ended, "generation": number}
 
     window._request = late
-    await stop("Nothing was running", "Try play money")
+    await stop("Nothing was running", "Start")
     with contextlib.closing(WorkerControlStore(directory / "grande_alpha.db")) as control:
         window._apply_status({**ended, "generation": control.current().generation})
     window._request = slow
-    await stop("Nothing was running", "Again")
+    await stop("Nothing was running", "Start again")
     window._closing = True
     window.close()
 
@@ -661,79 +668,6 @@ def _choose_file(window, name: str = ""):
     return files
 
 
-def check_rules(directory) -> None:
-    """A wrong number or file changes no rule, a draft is never lost, and only Use takes it over."""
-    from PySide6.QtWidgets import QApplication
-
-    from grande_alpha.strategy.registry import STRATEGIES, strategy_catalog
-    from grande_alpha.ui import strategy_picker
-    from grande_alpha.ui.file_window import ask_file
-    from grande_alpha.ui.strategy_picker import StrategyPicker
-
-    picker, path, broken, named = StrategyPicker(empty=("None", "Fixture")), directory / "rule.json", directory / "broken.json", []
-    picker.data_dir = directory  # Alone, it is its own main window.
-    picker.show()
-    picker.edit.click()
-    window = picker._editor
-    require(list(window.buttons) == [None, *(name for name in STRATEGIES if name != "cash"), "cash"], "The rule window hides a rule")
-    window.buttons["ema_momentum"].click()
-    window.details_button.click()
-    for key, wrong, told in (("fast_ema", "x", "Fast average"), ("fast_ema", "21", "Fast average"), ("trend_threshold_bps", "1,000", "use a point")):
-        kept = window.fields[key].text()
-        window.fields[key].setText(wrong)
-        window.use_button.click()
-        require(window.isVisible() and told in window.status.text() and picker.profile is None, f"{wrong} was taken for {key}: {window.status.text()!r}")
-        window.fields[key].setText(kept)
-    window.fields["fast_ema"].setText("7")
-    window.save_button.click()
-    _choose_file(window, "rule")
-    require("Press Use" in window.status.text() and picker.profile is None, f"Saving a draft says {window.status.text()!r}")
-    ask_file(window, "Fixture", directory / "CAPITALS.JSON", "Rule (*.json)", lambda target, _over: named.append(target.name), save=True)
-    _choose_file(window)
-    require(named == ["CAPITALS.JSON"], f"An ending in capitals is doubled: {named}")
-    saved = path.read_bytes()
-    window.fields["fast_ema"].setText("9")
-    window.save_button.click()
-    files = _choose_file(window, "rule.json")
-    require(files.isVisible() and path.read_bytes() == saved, "A file was replaced without a question")
-    files.accept()
-    require(b'"fast_ema": 9' in path.read_bytes(), "Replace did not replace the file")
-    path.write_bytes(saved)
-    picker.hide()
-    require(not window.isVisible(), "A rule window stays without its page")
-    picker.show()
-    require(picker._editor is window and window.isVisible() and window.fields["fast_ema"].text() == "9", "An open draft was thrown away")
-    window.details_button.click()
-    require("changed" in window.buttons["ema_momentum"].text(), "A changed rule looks like the one it came from")
-    window.details_button.click()
-    window.reset_button.click()
-    require(window.fields["fast_ema"].text() == "8" and "changed" not in window.told.text(), "Defaults did not set the rule back")
-    broken.write_text(saved.decode().replace('"fast_ema": 7', '"fast_ema": 7, "code": 1'))
-    window.details_button.click()
-    for chosen, told in ((broken, "this is not a rule of GRANDE"), (path, "not in use yet")):
-        window.load_button.click()
-        _choose_file(window, chosen.name)
-        require(told in window.status.text() and picker.profile is None, f"Loading {chosen.name} says {window.status.text()!r}")
-    require(picker.resume_edit() and "First press Use" in window.status.text(), "A start behind an open draft says nothing")
-    window.use_button.click()
-    require(picker.profile.config.fast_ema == 7 and picker.title_label.text() == "Two averages, changed", "Use did not take the loaded rule")
-    picker.close()
-    # Real money: only the rules for it, each with what past prices say about it.
-    rules = [rule | {"live": rule["profile"]["name"] != "ema_momentum"} for rule in strategy_catalog()]
-    with patch.object(strategy_picker, "strategy_catalog", lambda: rules):
-        picker = StrategyPicker(night=True)
-        picker.data_dir = directory
-        picker.edit.click()
-    window = picker._editor
-    window.load(path)
-    require("ema_momentum" not in window.buttons and "paper only" in window.status.text(), "The broker setup offers a rule that is for paper only")
-    window.buttons["cash"].click()
-    told = window.line_of_choice.text()
-    require(strategy_picker.evidence(window._profile()) in told and "Ten years" not in told, f"The broker setup hides what past prices say: {told!r}")
-    window.reject()
-    QApplication.processEvents()
-
-
 def check_limits(window) -> None:
     """A saved setup says only what is true for it, and one whose rule has changed opens as a draft."""
     from PySide6.QtTest import QTest
@@ -745,10 +679,10 @@ def check_limits(window) -> None:
     setup, path = window.setup_dialog, window.data_dir / "limits.json"
     rule = strategy_profile("qqq_momentum")
 
-    def load(symbols, version=1, **more):
-        document = example_candidate()
+    def load(symbols, version=1, by_night=False, **more):
+        document = example_candidate() if by_night else before_the_night(example_candidate())
         document["scope"] |= {"account_number": "FIXTURE", "allowed_symbols": symbols, **more}
-        document |= {"schema_version": 2, "strategy": rule.as_dict() | {"version": version}}
+        document["strategy"] = rule.as_dict() | {"version": version}
         path.write_text(json.dumps(document), encoding="utf-8")
         window._load_candidate(path)
 
@@ -762,6 +696,9 @@ def check_limits(window) -> None:
         require("buys nothing before it ends" in ended and "buys nothing" not in terms, "The terms name what a session buys that buys nothing")
         require(window._candidate_ready and all((rule.rule.label in text) is named for text in (window.candidate_limits.text(), setup.note.text(), terms)),
                 f"A setup for {symbols} names the wrong rule: {window.candidate_limits.text()!r}")
+        require("night" not in window.candidate_limits.text(), "Limits for the day alone promise the night")
+    load(["TQQQ"], by_night=True)
+    require(f"{rule.rule.label}, day and night" in window.candidate_limits.text(), f"The chosen limits hide the night: {window.candidate_limits.text()!r}")
     # What the check would refuse is named at once, and not offered to it.
     for symbols, more, name in ((["QQQ"], {}, "Funds"), (["TQQQ"], {"max_orders": 1_000_000}, "Orders a day"), (["TQQQ"], {"expires_at": "soon"}, "Until")):
         load(symbols, **more)
@@ -769,11 +706,12 @@ def check_limits(window) -> None:
     path.write_text("not a setup", encoding="utf-8")
     window._load_candidate(path)
     require(window.setup_banner.text() == "This is not a setup of GRANDE", f"A wrong file says {window.setup_banner.text()!r}")
-    require((setup.large.text(), setup.line.text(), window.new_candidate_button.objectName()) == ("Your limits", "Setup could not be read", "primary"),
+    require((setup.large.text(), setup.line.text(), window.new_candidate_button.objectName()) == ("Your limits", "Setup cannot be read", "primary"),
             f"A damaged file has no way out: {setup.large.text()}, {setup.line.text()}")
-    load(["TQQQ"], version=0)
-    require((setup.large.text(), setup.line.text()) == ("Choose a rule", "Yours has changed") and window.edit_candidate_button.isEnabled() and not window._candidate_ready,
-            f"A setup with an older rule says {setup.line.text()!r}")
+    for by_night in (True, False):
+        load(["TQQQ"], version=0, by_night=by_night)
+        require((setup.large.text(), setup.line.text()) == ("Choose a strategy", "Yours has changed") and window.edit_candidate_button.isEnabled() and not window._candidate_ready,
+                f"A setup with an older rule says {setup.line.text()!r}")
     window.edit_candidate_button.click()
     editor = window._candidate_editor
     editor.hide()
@@ -782,7 +720,7 @@ def check_limits(window) -> None:
     window.edit_candidate_button.click()
     require(window._candidate_editor is editor and editor.isVisible(), "An open form cannot be brought back")
     editor.save_button.click()
-    require(editor.isVisible() and editor.status.text() == "Not saved. Rule: choose one", "An older rule was swapped without a word")
+    require(editor.isVisible() and editor.status.text() == "Not saved. Strategy: choose one", "An older rule was swapped without a word")
     editor.inputs["max_order_usd"].setText("$1,000")
     editor.strategy.set_profile(rule)
     editor.save_button.click()
@@ -891,7 +829,7 @@ async def check_session(window, sent) -> None:
     # An open approval comes back instead of a new sign-in.
     review = {"account": "FIXTURE", "scope_digest": "a", "generation": 2, "limits": {"max_exposure_usd": 100}}
     window._review_result, window._approval_dialog = review, StartApprovalDialog(window, review)
-    require({"You can lose all of it.", "STOP does not sell."} <= set(window._approval_dialog._risks), "The approval hides what can happen")
+    require({"You can lose all of it.", "No proven edge.", "STOP does not sell.", "The loss limit only stops buying.", "One device only."} <= set(window._approval_dialog._risks), "The approval hides what can happen")
     for can_buy, told in ((True, "Buys up to $100"), (False, "Buys nothing before it ends")):
         dialog = StartApprovalDialog(window, review | {"can_buy": can_buy})
         shown = f"{dialog.lead.text()} {dialog.large.text()} {dialog.line.text()}"
@@ -926,6 +864,7 @@ async def check_session(window, sent) -> None:
     # What the rule waits for stands in Details while it waits, and never where nothing can be bought anyway.
     waits = {"rule_state": "not_today", "rule_note": "Fixture reason. Tomorrow again"}
     for cover, more, told in ((waits, {}, ("No buying today", "Fixture reason")), ({"rule_state": "ready"}, {}, ("Watching", "Nothing held")),
+                              ({"rule_state": "no_prices", "rule_note": "Fixture reason"}, {"last_cycle": live(without=lacks(5, "signal", "QQQ"))["last_cycle"]}, ("No QQQ prices", "No buying yet")),
                               (waits, {"running": False, "phase": "Stopped"}, None)):
         window._apply_status({**live(cover=cover), "scope_digest": "a", "account": "FIXTURE", **more})
         window._day = {"approval": {"expires_at": now}}
@@ -941,31 +880,19 @@ async def check_session(window, sent) -> None:
     used = {name: value for name, value, *_share in window._live_facts({}, "") if name.endswith("today")}
     require(used == {"Traded today": "$60 of $200", "Orders today": "6, only sales after 5"}, f"What is used up is told as {used}")
     window._apply_status({**READY, "scope_digest": ""})
-    # Tab goes round the whole page, and in the rule window it does not begin at STOP.
+    # Tab goes round the whole page.
     window._show_setup("paper")
-    window.paper_strategy.edit.click()
-    rules = window.paper_strategy._editor
-    seen = {}
-    for part, presses in ((setup, 12), (rules, 1)):
-        part.activateWindow()
-        QApplication.processEvents()
-        seen[part] = set()
-        for _ in range(presses):
-            QTest.keyClick(part.focusWidget() or part, Qt.Key.Key_Tab)
-            seen[part].add(part.focusWidget())
-    require({setup.amount, setup.source, setup.stop_button} <= seen[setup], "Tab does not reach everything on the Paper page")
-    require(rules.stop_button not in seen[rules], "In the rule window the first Tab lands on STOP")
-    rules.reject()
+    setup.activateWindow()
+    QApplication.processEvents()
+    seen = set()
+    for _ in range(12):
+        QTest.keyClick(setup.focusWidget() or setup, Qt.Key.Key_Tab)
+        seen.add(setup.focusWidget())
+    require({setup.amount, setup.source, setup.rule.edit, setup.stop_button} <= seen, "Tab does not reach everything on the Paper page")
     setup.show_details(True)
     require(not any(part.isEnabled() for part in (setup.amount, setup.source, setup.rule.edit)), "Keys change what lies under the details")
     setup.show_details(False)
     require(setup.amount.isEnabled(), "The amount stays locked after the details")
-    sent.clear()
-    window.desk.menu.click()
-    QTest.keyClick(window.menu, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
-    await asyncio.gather(*window._tasks)
-    window.menu.close()
-    require("stop" in sent, "An open menu keeps the keys of STOP")
     # A worker that is frozen while GRANDE exits: the stop is saved at once, and STOP still answers.
     frozen, answer, saved = asyncio.Event(), window._request, []
 
@@ -1090,7 +1017,7 @@ async def check_compare(window) -> None:
 
     with patch.object(strategy_comparison, "load_strategy_dataset", lambda _path: SimpleNamespace(interval="5m")), \
          patch.object(strategy_comparison, "compare_strategies", result):
-        compare.strategy._select("ema_momentum")
+        compare.strategy.set_profile(strategy_profile("ema_momentum"))
         compare.start()
         await compare._task
         require(asked[-1].interval_seconds == 300, "The bars were taken from the name of the file")
@@ -1115,34 +1042,36 @@ def check_text_sizes() -> None:
     from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
     from grande_alpha.ui.approval import StartApprovalDialog
-    from grande_alpha.ui.research_desk import ResearchDesk, live_view, paper_view
+    from grande_alpha.ui.research_desk import ResearchDesk, paper_view
 
     review = {"account_masked": "••••4821", "allowed_symbols": ["TQQQ", "SQQQ"], "scope_digest": "a" * 64, "replaces_approval": True,
               "expires_at": (datetime.now(UTC) + timedelta(days=9)).isoformat(), "limits": {
                   "max_order_usd": 10, "max_exposure_usd": 100, "max_daily_loss_usd": 5, "max_daily_notional_usd": 200, "max_orders": 5}}
     large = review | {"allowed_symbols": ["TQQQ", "SQQQ", "AAPL", "MSFT", "NVDA", "META", "GOOGL", "AMZN"], "limits": {
         name: 9999999.99 for name in review["limits"]} | {"max_orders": 500}}
-    quotes = {"opens_at": NOW.replace(hour=14, minute=30).isoformat(), "prices": [(60 * minute, 600 + minute / 50) for minute in range(200)]}
+    note = "At night one TQQQ costs $68.31 (5:41 PM). $50 per order buys nothing then."
+    told_at_night = ("At night whole shares at a fixed price; past prices showed no extra gain.",
+                     "If GRANDE is cut off, a night order can stay open until 8 PM New York.", note)
     owner = QWidget()
     for scale in (1, 1.25, 1.5, 2, 2.25):
         with _text_size(scale):
-            desk = ResearchDesk()
+            desk = ResearchDesk(print, print, print)
             desk.show()
             for name, status, known, *_told in TABLE[::4]:
-                found = situation(status, **{"now": NOW, **known})
-                view = paper_view(status.get("research") or known["last"]["research"], trouble=found.trouble) if found.paper else live_view(
-                    {"orders": []} | (known.get("day") or {}) | quotes, None, NOW, running=status.get("running") is True, light=found.light)
-                for size in ((round(195 + 195 * scale), 780), (700, max(500, round(210 + 210 * scale))), (1120, 780)):  # The least sizes grow too.
+                last = known.get("last") or {}
+                found = play_money(status, last)
+                view = paper_view(status.get("research") or last.get("research") or {}, trouble=found.trouble)
+                for size in ((round(195 + 195 * scale), round(200 + 100 * scale)), (round(195 + 195 * scale), 660), (700, max(380, round(160 + 160 * scale))), (1040, 660)):
                     desk.resize(*size)
-                    desk.tell(found, view, team=found.paper or not found.trouble and not status.get("running"))
-                    require(desk.large.sizeHint().width() <= desk.large.width() and desk.mark.geometry().right() < desk.menu.x(),
+                    desk.tell(found, view, team=True)
+                    require(desk.large.sizeHint().width() <= desk.large.width() and desk.mark.geometry().right() < desk.width(),
                             f"{name} is cut off at {size} with text x {scale}")
                     QApplication.processEvents()
-                    shown = [part for part in (*desk.names.values(), desk.first, desk.action, desk.details, desk.trades, desk.live, desk.stop) if not part.isHidden()]
-                    require(not (wrong := _crowded(desk, shown) or _faint(desk)), f"{name} at {size} with text x {scale}: {wrong}")
+                    require(not (wrong := _crowded(desk, _written(desk)) or _faint(desk)), f"{name} at {size} with text x {scale}: {wrong}")
             desk.close()
-            for asked, size in ((review, (560, 760)), (review, (0, 0)), (large, (0, 0))):  # No window is smaller than its least size.
-                dialog = StartApprovalDialog(owner, asked)
+            for asked, size in ((review, (560, 760)), (review, (0, 0)), (large, (0, 0)), (review | {"night": True}, (560, 760)), (large | {"night": True}, (0, 0))):
+                night = asked.get("night") is True  # No window is smaller than its least size.
+                dialog = StartApprovalDialog(owner, asked, note if night else "")
                 dialog.show()
                 dialog.resize(*size)
                 QApplication.processEvents()
@@ -1155,6 +1084,9 @@ def check_text_sizes() -> None:
                 require(dialog.column.geometry().bottom() < dialog.entry.y() and dialog.column.horizontalScrollBar().maximum() == 0
                         and dialog.column.verticalScrollBar().maximum() >= terms.height() - dialog.column.viewport().height(),
                         f"Terms of the approval are out of reach at {size} with text x {scale}")
+                nightly = dialog.nightly.text() if dialog.nightly.isVisible() else ""
+                require(all((part in nightly) is night for part in told_at_night) and ("Day and night." in dialog._risks, "Only in the day." in dialog._risks) == (night, not night),
+                        f"An approval {'with' if night else 'without'} the night says {nightly!r} and {dialog._risks}")
                 for label in terms.findChildren(QLabel):
                     needed = label.heightForWidth(label.width()) if label.wordWrap() else label.sizeHint().height()
                     require(label.height() >= needed and label.width() >= label.minimumSizeHint().width() and terms.rect().contains(label.geometry()),

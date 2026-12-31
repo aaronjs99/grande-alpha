@@ -5,7 +5,7 @@ const BRIEF = [
   [/^The approved time window has ended/, "Approved time is over"],
   [/^The time window of this setup has ended/, "Time is over"],
   [/^The approval was withdrawn|^Authorization has been revoked|^No saved approval|^The approval, its time/, "No valid approval"],
-  [/^(Order to|Outstanding)/, "One order has no answer"],
+  [/^(Order to|One order has no known end)/, "One order has no answer"],
   [/^Robinhood lists an open order/, "Foreign order open at Robinhood"],
   [/^GRANDE still holds (\w+)/, "Setup does not allow held $1"],
   [/^Robinhood account number: none/, "Wrong account number"],
@@ -41,5 +41,5 @@ function brief(text) {
 
 const ROBINHOOD = "Look at your orders and holdings in the Robinhood app.";
 const EDGE = "No proven edge. Ten years of prices showed no clear advantage of its default rule, and no other rule has shown one.";
-const RISK = "TQQQ and SQQQ can lose all the money you put in. The loss stop only blocks buying, so a loss can grow past it.";
-const ONE_DEVICE = "Only one device may trade an account, and GRANDE cannot check this. Stop your PC first.", LOSE = "You can lose all of it.", KEEPS = "It cancels no order and does not sell.";
+const RISK = "TQQQ and SQQQ can lose all the money you put in. The loss limit only blocks buying, so a loss can grow past it.";
+const LOSE = "You can lose all of it.", ENDS_PLAY = "This ends the play money run.";

@@ -195,6 +195,11 @@ class OrderIntent:
     time_in_force: str = "gfd"
     created_at: datetime = field(default_factory=utc_now)
 
+    @property
+    def night(self) -> bool:
+        """Whether it goes to the 24 Hour Market."""
+        return self.market_hours == "all_day_hours"
+
     def _validate_symbol(self) -> None:
         if self.symbol not in {"TQQQ", "SQQQ"}:
             raise ValueError("Automatic equity orders are restricted to TQQQ and SQQQ")

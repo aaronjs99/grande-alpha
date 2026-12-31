@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.31.0 - 2026-12-30
+
+**Review and approve your live setup again after this update.** An earlier approval covers only the day.
+Until then Home says **Trades by day only**.
+
+**GRANDE trades at night too**, in Robinhood's 24 Hour Market from Sunday 8 PM to Friday 8 PM in New York. This is on by default;
+**Trade at night** in **Limits** turns it off. [How it works](docs/USER_GUIDE.md#at-night)
+
+- Past prices showed no extra gain at night. Most likely it cost a little ([test](docs/historical/NIGHT_2026-12-30.md)).
+- At night GRANDE buys whole shares at a fixed price and has the order cancelled after a minute. **Per order** must allow at least
+  one share.
+- Day and night share the money and the daily limits, which count from 8 PM in New York.
+- **STOP** has an open night order cancelled. It does not sell. If GRANDE is cut off, that order can stay open until 8 PM.
+- A night order without an answer counts as absent only after 15 minutes, so the first sale of the day can wait until about 9:40.
+- Tested with a stand-in, not yet with Robinhood.
+
+**It goes on by itself** on the phone
+
+- When Android ends the app, a live session continues within the same approval, and a silent notice names the gap.
+- After a restart of the phone, or more than two hours off, it asks first: **Resume** is one tap.
+- If Robinhood lists an order of an agent that GRANDE does not know, it sends nothing, stops and calls you. Only one device may
+  trade an account.
+- It does not go on after **STOP**, a fault, **Sign out**, Android's own **Stop**, the end of the approval, or a fourth time within
+  an hour.
+
+**Orders**
+
+- You are told what was bought and sold once GRANDE knows it, several orders in one message, and no longer asked to check each fill.
+- After **STOP** GRANDE goes on looking for an order whose end it does not know. It needs no new approval and trades nothing.
+- An order that Robinhood takes but does not list no longer ends the session.
+- While an order's end is unknown, GRANDE no longer says **Nothing held**.
+- An order that is filled in part shows both numbers, such as **2 of 7 filled**.
+- Night purchases that nobody takes hold back no sale, and what failed at night does not delay the day.
+- If the last sale before the close fails, the phone rings once: nothing sells that fund before 9:30, unless you do.
+- If an order that is not from GRANDE ends a session, GRANDE names it: **Ended by another order**.
+
+**New on the phone and the desktop**
+
+- **Home**, **Activity**, **Practice** and **Limits**, and **Settings** for the rest. They replace the menu and most windows.
+- **Home** shows the account value, what GRANDE made today, what it holds, the latest orders and
+  [what a live session waits for](docs/USER_GUIDE.md#what-it-waits-for). Two short lines beside **STOP** say what runs.
+- **Strategy** shows a day of QQQ and when each strategy buys and sells. Sliders change the settings, and nothing is used until you
+  save and approve. [How to read it](docs/USER_GUIDE.md#choose-a-strategy)
+- Four new rules. **Day's average** may trade real money. **Speed**, **Speeding up** and **Back to average** are for paper only:
+  over ten years they did [worse than a steady holding](docs/historical/SLOPES_AND_AVERAGES_2026-12-30.md).
+- Three choices of amounts replace the example, and none is chosen for you. A first setup trades until you press **STOP**.
+- The daily loss stop is now called **Loss limit**. It has never sold anything.
+
+**Also on the phone**
+
+- Before **Stop and exit** and **Withdraw** the page says what that ends and whether an order stays open at Robinhood.
+- You can look up the orders of earlier days. Each sale shows what it brought after costs.
+- In the night market only what cannot wait rings.
+- The sign-in through a PC works on a real phone. Orders with this version have not been tried with Robinhood.
+
+**Also on the desktop**
+
+- After an interruption **Resume**, **Resolve the order** and **Clear pause** are buttons. They needed the command line.
+- **STOP** during a start says **Stopping** until the start has ended. Closing GRANDE while something starts asks first.
+
+**Smaller fixes**
+
+- The engine refuses a rule that is for paper only, whatever brought the setup to it.
+- GRANDE follows a long list of orders when Robinhood names its next page by a plain value instead of a link.
+- Limits that were saved with a rule for the day no longer keep the night off for the next rule.
+
 ## 0.30.4 - 2026-12-30
 
 - **Order sent** comes only once Robinhood has the order, and after the close the screen no longer stays on **Checking the last

@@ -93,7 +93,7 @@ def _load(paths: list[Path]):
 
 class TradeHistoryDialog(PictureWindow):
     def __init__(self, owner):
-        super().__init__(owner, "Trades", night=True)
+        super().__init__(owner, "Results", night=True)
         self._loaded = None
         self._qqq = None
         self._failed = False
@@ -313,7 +313,7 @@ class TradeHistoryDialog(PictureWindow):
         self._say(large, line)
 
     def _say(self, large, line, other="", other_line="", note="", names=(), months=()):
-        self.mark.setText("Trades" if self._loaded else "")
+        self.mark.setText("Results" if self._loaded else "")
         self.large.setText(large)
         self.line.setText(line)
         self._in_qqq = other

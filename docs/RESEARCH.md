@@ -4,6 +4,8 @@ No included rule has shown an advantage. Tests up to December 2026:
 
 - [All eight ETF rules](historical/EIGHT_RULES_2026-12-28.md) on ten years of prices: none reliably better than a steady holding,
   three reliably worse.
+- [Slopes and averages](historical/SLOPES_AND_AVERAGES_2026-12-30.md), four more rules at 140 settings, on the same years: three
+  reliably worse, Day's average not proven.
 - [The default rule](historical/RULE_GAP_2026-12-27.md) on the same years, and
   [on real prices of 2026](historical/LIVE_RULE_REPLAY_2026-12-26.md): no advantage.
 - [Other rules](historical/PROFIT_RESEARCH_2026-12-26.md) on ten years of minute prices and forty years of daily prices: none to
@@ -45,7 +47,7 @@ stock/ETF execution route.
 
 ## Strategy comparison
 
-**Menu → Compare** takes Alpaca's free delayed SIP history (**Get prices**) or an existing JSON cache (**Open file…**). Alpaca downloads
+**Practice → Compare rules** takes Alpaca's free delayed SIP history (**Get prices**) or an existing JSON cache (**Open file…**). Alpaca downloads
 native 1m or 5m QQQ/TQQQ/SQQQ bars for up to 60 calendar days of completed regular sessions.
 It requests split-adjusted prices (not dividend-adjusted), follows every pagination token,
 bounds response sizes and retained data, and streams cache writes to an atomic replacement. A
@@ -68,7 +70,7 @@ preserved. Other missing volume remains a limitation. The headless equivalent pr
 .\grande.ps1 cli research strategies compare --dataset path\to\historical-cache.json
 ```
 
-The comparison runs the full catalog, or one [profile](CONFIGURATION_CLI.md#etf-profiles)
+The comparison runs every rule that can read these bars, or one [profile](CONFIGURATION_CLI.md#etf-profiles)
 against cash. There is no parameter optimization. All use the
 same virtual money, costs, caps, settlement, exits and timing. Illustrative defaults are $1,000
 starting cash, at most $100 per entry, 40% exposure, 0.5% stop-risk budget, 2% daily loss pause,
@@ -79,7 +81,11 @@ Stops, size and holding time [differ in paper and live](USER_GUIDE.md#comparison
 | Profile | Name | Signal | Real money |
 | --- | --- | --- | --- |
 | `cash` | Cash | Zero ETF target. In a mixed account the earnings allocation is independent. | Yes |
-| `qqq_momentum` | Recent move | Rolling return over up to 120 minutes by default. Weak moves may keep a holding but cannot open one. | Yes. Often holds overnight |
+| `qqq_momentum` | Recent move | Rolling return over up to 120 minutes by default. Weak moves may keep a holding but cannot open one. | Yes, also [at night](USER_GUIDE.md#at-night). Often holds overnight |
+| `day` | Day's average | Distance from the average of all one-minute closes since the opening. | Yes. Often holds overnight |
+| `speed` | Speed | Slope of a line through the last 30 one-minute closes, the first derivative. | No, reliably worse than a steady holding |
+| `bend` | Speeding up | The same slope while a curve through the closes bends the same way, the second derivative. | No, reliably worse |
+| `band` | Back to average | Two standard deviations from the 20-minute average, against the move. | No, reliably worse |
 | `ema_momentum` | Two averages | Fast and slow exponential averages, confirmed by recent momentum. | No, reliably worse than a steady holding |
 | `multi_horizon_trend` | Three trends | Directional agreement at three lookbacks. | No, reliably worse |
 | `cost_aware_trend` | Strong trends | Three log returns above a cost and volatility hurdle. | No, never strong enough to buy |
@@ -241,8 +247,8 @@ or approve financial limits. Do not include secrets in briefs or research receip
 
 MCP (Model Context Protocol) is an optional local stdio connection for a compatible AI client.
 It is not a hosted URL and does not install a model, create a cloud account, or connect to every
-AI product. Install the package with `.\grande.ps1 setup`, connect and check your limits in the
-desktop, then press **Enable research MCP** in **Details → Log**. The equivalent CLI actions are
+AI product. Install the package with `.\grande.ps1 setup`, connect and review your limits in the
+desktop, then choose **Enable research MCP** in **Settings → Log and research tools**. The equivalent CLI actions are
 `.\grande.ps1 cli research mcp enable` and `.\grande.ps1 cli research mcp status`; status shows
 the local bridge path. Configure a compatible client to launch the Python program that `setup`
 printed with the arguments `-m grande_alpha.research.agent_mcp --bridge PATH`, where `PATH` is
@@ -278,7 +284,7 @@ security boundary. There is no network listener or persistent MCP authorization.
 
 ### Virtual paper sessions
 
-The desktop's **Paper setup** starts a paper session without requiring an external AI
+The desktop's **Practice** starts a paper session without requiring an external AI
 client. `start_paper_trading` offers the same operation through MCP. Both require explicitly
 supplied `initial_cash` and `trade_cash`. The desktop offers editable virtual defaults of $1,000
 and $100; these are not live financial limits. The default source is
@@ -290,7 +296,7 @@ public Bluesky search and a named local Ollama model are available for broker-qu
 the demo rejects these options. Social results are unverified, and Ollama receives only research
 observations and configured source excerpts. No X API or paid social connector is included.
 
-The simulation cannot reach order-placement methods. `stop_research` or **End** stops the
+The simulation cannot reach order-placement methods. `stop_research` or **STOP** ends the
 simulation and discards pending virtual intents; existing virtual fills and positions remain in
 the local paper journal. Reopening the desktop reconnects to an existing worker's reported
 paper journal; a fresh worker does not resume paper automatically and forgets the briefs and

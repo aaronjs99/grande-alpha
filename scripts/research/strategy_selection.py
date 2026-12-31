@@ -23,7 +23,7 @@ from grande_alpha.research.historical import assess_quality, dataset_hash, subse
 from grande_alpha.research.historical_models import HistoricalBundle
 from grande_alpha.research.historical_storage import load_bundle
 from grande_alpha.research.sandbox_models import SandboxConfig, interval_minutes
-from grande_alpha.strategy.registry import STRATEGY_NAMES, StrategyProfile, load_strategy
+from grande_alpha.strategy.registry import STRATEGIES, STRATEGY_NAMES, StrategyProfile, load_strategy
 
 SHORTLIST = tuple(STRATEGY_NAMES)
 COMPARISON_VERSION = 2
@@ -125,7 +125,8 @@ def compare_strategies(bundle: HistoricalBundle, *, base: SandboxConfig | None =
     # Freeze the signal cost hurdle before any cost stress. Cost stress changes fills,
     # not the candidate's entry formula. Full config and plan hashes expose reruns.
     base = replace(base, signal_cost_bps=base.strategy_config().round_trip_cost_bps)
-    configs = {name: replace(base, strategy_name=name) for name in (SHORTLIST if profile is None else ("cash",))}
+    offered = [name for name in SHORTLIST if STRATEGIES[name].reads(interval_minutes(bundle.interval) * 60)]
+    configs = {name: replace(base, strategy_name=name) for name in (offered if profile is None else ("cash",))}
     if profile:
         configs[profile.name] = base.with_profile(profile, bundle.interval)
     for config in configs.values():

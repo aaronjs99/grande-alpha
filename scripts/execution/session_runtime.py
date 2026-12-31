@@ -5,22 +5,33 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import sqlite3
 import uuid
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from grande_alpha.broker import RobinhoodMCPBroker
-from grande_alpha.broker.base import BrokerError, order_is_terminal
+from grande_alpha.broker.base import BrokerError, normalized_order_state, order_is_terminal
 from grande_alpha.broker.oauth import SIGN_IN_SECONDS
 from grande_alpha.configuration.config import data_dir
 from grande_alpha.configuration.json_inputs import load_json
-from grande_alpha.data.earnings_feed import AlphaVantageEarningsClient, EarningsObservationStore, load_api_key
+from grande_alpha.data.earnings_feed import (
+    MAX_PRICE_SPREAD_BPS,
+    AlphaVantageEarningsClient,
+    EarningsObservationStore,
+    load_api_key,
+)
 from grande_alpha.data.live_data import LiveDataService
 from grande_alpha.domain.clock import utc_now
-from grande_alpha.domain.market_calendar import regular_session_times
 from grande_alpha.domain.market_models import Quote
-from grande_alpha.domain.policy import EASTERN, next_opening, session_bounds
+from grande_alpha.domain.policy import (
+    market_fields,
+    market_stretch,
+    next_opening,
+    night_quiet,
+    trading_day_began,
+)
 from grande_alpha.execution.authorization import (
     UserAuthorizationGate,
     create_authorization,
@@ -28,20 +39,38 @@ from grande_alpha.execution.authorization import (
 )
 from grande_alpha.execution.candidate_profile import check_candidate_entries, validate_candidate
 from grande_alpha.execution.day_records import buying_is_over
-from grande_alpha.execution.equity_ledger import EquityLedger, ExecutionLeaseBusy
-from grande_alpha.execution.mixed_engine import mixed_candidate_digest, run_cycles
+from grande_alpha.execution.equity_ledger import EquityLedger, ExecutionLeaseBusy, NightOrder, TicketDiffers
+from grande_alpha.execution.mixed_engine import mixed_candidate_digest, note_money, run_cycles
+from grande_alpha.execution.order_watch import OrderWatch
 from grande_alpha.execution.production import build_production_engine
 from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
-from grande_alpha.execution.settling import ACCEPTED_AGE, MINIMUM_AGE, approval_doubt, look
+from grande_alpha.execution.settling import (
+    ACCEPTED_AGE,
+    MINIMUM_AGE,
+    OrderUnclear,
+    Settling,
+    approval_doubt,
+    listing_age,
+    look,
+)
 from grande_alpha.execution.standing import validate_contract
 from grande_alpha.execution.worker_control import WorkerControlStore, WorkerPermission, WorkerState
+from grande_alpha.execution.worker_ipc import failure_text
 from grande_alpha.persistence.store import AuditStore
 from grande_alpha.research.worker_research import WorkerResearch
-from grande_alpha.strategy.market import market_input
-from grande_alpha.strategy.mixed_portfolio import ETFS, approval_evidence
+from grande_alpha.strategy.choices import values
+from grande_alpha.strategy.market import MarketHistory, market_input
+from grande_alpha.strategy.mixed_portfolio import ETFS
+from grande_alpha.strategy.past_years import approval_evidence
 
 CONNECT_CLOSE_SECONDS = 12.0
 CONNECT_AGAIN_SECONDS = 10.0
+NIGHT_ORDER_END_SECONDS = 20.0  # How long an ending session looks for the end of its night order, and how often.
+NIGHT_ORDER_LOOK_SECONDS = 2.0
+NIGHT_ORDER_AGAIN = (4,)  # Seconds until the request to cancel is repeated then: it may have been lost, and there is little time.
+NIGHT_ORDER_LATER_SECONDS = 60.0  # The pause between two looks after that, for as long as Robinhood may keep the order open.
+ORDER_LAG = timedelta(minutes=5)  # Robinhood may list the end of a night order that ran out so much later.
+ORDER_STATES = ("submitting", "unknown", "open")  # Sent, and its end is not known.
 NEWER_SIGN_IN = "Another sign-in has taken over"
 SETTING_SECONDS = 10.0  # So long may Robinhood take to say whether its trade approvals are on.
 SETTING_READ_SECONDS = 300.0  # How soon a session sees that the owner has turned them off.
@@ -77,7 +106,9 @@ def _reports_known(path: Path, stocks: set[str]) -> bool:
 def can_buy(directory: Path, reports: Path, scope, policy, thresholds, strategy) -> bool:
     """Whether anything can still be bought before the approval ends. The rule of the funds runs ahead with the last price, minute by minute."""
     now, week, stocks = utc_now(), timedelta(days=7), set(scope.allowed_symbols) - ETFS
-    today = scope.expires_at is not None and scope.expires_at <= next_opening(now)
+    # Until then the limits do not renew: at night they do at 8 PM, and without the night nothing is bought before the opening.
+    renewed = trading_day_began(now) + timedelta(days=1) if scope.night else next_opening(now)
+    today = scope.expires_at is not None and scope.expires_at <= renewed
     if today and buying_is_over(directory, scope):
         return False
     if stocks and not (today and not _reports_known(reports, stocks)):
@@ -91,15 +122,20 @@ def can_buy(directory: Path, reports: Path, scope, policy, thresholds, strategy)
         source._restore_bars(now)
         history, at = source._history("QQQ", now), max(now, scope.starts_at - week)
         price = history.points[-1][1] if history.points else 1.0
+        stretch = market_stretch(now, scope.night)[0]
         while at < scope.expires_at:
-            opens, closes = session_bounds(at, "regular_hours")
-            if not opens <= at < closes:
-                at = next_opening(at)
+            current, coming = market_stretch(at, scope.night)
+            if current.kind == "closed":
+                at = coming.starts_at
                 continue
+            if current != stretch and scope.night:
+                history = MarketHistory()  # As the session does, the day and the night each collect their own prices.
+            stretch = current
             quote = Quote("QQQ", price, price, price, at, at, at)
             history.add(at, price, 0, policy.max_spread_bps)
             _market, signal = market_input(source.stream, history, quote, at, policy)
-            if at >= scope.starts_at and source._rule_state(quote, history, signal, set())[0] == "ready":
+            if (at >= scope.starts_at and source._rule_state(quote, history, signal, set())[0] == "ready"
+                    and not (current.kind == "night" and night_quiet(at, scope.expires_at))):
                 return True
             at += timedelta(minutes=1)
         return False
@@ -132,10 +168,16 @@ class BrokerSessionRuntime:
         self.coverage: dict = {}
         self.last_data_at: str | None = None
         self.last_cycle: dict = {}
+        self.money: dict = {}  # What note_money keeps, by a Connect or by a session.
         self.research: WorkerResearch | None = None
         self._research_revision = 0
         self._running = False
+        self._engine = None  # The engine of the last session.
         self._waiting = False
+        self._order_watch: asyncio.Task | None = None  # It looks after the orders that are open while no session does.
+        self.order_look = ""  # What that finds, in the words of a check, such as "SETTLING". Empty while nothing is looked for.
+        self.ending_order = False  # No session runs and a night order is being cancelled, for the first seconds of that.
+        self.orders_cancelled = False  # Night orders were left, and Robinhood's list then showed every one of them cancelled.
         self._connect_lock = asyncio.Lock()
         self._connect_task: asyncio.Task | None = None
         self._sign_in: object = None
@@ -152,13 +194,16 @@ class BrokerSessionRuntime:
                     and self.broker is not None and self.broker.connected)
 
     @property
+    def market(self) -> dict:
+        """The market as this session trades it. This is the one place that says whether it is day, night or closed, and until when."""
+        return market_fields(utc_now(), self._running and self._engine.night)
+
+    @property
     def phase(self) -> str:
         if self._running:
-            now = utc_now().astimezone(EASTERN)
-            hours = regular_session_times(now.date())
-            if hours is None or not hours[0] <= now.time().replace(tzinfo=None) < hours[1]:
-                return "Waiting for market"
-            return "Running"
+            return "Waiting for market" if self.market["kind"] == "closed" else "Running"
+        if self.ending_order:
+            return "Cancelling the night order"
         return "Waiting for Robinhood" if self._waiting else "Connected" if self.connected else "Idle"
 
     async def connect(self, authenticate: bool = True) -> dict:
@@ -199,7 +244,7 @@ class BrokerSessionRuntime:
             self.allow_reopen(False)  # A lost connection gets a full connect, which may ask to sign in.
         if self.connected:
             self.allow_reopen(True)
-            return {"connected": True, "accounts": await self._accounts()}
+            return {"connected": True, "accounts": await self._accounts(authenticate)}
         if self._running:
             raise RuntimeError("The live session is ending; connect again once it has stopped")
         await self._close_research()
@@ -208,16 +253,20 @@ class BrokerSessionRuntime:
         self.broker = self._broker_factory(authenticate)
         self._broker_unavailable = True
         try:
-            async with asyncio.timeout(SIGN_IN_SECONDS if authenticate else 30):
-                await self.broker.connect()
-            self._contract_validator(self.broker)
-            accounts = await self._accounts()
+            await self._open(authenticate)
+            accounts = await self._accounts(authenticate)
             self._broker_unavailable = False
             return {"connected": True, "accounts": accounts}
         except BaseException:
             with contextlib.suppress(Exception):
                 await self._disconnect_broker()
             raise
+
+    async def _open(self, authenticate: bool) -> None:
+        """Open the connection, or open it again after a request that ended it. One that stands stays."""
+        async with asyncio.timeout(SIGN_IN_SECONDS if authenticate else 30):
+            await self.broker.connect()
+        self._contract_validator(self.broker)
 
     async def _disconnect_broker(self) -> None:
         if self.broker is None:
@@ -230,8 +279,24 @@ class BrokerSessionRuntime:
         self.broker = None
         self._broker_unavailable = False
 
-    async def _read_approvals(self, *accounts: str) -> None:
-        """Whether Robinhood asks the owner about each order. That GRANDE does not know it holds nothing up."""
+    async def _accounts(self, authenticate: bool) -> list[dict]:
+        accounts = await read_with_backoff(self.broker.get_accounts)
+        tradable = [account.account_number for account in accounts if account.agentic_allowed is True]
+        # Each alone, as none needs what another one reads.
+        for read in (lambda: self._read_approvals(*tradable), lambda: self._read_value(accounts), self._read_prices):
+            try:
+                # A session reads them at its first check, and a night order that is to be cancelled cannot wait, also after the first seconds.
+                answered = self.control.current().running or self.order_look and self.control.left_behind().get("night_open") or await read()
+            except Exception:
+                answered = False
+            if answered is False:  # Connect works without them, but a refusal, or no answer within the broker's limit, has ended the connection.
+                await self._open(authenticate)
+        return [{"masked": account.masked, "agentic_allowed": account.agentic_allowed is True}
+                for account in accounts]
+
+    async def _read_approvals(self, *accounts: str) -> bool:
+        """Read whether Robinhood asks the owner about each order. That GRANDE does not know it holds nothing up, so False only
+        says that an answer is missing."""
         broker, answers, self._approvals_of = self.broker, [], accounts
         for account in accounts:
             with contextlib.suppress(BrokerError, OSError):
@@ -240,6 +305,7 @@ class BrokerSessionRuntime:
         if {True, False} & {*answers}:  # Without an answer, what was read before still holds.
             self.approvals_required = True in answers
         self._approvals_read = asyncio.get_running_loop().time()
+        return len(answers) == len(accounts)
 
     def approvals_due(self) -> bool:
         """Whether it is time to see if the owner has turned them off."""
@@ -250,11 +316,21 @@ class BrokerSessionRuntime:
         if self.phase != "Running" and self.approvals_due() and (self._approvals_task is None or self._approvals_task.done()):
             self._approvals_task = asyncio.create_task(self._read_approvals(*self._approvals_of))
 
-    async def _accounts(self) -> list[dict]:
-        accounts = await read_with_backoff(self.broker.get_accounts)
-        await self._read_approvals(*(account.account_number for account in accounts if account.agentic_allowed is True))
-        return [{"masked": account.masked, "agentic_allowed": account.agentic_allowed is True}
-                for account in accounts]
+    async def _read_value(self, accounts: list) -> None:
+        """The value of the reviewed account, or of the only one GRANDE could trade in, for the screens."""
+        reviewed = self.control.current().account
+        meant = [account.account_number for account in accounts
+                 if (account.account_number == reviewed if reviewed else account.agentic_allowed is True)]
+        account = meant[0] if len(meant) == 1 else ""
+        note_money(self.money, account)  # What was read of another one goes, also if this one cannot be read.
+        if account:
+            note_money(self.money, account, portfolio=await self.broker.get_portfolio(account))
+
+    async def _read_prices(self) -> None:
+        """What a share of each fund costs, for the screens. It is the same for every account."""
+        quotes = await self.broker.get_quotes(sorted(ETFS))
+        note_money(self.money, self.money.get("account", ""),
+                   quotes=(quote for quote in quotes.values() if quote.spread_bps <= MAX_PRICE_SPREAD_BPS))
 
     async def _verify_live_account(self, account_number: str) -> None:
         """Refuse an account that the order checks would refuse, before anything is approved for it."""
@@ -292,9 +368,11 @@ class BrokerSessionRuntime:
                 Path(payload["authorization_path"]), mixed_candidate_digest(scope, policy, thresholds, strategy)),
             "approvals_required": self.approvals_required,
             "can_buy": can_buy(self.data_dir, Path(payload["earnings_database"]), scope, policy, thresholds, strategy),
-            "evidence": approval_evidence(scope.allowed_symbols, strategy),
+            "night": scope.night,
+            "evidence": approval_evidence(scope.allowed_symbols, strategy, policy, night=scope.night),
             "strategy": strategy.as_dict(),
             "strategy_label": strategy.label,
+            "strategy_values": values(strategy, policy.min_regime_confidence),  # As its sliders show them.
             "orders_submitted": False,
         }
 
@@ -487,7 +565,8 @@ class BrokerSessionRuntime:
                 doubt, offered = approval_doubt(ticket, found.approval), found.offered
                 reasons = [*found.reasons, *(["The broker has this order; start trading to reconcile it"] if found.own else []),
                            *(["Robinhood still waits for your answer to this order; its app shows it"] if found.approval == "pending" else []),
-                           *([f"{doubt}; try this again a day after it was sent"] if doubt and age < ACCEPTED_AGE else [])]
+                           *([f"{doubt}; try this again a day after it was sent"] if doubt and age < ACCEPTED_AGE else []),
+                           *(["An order at night may rest for hours; try this again 15 minutes after it was sent"] if age < listing_age(ticket) else [])]
                 if order_id and (offered is None or offered.order_id != order_id):
                     return {"resolved": False, "ref": ref, "reasons": ["That order no longer fits; look it up again"]}
                 if not order_id and (reasons or not absent):
@@ -502,7 +581,8 @@ class BrokerSessionRuntime:
                 evidence = {**ticket, "orders_checked": found.orders, "positions_checked": found.positions, "doubt": doubt}
                 with audit.transaction():
                     if order_id:
-                        ledger.observe(state.account, ref, offered, observed_at=utc_now(), ours=True)
+                        with contextlib.suppress(TicketDiffers):  # A night order is taken over with any terms, to be cancelled.
+                            ledger.observe(state.account, ref, offered, observed_at=utc_now(), ours=True)
                         audit.receipt("mixed_order_resolved", "User recognised an order at the broker as the uncertain one", evidence, "warning")
                     else:
                         ledger.resolve_absent(state.account, ref)
@@ -511,11 +591,13 @@ class BrokerSessionRuntime:
                 ledger.release_lease(state.account, owner)
         finally:
             audit.close()
+        await self._drop_order_watch()  # A look that began before knows nothing of this answer,
+        self.look_after_orders()  # and a night order that was recognised may still be open.
         return {"resolved": True, "ref": ref, "state": "taken_over" if order_id else "resolved_absent", "doubt": doubt,
                 "counts_toward_daily_limits": True}
 
     async def cleanup_report(self, state: WorkerState) -> dict:
-        """Report what is still known after a stop without claiming cancellation."""
+        """Report what is still known after a stop. It claims a cancellation only if the order list showed it."""
         report = {
             "broker_verified": False,
             "local_records_verified": None,
@@ -523,7 +605,7 @@ class BrokerSessionRuntime:
                 state.account or state.scope_digest or state.candidate_path or state.authorization_path
                 or state.earnings_database or state.running or self._running or self.broker_context_seen
             ),
-            "orders_cancelled": False,
+            "orders_cancelled": self.orders_cancelled,
             "open_order_ids": [],
             "positions": [],
             "local_unresolved_references": [],
@@ -612,6 +694,16 @@ class BrokerSessionRuntime:
     async def run(self, state: WorkerState, *, recover: bool) -> None:
         if self.control is None:
             raise RuntimeError("The worker runtime requires a durable control store")
+        await self._drop_order_watch()  # From here on the session looks after a night order, as soon as it stands.
+        self.orders_cancelled, self._engine = False, None
+        try:
+            await self._run(state, recover=recover)
+        finally:  # Also of a session that never began: an earlier one may have left a night order.
+            self.look_after_orders()
+            while self.ending_order:
+                await asyncio.sleep(.05)
+
+    async def _run(self, state: WorkerState, *, recover: bool) -> None:
         await self.stop_research()
         if recover:
             await self._connect_again(state)
@@ -647,10 +739,12 @@ class BrokerSessionRuntime:
             engine.authorization_gate = WorkerPermission(
                 self.control, state.generation, engine.authorization_gate,
             )
+            engine.money = self.money
             authority_id = audit.active_standing_for_scope(state.scope_digest)
             if recover:
                 if authority_id is None:
                     raise RuntimeError("Previously running authority is unavailable for recovery")
+                engine.alone_since = ledger.away_since(scope.account_number)  # Read before this process takes the lease.
                 await self._recover_engine(engine, authority_id, state)
             else:
                 if authority_id is not None:
@@ -659,7 +753,7 @@ class BrokerSessionRuntime:
             self.coverage = {}
             self.last_data_at = None
             self.last_cycle = {}
-            self._running = True
+            self._engine, self._running = engine, True
             try:
                 async def observed_snapshot() -> dict:
                     if self.approvals_due():
@@ -671,8 +765,8 @@ class BrokerSessionRuntime:
 
                 def record_cycle(result: dict) -> None:
                     now, before, unread = utc_now().isoformat(), self.last_cycle, result.get("status") == "READ_UNAVAILABLE"
-                    if str(before.get("at"))[:10] != now[:10]:  # Only an outage of the same trading day goes on. The exchange
-                        before = {}  # opens and closes within one UTC day.
+                    if before and market_stretch(datetime.fromisoformat(before["at"]), scope.night)[1].starts_at <= utc_now():
+                        before = {}  # Only an outage of the same day, or of the same night, goes on.
                     without, state = before.get("without") or {}, self.coverage.get("rule_state") or "ready"
                     failed = engine.failures()
                     lacks = result.get("unsold", {}) | dict.fromkeys(() if state in {"ready", "later"} else ("signal", "QQQ") if state == "no_prices" else ("signal",), "")
@@ -690,6 +784,7 @@ class BrokerSessionRuntime:
                         # Only Details on this device show what Robinhood itself said; interfaces/cli leaves it out.
                         "failed": failed and failed | {"said": engine.said},
                         "unread_since": (before.get("unread_since") or now) if unread else None,
+                        "outlook": result.get("outlook") or {},
                         # What has been missing, since when and why: a way to sell a holding, a price of QQQ, a signal of the rule.
                         "without": without if unread else {name: [without.get(name, [now])[0], cause] for name, cause in lacks.items()},
                     }
@@ -705,8 +800,122 @@ class BrokerSessionRuntime:
                 if engine.last_order is not None:  # Also one that was still on its way when the session ended.
                     self.last_cycle = {**self.last_cycle, "order": engine.order_told()}
 
+    def look_after_orders(self) -> None:
+        """Begin to look after the orders without a known end while no session runs, unless that is under way. Without one, nothing happens."""
+        try:
+            if self._order_watch is not None and not self._order_watch.done():
+                return
+            strays, left = self._engine.watch.strays if self._engine is not None else {}, self.control.left_behind()
+            self.ending_order = bool(strays or left.get("night_open"))
+            if self.ending_order or left["order_unresolved"]:
+                self.order_look = "SETTLING"
+                self._order_watch = asyncio.create_task(self._watch_orders(dict(strays)))
+        except Exception as error:  # It must not hide why the session ended.
+            failure_text("end of the last order", error)  # It writes worker.log.
+
+    async def _watch_orders(self, strays: dict[str, NightOrder]) -> None:
+        """Look after every order without a known end, as a session does: one without an answer is found or proves absent, one of the
+        night is cancelled, and one of the day is only read. Every few seconds at first, then every minute, until the end is known,
+        only the owner can tell it, or nothing can change any more. `ending_order` is set while a night order may end in the first
+        seconds.
+
+        The stop is saved and no engine may trade any more. A connection that is missing is opened for this, without asking anybody
+        to sign in.
+        """
+        clock = asyncio.get_running_loop().time
+        try:
+            with contextlib.ExitStack() as resources:
+                audit = AuditStore(self.data_dir / "grande_alpha.db")
+                resources.callback(audit.close)
+                ledger = EquityLedger(audit)
+                # Each account has one at most, because no other order goes out beside it.
+                nights = {order.account: order for order in (*strays.values(), *(order for order in reversed(ledger.night_orders(None, utc_now())) if order.open))}
+                # The day's order only where the owner has approved the account, last or now.
+                approved = {self.control.current().account, self._engine.scope.account_number if self._engine is not None else ""}
+                looks = {account: (OrderWatch(self.broker, ledger, audit, account, again=NIGHT_ORDER_AGAIN), Settling(self.broker, ledger, audit, account))
+                         for account in dict.fromkeys((*nights, *(account for account in approved if ledger.unresolved_tickets(account, ORDER_STATES))))}
+                for order_id, order in strays.items():
+                    looks[order.account][0].strays[order_id] = order
+                deadline, cancelled, told = clock() + NIGHT_ORDER_END_SECONDS, [], dict.fromkeys(looks, "SETTLING")
+                while looks:
+                    for index, (account, (watch, settling)) in enumerate([*looks.items()]):
+                        over = False
+                        try:  # Whatever fails is tried again at the next look.
+                            async with asyncio.timeout((deadline-clock())/(len(looks)-index) if self.ending_order else NIGHT_ORDER_LATER_SECONDS):
+                                told[account] = await self._look_after(watch, settling)
+                        except OrderUnclear:  # It is noted, and the owner is told.
+                            over = True
+                        except Exception:
+                            pass
+                        order, ended = nights.get(account), watch.night_order() is None and not watch.strays
+                        if over or self._is_over(ledger, watch, settling, told[account]):
+                            del looks[account]
+                        if order is not None and (ended or account not in looks or self.ending_order and clock() >= deadline):
+                            left = self._note_end(audit, ledger, order, ended)
+                            if ended or account not in looks:
+                                del nights[account]
+                                cancelled.append(ended and left.rest > 0 and "cancel" in normalized_order_state(watch.last_state))
+                    if self.ending_order and clock() > deadline + 5:  # The computer slept, so nothing was tried in that time.
+                        deadline = clock() + NIGHT_ORDER_END_SECONDS
+                    # What waits for the owner's yes is not at the market, so there is nothing to end.
+                    self.ending_order = self.ending_order and clock() < deadline and any(told[account] != "WAITING_FOR_YES" for account in nights)
+                    self.orders_cancelled = not nights and bool(cancelled) and all(cancelled)
+                    self.order_look = next((state for state in ("WAITING_FOR_YES", "SETTLING", "WAITING_ON_ORDER") if state in {told[account] for account in looks}), "")
+                    if looks:
+                        await asyncio.sleep(min(NIGHT_ORDER_LOOK_SECONDS, deadline-clock()) if clock() < deadline else NIGHT_ORDER_LATER_SECONDS)
+                if strays:  # Their end is known, so another STOP does not look for it again.
+                    self._engine.watch.strays = {}
+        except Exception as error:
+            failure_text("end of the last order", error)
+        finally:
+            self.ending_order, self.order_look = False, ""
+
+    @staticmethod
+    def _is_over(ledger: EquityLedger, watch: OrderWatch, settling: Settling, told: str) -> bool:
+        """Whether nothing is left to look for in this account, or nothing can change any more."""
+        ticket, night, now = next(iter(ledger.unresolved_tickets(watch.account, ORDER_STATES)), None), watch.night_order(), utc_now()
+        if ticket is None:
+            return not watch.strays or now >= max(order.until for order in watch.strays.values()) + ORDER_LAG
+        if night is not None and night.order_id is not None:
+            return now >= night.until + ORDER_LAG
+        return told != "WAITING_FOR_YES" and now >= settling.out_since(ticket) + ACCEPTED_AGE
+
+    @staticmethod
+    def _note_end(audit: AuditStore, ledger: EquityLedger, order: NightOrder, ended: bool) -> NightOrder:
+        """Write down how a night order stands at the end of the first seconds, or when its end is known."""
+        left = next(row for row in ledger.night_orders(order.account, order.submitted_at) if row.ref == order.ref)
+        if left.state == "resolved_absent":
+            return left  # Its absence has a receipt of its own.
+        with contextlib.suppress(sqlite3.Error):  # A full disk must not keep another order open.
+            audit.receipt("mixed_night_end", f"The night order to {left.text} "
+                          + ("has ended" if ended else f"may still be open at the broker until {left.until.isoformat()}"),
+                          {"ref": left.ref, "state": left.state, "filled": left.filled}, "warning" if ended else "critical")
+        return left
+
+    async def _look_after(self, watch: OrderWatch, settling: Settling) -> str:
+        """Look once, as a session does before it trades, and tell in its words how the order stands."""
+        if not self.connected and not self.research_status()["running"]:  # A new connection would end a paper run.
+            await self.connect(False)
+            self.allow_reopen(False)
+        if not self.connected:
+            raise ConnectionError("Robinhood is not connected")
+        watch.broker = settling.broker = self.broker  # A Connect meanwhile replaces it, too.
+        looked = None
+        with contextlib.suppress(TicketDiffers):  # Its number is known now, and that is all that it takes to cancel it.
+            looked = await settling.step()
+        if looked is None or watch.strays:
+            await settling.unlisted(await watch.settle())
+        return looked["status"] if looked else "WAITING_ON_ORDER"
+
+    async def _drop_order_watch(self) -> None:
+        task, self._order_watch = self._order_watch, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.wait({task})
+
     async def close(self) -> None:
         self._closing = True
+        await self._drop_order_watch()
         if self._approvals_task is not None:
             self._approvals_task.cancel()
         task = self._connect_task

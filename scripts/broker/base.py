@@ -47,7 +47,7 @@ class LocalBrokerError(BrokerError):
 
 
 class BrokerReadUnavailable(LocalBrokerError):
-    """A read or order review got no usable answer. It changed nothing, so it may be repeated."""
+    """A read, an order review or a cancel request got no usable answer. It may be repeated."""
 
 
 class BrokerAnswerUnclear(BrokerReadUnavailable):
@@ -133,6 +133,10 @@ class Broker(ABC):
     @abstractmethod
     async def place_order(self, account_number: str, intent: OrderIntent) -> BrokerOrder: ...
 
+    async def cancel_order(self, account_number: str, order_id: str) -> bool:
+        """Ask for the end of an open order. True means only that the request was accepted; the order list tells the end."""
+        raise BrokerError("This broker cannot cancel an order")
+
 
 class ReadOnlyBroker(Broker):
     """Read-only broker facade used by diagnostics and safe readiness checks."""
@@ -177,3 +181,6 @@ class ReadOnlyBroker(Broker):
 
     async def place_order(self, account_number: str, intent: OrderIntent) -> BrokerOrder:
         raise BrokerError("Read-only broker facade blocks order placement")
+
+    async def cancel_order(self, account_number: str, order_id: str) -> bool:
+        raise BrokerError("Read-only broker facade blocks order cancellation")

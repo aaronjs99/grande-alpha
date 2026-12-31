@@ -42,7 +42,8 @@ properties the file stays unsigned:
     ./gradlew assembleRelease
     adb install -r build/outputs/apk/release/grande-alpha-release.apk
 
-An update ends a running session: choose **Stop and exit** in the app first. Signing in to Robinhood
+An update ends the app. A live session goes on by itself afterwards, unless the update changes the trading rule: then it calls
+you, and nothing manages your holdings until you approve again. Signing in to Robinhood
 [needs a PC](../docs/USER_GUIDE.md#on-an-android-phone).
 
 Keep the key: Android accepts an update only with the same one. An app signed with another key, such as a debug build, must be
@@ -53,8 +54,8 @@ know what the old one bought and cannot trade that account until it is sold.
 
     adb install -r build/outputs/apk/debug/grande-alpha-debug.apk
 
-Open **Paper** and press **Start**: made-up prices, play money. The line below the number names the rule; tap it to choose
-another one. The broker setup under **Live** has a rule of its own. Rule files and the comparison with past prices are on the PC.
+Open **Practice** and press **Start**: made-up prices, play money. The row **Strategy** names the rule; tap it to choose another one.
+**Limits** has a strategy of its own for real money. Rule files and the comparison with past prices are on the PC.
 
-The browser demo, `page/dist/demo/index.html`, lists the same rules, but a stand-in moves its numbers. Only the Python checks
-exercise what a rule calculates.
+The browser demo, `page/dist/demo/index.html`, lists the same rules. Its page **Strategy** shows moments that the real rules
+worked out when it was built. Everywhere else a stand-in moves the numbers; only the Python checks exercise what a rule calculates.

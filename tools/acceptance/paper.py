@@ -20,7 +20,7 @@ from grande_alpha.execution.worker_control import WorkerControlStore
 from grande_alpha.execution.worker_ipc import LocalControlClient, LocalControlServer
 from grande_alpha.research.paper.journal import read_journal, save_journal_csv
 
-from .common import rejected, require
+from .common import before_the_night, labels, rejected, require
 from .desk import check_safety, check_situations, check_text_sizes
 
 
@@ -64,9 +64,15 @@ def _check_controls(window) -> None:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
-    from grande_alpha.execution.candidate_profile import example_candidate, validate_candidate
+    from grande_alpha.execution.candidate_profile import (
+        AMOUNT_PRESETS,
+        example_candidate,
+        first_candidate,
+        validate_candidate,
+    )
     from grande_alpha.execution.situation import instant
-    from grande_alpha.ui.candidate_editor import CandidateEditor
+    from grande_alpha.strategy.registry import strategy_profile
+    from grande_alpha.ui.candidate_editor import CandidateEditor, usd
     from grande_alpha.ui.themes import fit_screen
 
     editor = CandidateEditor(window.data_dir, window)
@@ -80,16 +86,25 @@ def _check_controls(window) -> None:
             QApplication.sendEvent(control, QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, turn), Qt.MouseButton.NoButton,
                                                         Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
             require(value() == before, "Scrolling a setup page changed a live-session setting")
-    editor.apply_example()
     require(not editor.inputs["allowed_symbols"].text(), "A new setup turned a live rule on by itself")
     require(any("turns the live rules on" in label.text() for label in editor.findChildren(QLabel)), "The form hides what turns a rule on")
-    require("$10 per order" in editor.status.text() and editor.large.text() == "$100", "The example is not described")
+    # Three choices of amounts that fit each other. None is chosen for the owner, and each value can still be another one.
+    require(editor.large.text() == "Your limits" and not any(editor.inputs[key].text() for key in AMOUNT_PRESETS[0]) and not any(part.isChecked() for part in editor.presets),
+            "The form chose amounts by itself")
+    for choice, amounts in zip(editor.presets, AMOUNT_PRESETS, strict=True):
+        choice.click()
+        scope, most = editor._document()["scope"], usd(amounts["max_exposure_usd"])
+        require({key: scope[key] for key in amounts} == amounts and [part for part in editor.presets if part.isChecked()] == [choice],
+                f"The choice {choice.text()} sets {scope}")
+        require((choice.text(), editor.large.text(), editor.line.text()) == (most, most, f"{usd(amounts['max_order_usd'])} per order"),
+                f"The choice {choice.text()} is described as {editor.large.text()}, {editor.line.text()}")
     QTest.keyClicks(editor.inputs["max_order_usd"], "1")
-    require("$10 per order" not in editor.status.text(), "The description of the example stayed beside other values")
-    editor.apply_example()
-    require(editor.inputs["max_order_usd"].text() == "$10" and editor._document()["scope"]["max_order_usd"] == 10, "The form changed a sum of money")
-    ends = instant(editor._document()["scope"]["expires_at"])
-    require(0 <= (instant(example_candidate()["scope"]["expires_at"]) - ends).total_seconds() < 120, "The form shows another time than it saves")
+    require(not any(part.isChecked() for part in editor.presets), "A choice stays marked beside other values")
+    editor.presets[0].click()
+    require(editor.inputs["max_order_usd"].text() == "$50", "The form changed a sum of money")
+    begins = instant(editor._document()["scope"]["starts_at"])
+    require(0 <= (instant(example_candidate()["scope"]["starts_at"]) - begins).total_seconds() < 120, "The form shows another time than it saves")
+    require(editor._document()["scope"]["expires_at"] is None, "A new setup ends without a STOP")
     editor.inputs["account_number"].setText("20261227")  # Now only the symbols are missing.
     rejected(lambda: validate_candidate(editor._document()))
     editor.inputs["allowed_symbols"].setText("QQQ")
@@ -99,11 +114,21 @@ def _check_controls(window) -> None:
     editor.recovery_unit.setCurrentText("after days")
     editor.recovery_delay.setText("2")
     validate_candidate(editor._document())
+    _check_night(window, editor)
     kept = editor._document()
     require((kept["scope"]["loss_recovery_unit"], kept["scope"]["loss_recovery_delay"]) == ("days", 2), "The form changed when it buys again")
     copied = CandidateEditor(window.data_dir, window, document=kept)
     require(copied._document() == kept and copied.inputs["account_number"].text() == "20261227", "Opening and saving limits changed them")
     copied.deleteLater()
+    # The night is on where the rule can trade it, also in limits from before it, and approved anew. A choice of off stays.
+    old = before_the_night(kept)
+    for document, night in ((kept, True), (kept | {"scope": kept["scope"] | {"night": False}}, False), (old, True),
+                            (old | {"strategy": strategy_profile("opening_breakout").as_dict()}, False), (first_candidate(), True)):
+        opened = CandidateEditor(window.data_dir, window, document=document)
+        written = opened._document()
+        require((written["schema_version"], written["scope"]["night"]) == (3, night) and opened.night.isChecked() is night,
+                f"A setup of version {document['schema_version']} is opened with {written['scope']['night']} for the night")
+        opened.deleteLater()
     editor.policy_inputs["max_etf_fraction"].setText("0.02")
     rejected(editor._document)  # Below the rebalance band, so the fund would never be bought.
     editor.inputs["allowed_symbols"].setText("TQQQ, AAPL")
@@ -121,9 +146,40 @@ def _check_controls(window) -> None:
     chat.hide()
 
 
+def _check_night(window, editor) -> None:
+    """The night is on where the rule and the funds allow it, else it is off and says why. What the owner chose stays chosen."""
+    from grande_alpha.execution.candidate_profile import validate_candidate
+    from grande_alpha.strategy.registry import strategy_profile
+
+    def told() -> tuple[bool, bool, str]:
+        written = editor._document()
+        require(written["schema_version"] == 3 and written["scope"]["night"] is editor.night.isChecked(), "The switch for the night shows another thing than is written")
+        validate_candidate(written)
+        return editor.night.isEnabled(), editor.night.isChecked(), editor.hours.text()
+
+    usual, prices = editor.strategy.profile, {"TQQQ": (68.31, "2026-12-28T17:41:00+00:00"), "SQQQ": (14.2, "2026-12-28T17:41:00+00:00")}
+    require(told()[:2] == (True, True) and "Whole shares at a fixed price. Day and night share your limits. Past prices showed no extra gain at night." in told()[2], f"The night begins as {told()}")
+    with patch.object(window, "_status", {**window._status, "money": {"prices": prices}}):
+        for number, dear in ((0, True), (1, False), (0, True)):
+            editor.presets[number].click()
+            found = editor.small.text()
+            require(found.startswith("At night one TQQQ costs $68.31 (") and found.endswith("). $50 per order buys nothing then.") and "SQQQ" not in found if dear else not found,
+                    f"With {editor.line.text()} the form says {found!r} of the night")
+        editor.night.click()
+        require(told()[:2] == (True, False) and not editor.small.text(), "The night cannot be turned off, or a cost of the night stays")
+    for profile, able in ((strategy_profile("opening_breakout", interval_seconds=300), False), (usual, True)):
+        editor.strategy.set_profile(profile)
+        require(told()[:2] == (able, False) and (able or told()[2] == "Only with Recent move"), f"With the rule {profile.rule.label} the night is {told()}")
+    editor.night.click()
+    editor.inputs["allowed_symbols"].setText("AAPL")
+    require(told() == (False, False, "Only with TQQQ or SQQQ"), f"Without a fund the night is {told()}")
+    editor.inputs["allowed_symbols"].setText("TQQQ")
+    require(told()[:2] == (True, True), "The night that was chosen does not come back")
+
+
 def _shows_live(window) -> bool:
-    """Whether the desk says that real money trades, or may trade, over a sky and not over the print of paper money."""
-    return window.desk.situation.mark.startswith("Live") and window.desk._wanted["kind"] == "live"
+    """Whether the window says that real money trades, or may trade, and offers its STOP."""
+    return window.situation.mark.startswith("Live") and window.stop_button.isVisibleTo(window) and not window.frame.bar.told.play
 
 
 def _check_steps(directory: Path) -> None:
@@ -165,6 +221,8 @@ def _check_steps(directory: Path) -> None:
 
 async def _check_live_session(directory: Path) -> None:
     """The window explains what a live session is doing."""
+    from PySide6.QtWidgets import QPushButton
+
     from grande_alpha.ui.session_components import review_text
     from grande_alpha.ui.session_window import SessionWindow
 
@@ -175,7 +233,7 @@ async def _check_live_session(directory: Path) -> None:
 
     async def sign_in(_operation, _payload, **_options):
         window._apply_status(idle)  # The timer goes on polling meanwhile.
-        texts.append(window.connect_detail.text() + window.desk.situation.spoken)
+        texts.append(window.connect_detail.text() + window.situation.spoken)
         raise RuntimeError("Fixture sign-in ended")
 
     window._apply_status(idle)
@@ -187,10 +245,10 @@ async def _check_live_session(directory: Path) -> None:
     window._apply_status({**live, "last_cycle": {"status": "RISK_BLOCKED", "reasons": ["DAILY_LOSS_STOP"]}})
     require("FIXTURE TERMS" in window.review_summary.toPlainText() and "running" in window.start_summary.text()
             and window._review_result is None and not window.review_button.isEnabled(), "A started session hid its terms or looked unstarted")
-    require("loss stop" in window.monitor_cycle.text() and "No more buys today" in window.trouble_list.text(),
+    require("loss limit" in window.monitor_cycle.text() and "No more buys today" in " ".join(labels(window.trouble_list)),
             "The window hid why nothing is bought")
     for codes, told in (("INSUFFICIENT_SETTLED_BUYING_POWER", True),
-                        ("ORDER_OR_DAILY_CAP; INSUFFICIENT_SETTLED_BUYING_POWER", False),
+                        ("ORDER_OR_DAILY_CAP; INSUFFICIENT_SETTLED_BUYING_POWER", False), ("INSUFFICIENT_SETTLED_BUYING_POWER; ORDER_OR_DAILY_CAP", False),
                         ("PORTFOLIO_EXPOSURE_CAP; INSUFFICIENT_SETTLED_BUYING_POWER", False)):
         window._apply_status({**live, "last_cycle": {"status": "RISK_BLOCKED", "reasons": [codes]}})
         require(("SGOV" in window.monitor_cycle.text()) is told, "Idle money was blamed wrongly for a missing purchase")
@@ -205,15 +263,14 @@ async def _check_live_session(directory: Path) -> None:
         window._apply_status({**live, "phase": "Reading", "last_cycle": held})
     told = window.monitor_cycle.text() + window.monitor_records.text()
     require("0.163768 TQQQ" in told and "buy TQQQ" in told and " SQQQ." not in told and "0.000000" not in told
-            and window.activity.toPlainText().count("Order sent on Nov 04") == 1 and window.desk.action.isHidden(),
+            and window.activity.toPlainText().count("Order sent on Nov 04") == 1 and not window.practice.desk.action.isEnabled(),
             f"The window hid what the session holds, ordered or waits for: {told}")
-    desk = window.desk
     log = window.activity.toPlainText()
-    require("0.1638 TQQQ" in desk.situation.spoken and _shows_live(window) and window.chart.isHidden() and "Virtual money" not in str(window.facts._lines)
+    require("0.1638 TQQQ" in window.situation.spoken and _shows_live(window) and window.chart.isHidden() and "Virtual money" not in str(window.facts._lines)
             and log.index("Status: Reading") < log.index("Order sent"), "The desk showed paper figures, or an order after the stop that followed it")
     window._status_in_flight = True
     window._refresh_controls()
-    require(window._refresh_action.isEnabled(), "The Refresh action flickers at every check")
+    require(next(part for part in window.today.findChildren(QPushButton) if part.text() == "Check now").isEnabled(), "Check now flickers at every check")
     away = {"phase": "Unknown", "guidance": "Fixture.", "worker_reachable": False}
     for stopped in (False, True):  # A worker that does not answer may still trade, unless a stop is recorded.
         window._apply_disconnected_status({**away, "local_stop_recorded": stopped})
@@ -226,7 +283,7 @@ async def _check_live_session(directory: Path) -> None:
     window._apply_status(window._last_worker_status)
     window._status_in_flight = False
     terms = review_text({"limits": {"max_daily_notional_usd": 200, "other_limit": 1}, "starts_at": "2026-12-28T09:50:23-05:00"})
-    require("Per day: $200, then only sales" in terms and "other limit: 1" in terms and "Dec 28, 2026 at 09:50:23 AM, UTC-05:00" in terms,
+    require("Traded a day: $200, then only sales" in terms and "other limit: 1" in terms and "Dec 28, 2026 at 09:50:23 AM, UTC-05:00" in terms,
             f"The review shows raw names: {terms}")
     # The last check counts, not the clock: between two checks the PC may have slept. A closed market and an earlier day do not count.
     for hour, later, minutes, phase, warned in (
@@ -237,18 +294,18 @@ async def _check_live_session(directory: Path) -> None:
         with patch("grande_alpha.ui.session_status.utc_now", return_value=at + timedelta(hours=later)):
             window._apply_status({**live, "phase": phase, "last_cycle": {
                 "status": "READ_UNAVAILABLE", "unread_since": (at - timedelta(minutes=minutes)).isoformat(), "at": at.isoformat()}})
-        require(("Robinhood is silent" in desk.situation.spoken) is warned
-                and desk.situation.trouble is warned, f"An outage of {minutes} minutes was shown wrongly: {desk.situation.spoken}")
+        require(("Robinhood is silent" in window.situation.spoken) is warned
+                and window.situation.trouble is warned, f"An outage of {minutes} minutes was shown wrongly: {window.situation.spoken}")
     shown = []
     window._tray_icon = SimpleNamespace(showMessage=lambda *text: shown.append(text))
     refusal = {"status": "RISK_BLOCKED", "reasons": ["TQQQ: The broker refused to check this order"]}
     for at, messages in (("2026-11-04T16:00", 1), ("2026-11-04T16:01", 1), ("2026-11-05T16:00", 2)):
         window._apply_status({**live, "last_cycle": {**refusal, "at": at}})
-        require("refuse" in desk.situation.spoken and desk.situation.trouble and len(shown) == messages, f"A session whose orders are refused looked normal: {shown}")
+        require("refuse" in window.situation.spoken and window.situation.trouble and len(shown) == messages, f"A session whose orders are refused looked normal: {shown}")
     shown.clear()
     window._apply_status({**live, "running": False, "phase": "Error", "error": "The approved time window has ended", "generation": 3})
-    require("Approved time is over" in desk.situation.spoken and desk.situation.trouble
-            and "time window" in window.trouble_list.text() and len(shown) == 1, "A session that ended by itself looked normal")
+    require("Approved time is over" in window.situation.spoken and window.situation.trouble
+            and "time window" in " ".join(labels(window.trouble_list)) and len(shown) == 1, "A session that ended by itself looked normal")
     require(not _shows_live(window), "The desk still shows a session that has ended")
     require("FIXTURE TERMS" not in window.review_summary.toPlainText(), "An ended session left its terms on screen")
     window._can_review = lambda: True
@@ -329,7 +386,7 @@ def _check_demo_prices() -> None:
 
 
 async def _check_paper_handoff(window, comparison):
-    """A rule goes from the comparison to paper with its settings, but starts nothing; an open draft holds a start back."""
+    """A rule goes from the comparison to paper with its settings, but starts nothing, and only Done takes over what is moved on the page Strategy."""
     from grande_alpha.strategy.registry import strategy_profile
 
     comparison.show()
@@ -355,14 +412,12 @@ async def _check_paper_handoff(window, comparison):
             and not window.review_button.isEnabled() and not window._status["research"]["paper"]["active"],
             "The selected result did not reach a one-pass unstarted demo")
     window.paper_strategy.edit.click()
-    editor = window.paper_strategy._editor
-    editor.details_button.click()
-    editor.fields["trend_threshold_bps"].setText("7.5")
-    with patch.object(window, "_request") as request:
-        await window._start_paper()
-        request.assert_not_called()
-    editor.reject()
-    require(window.paper_strategy.profile == rule, "Cancel changed the selected profile")
+    page = window.play_strategy_page
+    require(page.isVisibleTo(window) and page.profile() == rule and not window.setup_dialog.isVisible(), "The page Strategy does not begin with the rule of the play money")
+    page.slides[0].steps.setValue(12)
+    require(page.profile() != rule, "A slider moves nothing")
+    window.frame.go_back()
+    require(window.paper_strategy.profile == rule and window.setup_dialog.isVisible(), "Going back changed the rule, or lost the window behind")
     return rule
 
 
@@ -419,7 +474,7 @@ async def check_paper(directory: Path) -> None:
             window.setup_dialog.hide()
             require((paper["fill_count"], paper["closed_trades"], paper["wins"], paper["losses"]) == (12, 6, 2, 4),
                     f"The demo did not trade as usual: {paper}")
-            require(len(window.chart.curve.getData()[0]) > 1 and len(window.desk._wanted["curve"]) > 1, "Paper equity chart did not update")
+            require(len(window.chart.curve.getData()[0]) > 1 and len(window.practice.desk._wanted["curve"]) > 1, "Paper equity chart did not update")
             clock, dollars = (window.chart.plot.getAxis(side) for side in ("bottom", "left"))
             require(clock.tickStrings([clock.begins, clock.begins + 1200], 1, 600) == ["0", "20"], "The chart of a demo does not count its minutes")
             clock.begins = None
@@ -441,10 +496,10 @@ async def check_paper(directory: Path) -> None:
             require(not runtime.connected and not control.current().running, "Paper granted broker authority")
             failed = {**window._status["research"], "phase": "Error", "error": "Could not save session results. Check disk space."}
             window._apply_status({**window._status, "research": failed})
-            require("error" in window.desk.situation.spoken and window.desk.situation.trouble and "disk space" in window.research_status.text(),
+            require("error" in window.situation.spoken and window.situation.trouble and "disk space" in window.research_status.text(),
                     "Paper save failure looked like normal completion")
             window._apply_status({**window._status, "research": {**failed, "phase": "Disconnected", "error": ""}})
-            require("disconnected" in window.desk.situation.spoken and window.desk.situation.trouble, "Disconnected paper looked successfully saved")
+            require("disconnected" in window.situation.spoken and window.situation.trouble, "Disconnected paper looked successfully saved")
             from grande_alpha.ui.strategy_comparison import StrategyComparisonDialog
 
             with patch("pathlib.Path.glob", side_effect=PermissionError("Fixture cache unavailable")):
@@ -516,9 +571,9 @@ async def check_paper(directory: Path) -> None:
             dialog.reject()
             selected = await _check_paper_handoff(window, comparison)
             await window._start_paper()
-            require(rule_name(selected.label) in window.desk.situation.spoken and ("Rule", selected.label) in [line[:2] for line in window.facts._lines],
-                    f"The desk or its Details lost the active ETF rule: {window.desk.situation.spoken}, {window.facts._lines}")
-            require(not window.paper_strategy.isEnabled() and not window.desk.end.isHidden(), "Active paper controls did not switch to Stop")
+            require(rule_name(selected.label) in window.situation.spoken and ("Strategy", selected.label) in [line[:2] for line in window.facts._lines],
+                    f"The desk or its Details lost the active ETF rule: {window.situation.spoken}, {window.facts._lines}")
+            require(not window.paper_strategy.isEnabled() and window.stop_button.isVisibleTo(window) and window.frame.bar.told.play, "Active paper controls did not switch to Stop")
             window._show_setup("paper")
             require(window.paper_start_button.isHidden() and window.paper_stop_button.isVisible(), "The paper page did not switch to Stop")
             window.setup_dialog.hide()

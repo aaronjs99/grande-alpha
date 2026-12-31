@@ -19,3 +19,5 @@ the dated records below do not certify that integration or live execution.
 - [Test of rules that trade rarely, 2026-12-26](LOW_TURNOVER_RESEARCH_2026-12-26.md)
 - [The gap between buying and selling in the ETF rule, 2026-12-27](RULE_GAP_2026-12-27.md)
 - [Test of all eight ETF rules, 2026-12-28](EIGHT_RULES_2026-12-28.md)
+- [Test of slopes and averages, 2026-12-30](SLOPES_AND_AVERAGES_2026-12-30.md)
+- [Test of trading at night, 2026-12-30](NIGHT_2026-12-30.md)

@@ -26,7 +26,7 @@ from grande_alpha.execution.candidate_profile import (
 )
 from grande_alpha.execution.process_lock import ProcessLock
 from grande_alpha.execution.session_runtime import BrokerSessionRuntime
-from grande_alpha.execution.session_worker import SessionWorker
+from grande_alpha.execution.session_worker import EXIT_ANSWER_SECONDS, SessionWorker
 from grande_alpha.execution.worker_control import WorkerControlStore
 from grande_alpha.execution.worker_ipc import (
     LocalControlClient,
@@ -36,17 +36,25 @@ from grande_alpha.execution.worker_ipc import (
     failure_text,
 )
 from grande_alpha.execution.worker_status import saved_live_session
-from grande_alpha.strategy.mixed_portfolio import approval_evidence
+from grande_alpha.strategy.choices import values
+from grande_alpha.strategy.past_years import approval_evidence
 
-from .common import PAPER, rejected, require
+from .common import PAPER, before_the_night, labels, rejected, require
 
 
 async def check_broker(directory: Path) -> None:
-    from grande_alpha.broker.base import TicketRefused
+    from grande_alpha.broker.base import BrokerError, ReadOnlyBroker, TicketRefused, order_is_terminal
     from grande_alpha.broker.permissions import VerifiedBrokerEligibility
     from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
     from grande_alpha.domain.order_models import OrderIntent
-    from grande_alpha.execution.standing import REQUIRED_TOOL_ARGUMENTS, ROBINHOOD_URL, validate_contract
+    from grande_alpha.execution.equity_execution import NIGHT_ROUTE, EquityOrderIntent
+    from grande_alpha.execution.standing import (
+        NIGHT_TOOL_ARGUMENTS,
+        REQUIRED_TOOL_ARGUMENTS,
+        ROBINHOOD_URL,
+        night_possible,
+        validate_contract,
+    )
 
     tools = [{"name": name, "inputSchema": {"type": "object", **({"properties": {
         argument: {"type": ["null", "array"] if argument == "symbols" else "string"}
@@ -58,6 +66,20 @@ async def check_broker(directory: Path) -> None:
     rejected(lambda: validate_contract(SimpleNamespace(tool_contract_snapshot=lambda: snapshot)))
     del properties["ref_id"]
     rejected(lambda: validate_contract(SimpleNamespace(tool_contract_snapshot=lambda: snapshot)))
+    # The night needs a way to cancel and a price. Without them, or with a changed one, only the night rests.
+    properties["ref_id"] = {"type": "string"}
+    for name in ("review_equity_order", "place_equity_order"):
+        schema = next(tool for tool in tools if tool["name"] == name)["inputSchema"]
+        schema["properties"] |= dict.fromkeys(("quantity", "limit_price", "dollar_amount"), {"type": ["null", "string"]})
+    cancel = {"account_number": {"type": "string"}, "order_id": {"type": "string"}}
+    for offered, night in ((None, False), ({"properties": cancel}, True), ({"properties": cancel, "required": sorted(cancel)}, True),
+                           ({"properties": {"account_number": cancel["account_number"]}}, False),
+                           ({"properties": cancel | {"reason": {"type": "string"}}, "required": ["reason"]}, False)):
+        offers = SimpleNamespace(tool_contract_snapshot=lambda offered=offered: snapshot | {"tools": tools + (
+            [{"name": "cancel_equity_order", "inputSchema": {"type": "object"} | offered}] if offered else [])})
+        validate_contract(offers)
+        require(night_possible(offers) is night, f"The night was judged wrongly by the way to cancel {offered}")
+    require(set(NIGHT_TOOL_ARGUMENTS) - set(REQUIRED_TOOL_ARGUMENTS) == {"cancel_equity_order"}, "The day needs the tool of the night")
     fixtures = {
         "get_accounts": {"accounts": [{"account_number": "TEST-1234", "agentic_allowed": True, "state": "active"}]},
         "get_portfolio": {"total_value": "1000", "buying_power": {"buying_power": "900"}, "cash": "900"},
@@ -89,13 +111,14 @@ async def check_broker(directory: Path) -> None:
     pages = []
 
     async def order_page(_name, arguments):
-        pages.append(int(arguments.get("cursor", 0)))
+        pages.append(int(arguments.get("cursor", "0").removesuffix("+/==")))
         end = pages[-1] + 10
-        return {"orders": history[pages[-1]:end], "next": f"https://x/?cursor={end}" if end < len(history) else None}
+        return {"orders": history[pages[-1]:end], "next": following.format(end) if end < len(history) else ""}
 
     adapter._call = order_page
-    for state, expected in (("queued", 4), ("cancelled", 4), ("cancelled", 1)):
-        history[-1]["state"] = state
+    # Robinhood names the next page by a value that is passed back unchanged; a link with that value works as well.
+    for state, expected, form in (("queued", 4, "https://x/?cursor={}"), ("cancelled", 4, "{}+/=="), ("cancelled", 1, "{}+/==")):
+        history[-1]["state"], following = state, form
         pages.clear()
         orders = await adapter.get_orders("TEST-1234")
         require([(order.order_id, order.state) for order in orders] == [(row["id"], row["state"]) for row in history]
@@ -122,10 +145,60 @@ async def check_broker(directory: Path) -> None:
                     f"An order review was judged wrongly: {rows, checks, bid}")
         fixtures["get_equity_tradability"] = {"results": [{**row, "tradeable": False}]}
         require(await VerifiedBrokerEligibility(adapter)("TEST-1234", intent) == (False, False, None), "A fund that cannot be traded went on")
+        # At night Robinhood must also say so for this very symbol. What bars it then does not disturb the day.
+        kind, hours, lasts = NIGHT_ROUTE
+        waiting = EquityOrderIntent("00000000-0000-4000-8000-000000000000", "TQQQ", "buy", "fixture", quantity=3.0, limit_price=80.01,
+                                    order_type=kind, market_hours=hours, time_in_force=lasts)
+        over, ahead = "2026-01-05T15:00:00Z", "2099-01-05T15:00:00Z"
+        for changes, able in (({}, True), ({"all_day_tradability": None}, False), ({"all_day_tradability": "untradable"}, False), ({"all_day_tradability": True}, False),
+                              ({"internal_halt_sessions": ["all_day_hours"]}, False), ({"internal_halt_sessions": ["regular_hours"], "internal_halt_end_time": over}, False),
+                              ({"internal_halt_reason": "fixture"}, False), ({"internal_halt_start_time": over}, False), ({"internal_halt_end_time": "soon"}, False),
+                              ({"internal_halt_end_time": 5}, False), ({"internal_halt_end_time": "0001-01-01T00:00:00+23:59"}, False),  # Dates that no zone has.
+                              ({"internal_halt_end_time": "9999-12-31T23:59:59-23:59"}, False), ({"internal_halt_reason": "fixture", "internal_halt_end_time": ahead}, False),
+                              ({"internal_halt_reason": "fixture", "internal_halt_end_time": over}, True),
+                              ({"internal_halt_sessions": [], "internal_halt_reason": "", "internal_halt_details": None}, True)):
+            fixtures["get_equity_tradability"] = {"results": [{**row, **changes}]}
+            for ticket, cancels, expected in ((waiting, True, able), (waiting, False, False), (intent, False, True)):
+                fixtures["review_equity_order"] = {**ticket.broker_arguments("TEST-1234"), "order_checks": {}, "quote_data": {**quote, "bid_price": "80"}}
+                with patch("grande_alpha.broker.permissions.night_possible", return_value=cancels):
+                    found = await VerifiedBrokerEligibility(adapter)("TEST-1234", ticket)
+                require(found[0] is expected, f"With {changes}, a {'known' if cancels else 'missing'} way to cancel and {ticket.market_hours} it is taken for {found}")
     fixtures["place_equity_order"] = {"order": {**intent.broker_arguments("TEST-1234"), "id": "1", "state": "queued",
                                                 "created_at": "2026-01-05T15:00:00Z"}}
     await adapter.place_order("TEST-1234", intent)
     require(sent["place_equity_order"]["ref_id"] == "fixture", "An order was sent without its reference")
+
+    # A night order that Robinhood records with other terms still gives its number, by which it is then cancelled.
+    kind, hours, lasts = NIGHT_ROUTE
+    night = EquityOrderIntent("00000000-0000-4000-8000-000000000000", "TQQQ", "buy", "fixture", quantity=3.0, limit_price=80.01,
+                              order_type=kind, market_hours=hours, time_in_force=lasts)
+    row = {**night.broker_arguments("TEST-1234"), "id": "n1", "state": "queued", "created_at": "2026-11-05T03:00:00Z", "price": "80.0100"}
+    row.pop("limit_price")
+    for changes, ours in (({}, True), ({"price": "80.02"}, True), ({"type": "market"}, True), ({"side": "sell"}, False), ({"symbol": "SQQQ"}, False)):
+        fixtures["place_equity_order"] = {"order": row | changes}
+        try:
+            require((await adapter.place_order("TEST-1234", night)).order_id == "n1" and ours, f"{changes}: a foreign order was taken for ours")
+        except BrokerError:
+            require(not ours, f"{changes}: the number of a night order was lost")
+    require(sent["place_equity_order"] | {"ref_id": ""} == {
+        "account_number": "TEST-1234", "symbol": "TQQQ", "side": "buy", "type": "limit", "market_hours": "all_day_hours",
+        "time_in_force": "gfd", "quantity": "3", "limit_price": "80.01", "ref_id": ""}, f"A night order was sent as {sent['place_equity_order']}")
+    for answer, accepted in (({"accepted": True}, True), ({"accepted": False}, False), ({}, None), ({"accepted": "yes"}, None)):
+        fixtures["cancel_equity_order"] = answer
+        try:
+            require(await adapter.cancel_order("TEST-1234", "n1") is accepted, f"{answer} was read wrongly")
+        except (BrokerError, ValueError):
+            require(accepted is None, f"{answer} to a cancel request was refused")
+    require(sent["cancel_equity_order"] == {"account_number": "TEST-1234", "order_id": "n1"}, "The wrong order was cancelled")
+    try:
+        await ReadOnlyBroker(adapter).cancel_order("TEST-1234", "n1")
+    except BrokerError:
+        pass
+    else:
+        raise AssertionError("A read-only connection cancelled an order")
+    for state, final in (("pending_cancelled", False), ("queued", False), ("partially_filled", False), ("cancelled", True),
+                         ("partially_filled_rest_cancelled", True)):
+        require(order_is_terminal(adapter._parse_order(row | {"state": state})) is final, f"A {state} order has {'not ' * final}ended")
 
     # A provider's exception can contain credentials or account data. It must not
     # enter snapshots, diagnostics, or the research context sent to AI clients.
@@ -261,7 +334,7 @@ async def check_transport(directory: Path) -> None:
     )
     from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
     from grande_alpha.execution.read_retry import is_transient_read_error, read_with_backoff
-    from grande_alpha.execution.standing import REQUIRED_TOOL_ARGUMENTS
+    from grande_alpha.execution.standing import NIGHT_TOOL_ARGUMENTS, REQUIRED_TOOL_ARGUMENTS
 
     logging.getLogger("mcp").setLevel(logging.CRITICAL)  # Its sign-in tracebacks are expected here.
     vault: dict[tuple[str, str], str] = {}
@@ -273,8 +346,9 @@ async def check_transport(directory: Path) -> None:
     grants, calls = [], []
     accepted, lifetime, slow = "", 1, threading.Event()
     refreshable, refresh_status, refresh_delay, rotating = "REFRESH", 200, 0.0, False
-    # The next tool call is lost in this way; an outage answers everything so; opened counts new connections.
-    fault, outage, open_delay, extra_tools, opened, released = None, 0, 0.0, (), [], threading.Event()
+    # The next tool call, or the next one of this tool, is lost in this way; an outage answers everything so; opened counts new connections.
+    fault, fault_of, accounts, prices = None, None, [], []
+    outage, open_delay, extra_tools, opened, released = 0, 0.0, (), [], threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -340,10 +414,12 @@ async def check_transport(directory: Path) -> None:
                           "serverInfo": {"name": "fixture", "version": "1"}}
             elif message["method"] == "tools/list":
                 result = {"tools": [{"name": name, "inputSchema": {"type": "object"}}
-                                    for name in (*REQUIRED_TOOL_ARGUMENTS, *extra_tools)]}
+                                    for name in (*(REQUIRED_TOOL_ARGUMENTS | NIGHT_TOOL_ARGUMENTS), *extra_tools)]}
             else:
-                calls.append(message["params"]["name"])
-                lost, fault = fault, None
+                name, lost = message["params"]["name"], None
+                calls.append(name)
+                if fault_of in (None, name):
+                    lost, fault = fault, None
                 if lost == "hang":
                     released.wait(20)
                 if isinstance(lost, dict):
@@ -356,7 +432,7 @@ async def check_transport(directory: Path) -> None:
                 if slow.is_set():
                     slow.clear()
                     time.sleep(.6)
-                result = {"content": [], "structuredContent": {"accounts": []}}
+                result = {"content": [], "structuredContent": {"accounts": accounts, "total_value": "1000", "results": prices}}
             return self.reply({"jsonrpc": "2.0", "id": message["id"], "result": result})
 
         def log_message(self, *_args):
@@ -405,6 +481,8 @@ async def check_transport(directory: Path) -> None:
               patch.object(robinhood_transport.webbrowser, "open", lambda url, _new: browser.append(url) or True),
               patch.object(robinhood_transport, "DEFAULT_TOOL_TIMEOUT_SECONDS", .3),
               patch.dict(robinhood_transport.TOOL_TIMEOUT_SECONDS, {"place_equity_order": .3})):
+            require(robinhood_transport.TOOL_TIMEOUT_SECONDS["cancel_equity_order"] * 2 <= session_runtime.NIGHT_ORDER_END_SECONDS,
+                    "One lost cancel request uses up the time that STOP waits for the end of a night order")
             with patch.object(robinhood_transport.webbrowser, "open", return_value=False):
                 try:
                     await local_broker(True).connect()
@@ -508,9 +586,10 @@ async def check_transport(directory: Path) -> None:
                 refresh_status, refresh_delay = 200, 0.0
                 await broker.connect()  # An explicit Connect may sign in again, at the first attempt.
 
-            # A lost read or review reopens the connection and is asked again. A placement is never
+            # A lost read, review or cancel request reopens the connection and is asked again. A placement is never
             # repeated, and after a lost one the connection opens again only for a read.
-            robinhood_transport.TOOL_TIMEOUT_SECONDS.update(dict.fromkeys(("place_equity_order", "review_equity_order"), .3))
+            robinhood_transport.TOOL_TIMEOUT_SECONDS.update(dict.fromkeys(
+                ("place_equity_order", "review_equity_order", "cancel_equity_order"), .3))
 
             async def failure(action, lost=None):
                 nonlocal fault
@@ -526,7 +605,7 @@ async def check_transport(directory: Path) -> None:
 
             for lost in ("hang", 503, "drop", 404):  # 404: the server has forgotten this connection.
                 broker = await connected(interactive=True)
-                for tool in ("get_equity_quotes", "review_equity_order"):
+                for tool in ("get_equity_quotes", "review_equity_order", "cancel_equity_order"):
                     error = await failure(lambda broker=broker, tool=tool: broker._call(tool, {}), lost)
                     require(error is None and calls == [tool] * 2, f"{tool} lost by {lost} did not recover: {error}")
                 for tool in ("get_accounts", "place_equity_order"):
@@ -708,6 +787,25 @@ async def check_transport(directory: Path) -> None:
             rotating, refresh_delay = False, 0.0
             await runtime.close()
 
+            # A Connect works without the account value or the prices, and whatever ended that read, the next request finds a connection.
+            accounts = [{"account_number": "FIXTURE", "type": "cash", "state": "active", "agentic_allowed": True}]
+            prices = [{"quote": {"symbol": "TQQQ", "has_traded": True, "state": "active", "last_trade_price": "80", "bid_price": "80", "ask_price": "80.02",
+                                 **dict.fromkeys(("venue_bid_time", "venue_ask_time", "venue_last_trade_time"), "2026-11-04T16:00:00Z")}}]
+            for fault_of, known in (("get_portfolio", (None, {"TQQQ"})), ("get_equity_quotes", (1000.0, set()))):
+                for lost in ("hang", "drop", 400, 401, 403, 503):
+                    runtime = BrokerSessionRuntime(directory, control=control, broker_factory=local_broker,
+                                                   contract_validator=lambda _broker: None)
+                    for _ in range(2):  # A new connection, then the one that stands.
+                        fault, before = lost, len(browser)
+                        runtime.money.clear()
+                        answer = await runtime.connect(False)
+                        require(answer["connected"] and runtime.connected and fault is None and len(browser) == before and await failure(runtime.broker.get_accounts) is None,
+                                f"A {fault_of} that ended with {lost} took the connection along")
+                        require((runtime.money.get("value"), set(runtime.money["prices"])) == known, f"Beside a {fault_of} that ended with {lost}, a Connect knows {runtime.money}")
+                    await runtime.close()
+            fault_of, accounts, prices = None, [], []
+            calls.clear()
+
             # A session resumed during an outage waits for Robinhood and for its account, but not after Stop.
             exits.enter_context(patch.object(session_runtime, "CONNECT_AGAIN_SECONDS", .1))
             for stopped in (False, True):
@@ -839,8 +937,9 @@ async def check_control(directory: Path) -> None:
     from grande_alpha.execution.session_runtime import mixed_candidate_digest
     from grande_alpha.interfaces.cli import worker_cli
     from grande_alpha.strategy.registry import strategy_profile
+    from grande_alpha.ui.session_components import review_text
 
-    draft = candidate_template()
+    draft = before_the_night(candidate_template())
     draft["scope"].update(
         account_number="FIXTURE-ACCOUNT", allowed_symbols=["AAPL"], starts_at="2026-01-05T09:30:00-05:00",
         max_order_usd=10, max_exposure_usd=100, max_daily_notional_usd=100, max_daily_loss_usd=5,
@@ -881,26 +980,41 @@ async def check_control(directory: Path) -> None:
                 reviewed = await request("review", paths)
             require(needed in str(reviewed) if needed else reviewed["scope_digest"], f"A {state} {kind} account was reviewed wrongly: {reviewed}")
         require(reviewed["approvals_required"] is worker.status()["approvals_required"] is True, "The review hides that Robinhood asks about each order")
+        nightly = draft | {"schema_version": 3, "strategy": strategy_profile("qqq_momentum").as_dict(), "scope": draft["scope"] | {"night": True, "allowed_symbols": ["TQQQ"]}}
+        without = SimpleNamespace(connected=True, get_accounts=get_accounts, allow_reopen=lambda _allowed: None, approvals_required=AsyncMock(return_value=False))
+        with patch.object(runtime, "broker", without):
+            asked = await request("review", {**paths, "candidate_path": str(save_candidate_document(directory / "nightly.json", nightly))})
+            reviewed = await request("review", paths)
+        require(asked["night"] is True and reviewed["night"] is False, "The approval cannot say whether GRANDE trades at night")
         over = {**draft, "scope": {**draft["scope"], "expires_at": "2026-01-05T10:30:00-05:00"}}
         ended = save_candidate_document(directory / "ended.json", over)
         require("time window" in await request("review", {**paths, "candidate_path": str(ended)}), "An ended setup passed the review")
         with patch("grande_alpha.execution.mixed_engine.RULE_VERSION", 99):
             require("review and approve again" in await request("authorize", {"phrase": f"AUTHORIZE {reviewed['scope_digest']}"}),
                     "A review of an earlier trading rule could still be approved")
-        require(reviewed["strategy"] == strategy.as_dict(), "The review omitted the exact ETF rule")
+        require(reviewed["strategy"] == strategy.as_dict() and reviewed["strategy_values"] == values(strategy), "The review omitted the exact ETF rule, or shows other numbers than its sliders")
         for other in (strategy_profile("qqq_momentum", entry_bps=31), strategy_profile("opening_breakout")):
             save_candidate_document(candidate, draft | {"strategy": other.as_dict()}, overwrite=True)
             require("review and approve again" in await request("authorize", {"phrase": f"AUTHORIZE {reviewed['scope_digest']}"}),
                     "A rule or setting changed without invalidating the review")
         save_candidate_document(candidate, draft, overwrite=True)
         require(not worker.status()["last_cycle"], "A new review kept the last check, and the idle cash, of an earlier setup")
-        for symbols, shown in ((["QQQ"], (False, False)), (["SQQQ", "QQQ"], (True, False)),
-                               (["AAPL"], (False, True)), (["TQQQ", "AAPL"], (True, True))):
+        # The ten years were tried with both funds, so for one of them they say nothing.
+        both, one, stocks = "no clear advantage of the TQQQ/SQQQ rule", "has not been tested with your settings", "no clear advantage of that rule"
+        for symbols, shown in ((["QQQ"], []), (["TQQQ", "SQQQ"], [both]), (["SQQQ", "QQQ"], [one]), (["AAPL"], [stocks]),
+                               (["TQQQ", "AAPL"], [one, stocks]), (["TQQQ", "SQQQ", "AAPL"], [both, stocks])):
             text = approval_evidence(symbols)
-            require(("no clear advantage of the TQQQ/SQQQ rule" in text, "no clear advantage of that rule" in text) == shown
-                    and text.endswith("afford to lose."),
+            require([told for told in (both, one, stocks) if told in text] == shown and text.endswith("afford to lose."),
                     f"The review of {symbols} showed the evidence on the wrong rules: {text}")
-        require(reviewed["evidence"] == approval_evidence(scope.allowed_symbols), "A review left out the evidence on its rules")
+        require(reviewed["evidence"] == approval_evidence(scope.allowed_symbols) and "night" not in reviewed["evidence"] and reviewed["night"] is False,
+                "A review left out the evidence on its rules, or promises the night")
+        by_night = {**draft, "schema_version": 3, "scope": {**draft["scope"], "allowed_symbols": ["TQQQ"], "night": True}}
+        with patch.object(runtime, "broker", SimpleNamespace(connected=True, get_accounts=get_accounts, allow_reopen=lambda _allowed: None,
+                                                              approvals_required=AsyncMock(return_value=False))):
+            reviewed = await request("review", {**paths, "candidate_path": str(save_candidate_document(directory / "night.json", by_night))})
+        for told in ("trades day and night", "whole shares at a fixed price", "no extra gain", "share the money and the daily limits", "can stay open"):
+            require(told in reviewed["evidence"] and reviewed["night"] is True, f"The approval of the night does not say {told!r}: {reviewed['evidence']}")
+        require("Trades: day and night" in review_text(reviewed) and "Trades: by day only" in review_text(reviewed | {"night": False}), "The terms do not say when it trades")
         secret = "PRIVATE_TOKEN account=PRIVATE_ACCOUNT"
         for error in (BrokerError(secret), KeyError(secret), json.JSONDecodeError(secret, secret, 0)):
             with patch.object(runtime, "enable_research", side_effect=error):
@@ -1217,7 +1331,7 @@ async def check_exit(directory: Path) -> None:
         stopped.mkdir()
         with contextlib.closing(WorkerControlStore(stopped / "grande_alpha.db")) as saved, saved._db:
             saved.stop()
-            saved._db.execute("CREATE TABLE equity_v1_intents (state TEXT, account TEXT)")
+            saved._db.execute("CREATE TABLE equity_v1_intents (state TEXT, account TEXT, payload TEXT NOT NULL)")
             saved._db.execute("CREATE TABLE equity_v1_fills (account TEXT, symbol TEXT, side TEXT, quantity REAL, price REAL)")
             saved._db.execute("INSERT INTO equity_v1_fills VALUES('x','TQQQ','buy',2.5,80),('x','TQQQ','sell',2.4999,80)")
         # An ordinary next start; a STOP that no worker answered; a worker that is silent; one that crashed; a lost order;
@@ -1231,7 +1345,7 @@ async def check_exit(directory: Path) -> None:
             with contextlib.closing(sqlite3.connect(stopped / "grande_alpha.db")) as saved, saved:
                 saved.execute("UPDATE worker_control SET running=?", (running,))
                 saved.execute("DELETE FROM equity_v1_intents")
-                saved.execute("INSERT INTO equity_v1_intents VALUES(?,'x')", (state,))
+                saved.execute("INSERT INTO equity_v1_intents VALUES(?,'x',?)", (state, '{"side": "buy"}'))
                 if name == "holding":
                     saved.execute("INSERT INTO equity_v1_fills VALUES('x','SQQQ','buy',1.5,20),('y','SQQQ','buy',1,20)")  # Two accounts.
             window = SessionWindow(directory, auto_probe=False, launcher=unavailable)
@@ -1239,7 +1353,7 @@ async def check_exit(directory: Path) -> None:
             window._stop_requested, calm, quiet = after_stop, name == "exit", name in {"exit", "holding"}
             with patch.object(window, "_ask_exit_action", return_value="cancel") as asked:
                 window._apply_disconnected_status(disconnected_worker_status(stopped, absent=absent))
-                shown = window.desk.situation
+                shown = window.situation
                 require(shown.trouble is not calm and told in window.connect_detail.text()
                         and {trouble.key for trouble in shown.troubles} & {"unsettled", "remains"} == {"filled": set(), "open": {"remains"}}.get(state, {"unsettled"}),
                         f"The next start after {name} was shown wrongly: {shown.spoken} {window.connect_detail.text()}")
@@ -1258,8 +1372,8 @@ async def check_exit(directory: Path) -> None:
                              ({"order_unresolved": False, "held": ["2.500000 SQQQ"]}, "Nobody is watching. 2.5 SQQQ still held"),
                              ({"order_unresolved": False, "held": []}, "Connected")):
             window._apply_status({"version": __version__, "running": False, "connected": True, "phase": "Connected", "last_cycle": {}, "research": {}, **behind})
-            require(told in window.desk.situation.spoken and window.desk.situation.trouble is any(behind.values())
-                    and ("SQQQ" in window.trouble_list.text()) is bool(behind["held"]), f"{behind} was shown as {window.desk.situation.spoken}")
+            require(told in window.situation.spoken and window.situation.trouble is any(behind.values())
+                    and ("SQQQ" in " ".join(labels(window.trouble_list))) is bool(behind["held"]), f"{behind} was shown as {window.situation.spoken}")
         window._closing = True
         window.close()
 
@@ -1302,10 +1416,11 @@ async def check_exit(directory: Path) -> None:
         dialog.close()
 
         window._worker_seen = True
-        requests, closed = [], []
+        requests, closed, waited = [], [], []
 
-        async def shutdown(operation, _payload, **_options):
+        async def shutdown(operation, _payload, *, timeout_seconds):
             requests.append(operation)
+            waited.append(timeout_seconds)
             return report
 
         window._request = shutdown
@@ -1321,6 +1436,12 @@ async def check_exit(directory: Path) -> None:
                     "A second exit request ran behind the warning")
             box.accept()
             require(closed == [True], "Acknowledging the exit warning did not close the window")
+            # A night order gets the time to end. Without one a worker that hangs holds nobody up.
+            for market, order in (({"night": True}, None), ({"night": False}, {"text": "fixture"})):
+                window._status |= {"market": market, "night_order": order}
+                await window._shutdown_then_close()
+                window._exit_warning_box.accept()
+            require(waited == [8, EXIT_ANSWER_SECONDS, EXIT_ANSWER_SECONDS], f"The window waits {waited} seconds for the end")
         finally:
             window._closing = True
             window.close()

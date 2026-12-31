@@ -63,3 +63,4 @@ class Position:
 class EquityTradability:
     symbol: str
     tradeable: bool
+    night: bool = False  # Whether the 24 Hour Market takes it, too.

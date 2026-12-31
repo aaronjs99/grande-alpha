@@ -72,7 +72,7 @@ tasks.named { Regex("merge.*PythonSources").matches(it) }.configureEach { depend
 tasks.named { Regex("install.*PythonRequirements").matches(it) }.configureEach { inputs.dir("wheels") }
 
 val page by tasks.registering(Exec::class) {
-    commandLine("python3.13", "page/build.py")
+    commandLine("python3.13", "page/build.py", "index.html")
     inputs.files("page/build.py", "page/rehearsal.py", fileTree("page/src"), fileTree("../scripts") { include("**/*.py") })
     outputs.dir("page/dist")
 }

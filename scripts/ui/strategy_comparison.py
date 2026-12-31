@@ -15,15 +15,15 @@ from grande_alpha.research.strategy_selection import compare_strategies, load_st
 from grande_alpha.strategy.registry import parse_strategy
 from grande_alpha.ui.file_window import ask_file, close_files, not_read, not_saved
 from grande_alpha.ui.picture_window import PictureWindow, ReadTable, bring_up, quiet
-from grande_alpha.ui.strategy_picker import StrategyPicker, rule_title, save_profile
+from grande_alpha.ui.rule_row import RuleRow, rule_title, save_profile
 from grande_alpha.ui.themes import fit_screen
 
-ALL = "Eight rules"
+ALL = "All rules"
 
 
 class StrategyComparisonDialog(PictureWindow):
     def __init__(self, owner):
-        super().__init__(owner, "Compare", scrolls=True)
+        super().__init__(owner, "Compare rules", scrolls=True)
         self.path, self.report = None, None
         self._task = None
         self._download_dialog = None
@@ -49,8 +49,9 @@ class StrategyComparisonDialog(PictureWindow):
         self.save_rule = QPushButton("Save rule…")
         self.save_rule.clicked.connect(self._save_rule)
         self.set_actions(self.run_button, self.download, self.paper, self.details_button, self.save_rule, self.choose, self.save)
-        self.strategy = StrategyPicker(empty=("All eight rules", ""))
+        self.strategy = RuleRow(empty=(ALL, "Every rule, side by side"))
         self.strategy.changed.connect(self._reset_results)
+        self.strategy.wanted.connect(lambda: owner.open_practice_strategy(self.strategy, self))
         self.table = ReadTable("Development-period strategy comparison", narrow=(0, 1))
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setMinimumHeight(5 * self.table.verticalHeader().defaultSectionSize())
@@ -134,13 +135,13 @@ class StrategyComparisonDialog(PictureWindow):
         return None if (row := self._row()) is None else parse_strategy(self.report["candidates"][row]["profile"])
 
     def _save_rule(self):
-        if not self.strategy.resume_edit() and (profile := self._chosen()):
+        if profile := self._chosen():
             save_profile(self, profile, self.status.setText)
 
     def _prepare_paper(self):
         """Fill in the paper page with this rule and made-up prices. The owner starts it there."""
         owner, profile = self.owner, self._chosen()
-        if profile is None or self.strategy.resume_edit() or owner.paper_strategy.resume_edit():
+        if profile is None:
             return
         if not owner.paper_strategy.isEnabled():
             self.status.setText("Play money runs already. End it first.")
@@ -186,7 +187,7 @@ class StrategyComparisonDialog(PictureWindow):
         ask_file(self, "Open saved prices", self.owner.data_dir / "sandbox_cache", "JSON history (*.json)", self._ready)
 
     def start(self):
-        if self.path is None or (self._task is not None and not self._task.done()) or self.strategy.resume_edit():
+        if self.path is None or (self._task is not None and not self._task.done()):
             return
         self._cancel = Event()
         self._task = self.owner._spawn(self._run(self.path, self._cancel))
@@ -224,7 +225,7 @@ class StrategyComparisonDialog(PictureWindow):
             rows.append((rule_title(parse_strategy(row["profile"])), f"{row['return_pct']:+.2f}%", f"{row['max_drawdown_pct']:.2f}%", str(row["round_trips"])))
             why = "The others have to beat it" if row["strategy"] == "cash" else ". ".join(row["rejection_reasons"]) or "Passed the first test"
             notes.append([why] * len(rows[-1]))
-        self.table.show_rows(("Rule", "Result", "Largest fall", "Trades"), rows, notes)
+        self.table.show_rows(("Strategy", "Result", "Largest fall", "Trades"), rows, notes)
         self.table.show()
         self.report = report
         dataset, split = report["dataset"], report["split"]

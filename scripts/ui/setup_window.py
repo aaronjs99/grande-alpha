@@ -27,12 +27,13 @@ from PySide6.QtWidgets import (
 from grande_alpha.domain.clock import utc_now
 from grande_alpha.execution.candidate_profile import candidate_strategy
 from grande_alpha.execution.check_words import TEST_RULES
+from grande_alpha.execution.situation import play_barred
 from grande_alpha.execution.worker_control import MAX_POLL_SECONDS, MIN_POLL_SECONDS
 from grande_alpha.execution.worker_status import outdated_worker
 from grande_alpha.ui.candidate_editor import FUNDS
 from grande_alpha.ui.picture_window import HEAD, ON_PICTURE, PictureWindow, quiet, scrolled
+from grande_alpha.ui.rule_row import RuleRow
 from grande_alpha.ui.session_components import time_of_day, usd
-from grande_alpha.ui.strategy_picker import StrategyPicker
 from grande_alpha.ui.themes import COLORS, stylesheet, text_scale
 
 STEPS = ("Connect", "Limits", "Approve")
@@ -118,7 +119,7 @@ class Seconds(QDoubleSpinBox):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setAccessibleName("Seconds between two checks")
+        self.setAccessibleName("Seconds between checks")
         self.setToolTip(f"{MIN_POLL_SECONDS} to {MAX_POLL_SECONDS} seconds")
         self.setRange(MIN_POLL_SECONDS, MAX_POLL_SECONDS)
         self.setDecimals(2)
@@ -163,7 +164,7 @@ class SetupPages:
         self.paper_source.addItem("Real prices", "broker_quotes")
         self.paper_initial_cash = QLineEdit("1000")
         self.paper_initial_cash.setAccessibleName("Play money to start with, in dollars")
-        self.paper_strategy = StrategyPicker(empty=TEST_RULES)
+        self.paper_strategy = RuleRow(empty=TEST_RULES)
         self.paper_start_button = QPushButton("Start")
         self.paper_start_button.clicked.connect(lambda: self._spawn(self._start_paper()))
         self.paper_stop_button = QPushButton("End")
@@ -309,19 +310,19 @@ class SetupWindow(PictureWindow):
     _arched = False
 
     def __init__(self, owner) -> None:
-        super().__init__(owner, "GRANDE setup", scrolls=False)
+        super().__init__(owner, "Set up", scrolls=False)
         self.accounts: list[str] | None = None  # Those that allow agents, once Robinhood has told them.
         self.setMinimumSize(340, 430)
         self.tabs = QTabBar(self)
         self.tabs.setDrawBase(False)
         self.tabs.setExpanding(False)
         self.tabs.setAccessibleName("Kind of money")
-        self.banner = quiet()  # What failed, in full; that of the desk is behind this window.
+        self.banner = quiet()  # What failed, in full; the short one is behind this window.
         self.banner.hide()
         self.pages = QStackedWidget()
         for part in (self.banner, self.pages):
             self.sheet.box.addWidget(part)
-        for title, panel in (("Paper", owner.paper_panel), ("Live", owner.flow_panel)):
+        for title, panel in (("Play money", owner.paper_panel), ("Live", owner.flow_panel)):
             self.tabs.addTab(title)
             area, column = scrolled(title)
             column.setContentsMargins(0, 0, 12, 0)
@@ -330,6 +331,7 @@ class SetupWindow(PictureWindow):
         self.amount, self.source, self.rule = owner.paper_initial_cash, owner.paper_source, owner.paper_strategy
         for part in (self.amount, self.source, self.rule):
             part.setParent(self)
+        self.rule.wanted.connect(lambda: owner.open_practice_strategy(asker=self))
         self.rule.setFocusProxy(None)  # Qt would send Tab back to its button for ever.
         self.rule.setStyleSheet(stylesheet("night") + f"QLabel#ruleName {{ font-size: {round(20 * text_scale())}px; }}")
         self.rule.what.setStyleSheet(f"color: {ON_PICTURE};")
@@ -370,26 +372,26 @@ class SetupWindow(PictureWindow):
         owner, status = self.owner, self.owner._status
         active = ((status.get("research") or {}).get("paper") or {}).get("active") is True
         real = self.source.currentData() == "broker_quotes"
-        self.rule.setVisible(not active)  # The one that runs may be another one; it stands on the desk.
+        self.rule.setVisible(not active)  # The one that runs may be another one; it stands on the page Practice.
         for field in (self.amount, self.source, self.rule.edit):
             field.setEnabled(not active and self.sheet.isHidden())  # Under the sheet nothing can be typed unseen.
         self.large.setText("$")
         self.line.setText(
             owner._failed("paper") or (
-                "Play money is running" if active else "Not while live runs" if status.get("running") is True else
+                "Play money is running" if active else play_barred(status, owner._last_worker_status) or (
                 "Connect first, under Live" if real and status.get("connected") is not True else
                 "Play money" if owner.paper_start_button.isEnabled() or owner._paper_busy else
                 "Not possible now, see Live" if not owner._can_connect() else
-                "Something is missing, see Details" if self.amount.text().strip() else "How much play money?"))
+                "Something is missing, see Details" if self.amount.text().strip() else "How much play money?")))
         self.note.setText("Says nothing about live" if self.line.text() == "Play money" else "")
         button = owner.paper_stop_button if active else owner.paper_start_button
         self._slip(None if active else button)
         self.offer(button, self.details_button)
-        self.show_view({"kind": "print", "light": "none"}, f"Paper. {self.line.text()}. {self.note.text()}")
+        self.show_view({"kind": "print", "light": "none"}, f"Set up. {self.line.text()}. {self.note.text()}")
 
     def _show_live(self) -> None:
-        owner, status, told = self.owner, self.owner._status, self.owner.desk.situation
-        step, large, line, button = self._next_step()
+        owner, status, told = self.owner, self.owner._status, self.owner.situation
+        step, large, line, button = self.next_step()
         self.large.setText(large)
         self.line.setText(owner._failed("broker") or line)
         review, wrong = owner._review_result or {}, told.troubles[0] if told.troubles and large != told.words else None
@@ -405,9 +407,9 @@ class SetupWindow(PictureWindow):
         self.show_view({"kind": "live", "light": told.light or ("point" if step == 3 else "none"), "at": time_of_day(now, now) or 0},
                        " ".join(filter(None, (f"Live. {large}.", f"{self.line.text()}.", self.note.text()))))
 
-    def _next_step(self) -> tuple[int, str, str, QPushButton | None]:
-        """Which stop is next, its words and its button. While money may trade it says what the desk says."""
-        owner, status, told = self.owner, self.owner._status, self.owner.desk.situation
+    def next_step(self) -> tuple[int, str, str, QPushButton | None]:
+        """Which stop is next, its words and its button. While money may trade it says what the bar says."""
+        owner, status, told = self.owner, self.owner._status, self.owner.situation
         if status.get("running") is True:
             return 3, told.words, told.line, None
         if owner._busy == "connect":

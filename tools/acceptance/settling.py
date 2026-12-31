@@ -16,6 +16,7 @@ from mcp.types import ErrorData
 
 from grande_alpha.broker.permissions import VerifiedBrokerEligibility
 from grande_alpha.broker.robinhood_mcp import RobinhoodMCPBroker
+from grande_alpha.execution.day_records import read_day
 from grande_alpha.execution.mixed_engine import run_cycles
 from grande_alpha.execution.session_runtime import BrokerSessionRuntime
 from grande_alpha.execution.session_worker import SessionWorker
@@ -30,6 +31,10 @@ ACCOUNT = "FIXTURE-1234"
 PRIVATE = "PRIVATE sentence about account 987654321"
 TOOLS = {name: {"type": "object", "properties": {argument: {"type": "array" if argument == "symbols" else "string"}
                                                 for argument in arguments}} for name, arguments in REQUIRED_TOOL_ARGUMENTS.items()}
+# The answers to an order, of the day or of the night, that do not say what became of it.
+WAYS = {"null": {"answer": "null"}, "timeout": {"answer": "timeout"}, "lost": {"answer": "lost"}, "error": {"answer": "error"},
+        "broken": {"answer": "broken"}, "busy": {"answer": "error", "words": "503 Service Unavailable"},
+        "side": {"changes": {"side": "sell"}}, "unreadable": {"changes": {"created_at": None}}}
 
 
 class _Robinhood:
@@ -187,11 +192,7 @@ def _matches(desk) -> bool:
 
 async def _settling_ways(directory: Path, clock: list) -> None:
     """Each way an answer can fail to say what became of the order, for an order that arrived and for one that did not."""
-    for name, setup in {
-            "null": {"answer": "null"}, "timeout": {"answer": "timeout"}, "lost": {"answer": "lost"}, "error": {"answer": "error"},
-            "broken": {"answer": "broken"}, "busy": {"answer": "error", "words": "503 Service Unavailable"},
-            "amount": {"changes": {"dollar_based_amount": {"amount": "7.00"}}}, "side": {"changes": {"side": "sell"}},
-            "unreadable": {"changes": {"created_at": None}}}.items():
+    for name, setup in (WAYS | {"amount": {"changes": {"dollar_based_amount": {"amount": "7.00"}}}}).items():
         # Robinhood lists it under our reference, under one that we do not know, or under none.
         for reference in (None, "another-reference", ""):
             async with _trading(directory, clock, f"{name}-{reference}") as desk:
@@ -375,7 +376,7 @@ async def _unclear(desk, message: str) -> str:
     try:
         told = await _settle(desk)
     except RuntimeError as error:
-        require("resolve-order" in str(error) and desk.engine.authority_id is None and _state(desk)[-1] == "unknown"
+        require("Resolve the order" in str(error) and desk.engine.authority_id is None and _state(desk)[-1] == "unknown"
                 and len(desk.server.placed) == sent, f"{message}: {error}")
         with contextlib.closing(sqlite3.connect(desk.directory / "grande_alpha.db")) as db:
             require(left_behind(db)["order_unclear"] is True, "The status does not say that only the owner can tell")
@@ -386,9 +387,9 @@ async def _unclear(desk, message: str) -> str:
 async def _settling_doubts(directory: Path, clock: list) -> None:
     """What could be another order is never taken over, and what could be ours never counts as absent."""
     # An order under the reference of another ticket is never this one, however alike they are.
-    alike = {"symbol": "TQQQ", "side": "buy", "dollar_amount": 10.0, "quantity": None}
+    alike = {"symbol": "TQQQ", "side": "buy", "dollar_amount": 10.0, "quantity": None, "limit_price": None, "market_hours": "regular_hours"}
     order = SimpleNamespace(order_id="one", created_at=clock[0], raw={"ref_id": "another", "type": "market", "agent_initiated": True}, **alike)
-    ticket = {"ref": "ours", "order_type": "market", "submitted_at": clock[0].isoformat()} | alike
+    ticket = {"ref": "ours", "order_id": None, "order_type": "market", "submitted_at": clock[0].isoformat()} | alike
     for known in ({"ours": "ours"}, {"ours": "ours", "another": "another"}):
         ledger = SimpleNamespace(bound_order_ids=lambda _account: set(), references=lambda _account, known=known: known)
         require((own_order(ticket, [order], ledger, ACCOUNT) is None) is ("another" in known), "An order of another ticket was taken for this one")
@@ -726,6 +727,9 @@ async def _settling_retries(directory: Path, clock: list) -> None:
             desk.trend(-.006)
             await desk.cycle("WAITING_TO_RETRY", "A refused sale was repeated at once")
             require(desk.engine.unsold == {"TQQQ": "LAST_ORDER_FAILED"} and len(server.placed) == turn + 1, "The waiting sale is not told")
+            with contextlib.closing(WorkerControlStore(desk.directory / "grande_alpha.db")) as control:
+                control.review(account=ACCOUNT, scope_digest=desk.engine.digest(), candidate_path="x", authorization_path="x", earnings_database="x", poll_seconds=5)
+            require([item["unsold"] for item in read_day(desk.directory)["held"]] == [True], "The records do not tell that the last sale failed")
             clock[0] = since
             desk.advance(minutes=minutes)
         vars(server).update(answer="order", arrives=True)
@@ -814,7 +818,7 @@ async def _settling_session(directory: Path, clock: list) -> None:
             server.required = required
             runtime.broker = _Adapter(server, tools=tools)
             await runtime.broker.connect()
-            await runtime._accounts()
+            await runtime._accounts(False)
             require(runtime.approvals_required is expected, f"Trade approvals were read wrongly: {tools}, {required}")
             # The owner turns them off while nothing trades. The status sees it a few minutes later, and one failed read changes nothing.
             for answer, later, still in (({"setting": None}, 301, expected), ("Internal error", 301, expected), (None, 0, expected), (None, 301, False)):

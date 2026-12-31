@@ -25,13 +25,13 @@ from grande_alpha.strategy.registry import parse_strategy
 from grande_alpha.ui.file_window import ask_file, not_saved
 from grande_alpha.ui.picture_window import PictureWindow, ReadTable, quiet, words
 from grande_alpha.ui.research_desk import moments, trading_days
-from grande_alpha.ui.strategy_picker import save_profile
+from grande_alpha.ui.rule_row import save_profile
 from grande_alpha.ui.themes import fit_screen
 
 
 class PaperJournalDialog(PictureWindow):
     def __init__(self, owner):
-        super().__init__(owner, 'Paper')
+        super().__init__(owner, 'Play money')
         self._path = owner.data_dir / 'agent-paper.db'
         self._snapshot = self._profile = None
         self._task = None
@@ -40,7 +40,7 @@ class PaperJournalDialog(PictureWindow):
         self.setMinimumSize(350, 440)
         fit_screen(self, 920, 640)
         self.sessions = QComboBox(self)
-        self.sessions.setAccessibleName('Saved paper session')
+        self.sessions.setAccessibleName('Saved run')
         self.sessions.activated.connect(self._selected)
         self.start_label = words(self, 'eyebrow')
         self.table = ReadTable('Saved trades with play money, newest first', narrow=(0, 2, 3, 6))
@@ -54,7 +54,7 @@ class PaperJournalDialog(PictureWindow):
         self.rule_button = QPushButton('Save rule…')
         self.rule_button.clicked.connect(self._save_rule)
         self.set_actions(self.details_button, self.older_button, self.export_button, self.rule_button)
-        self._say('Paper', 'Reading the saved runs')
+        self._say('Play money', 'Reading the saved runs')
         self._set_busy(False)
 
     def _say(self, large, line, view=None):
@@ -140,7 +140,7 @@ class PaperJournalDialog(PictureWindow):
         demo = selected is not None and selected['source'] == 'demo'
         if selected is None:
             self.table.setRowCount(0)
-            self._empty('No paper yet', 'Start it on the desk')
+            self._empty('No play money yet', 'Start it in Practice')
             return
         self.sessions.setVisible(True)
         self.sessions.setCurrentIndex(self.sessions.findData(selected['session_id']))
@@ -169,12 +169,12 @@ class PaperJournalDialog(PictureWindow):
                 self._profile = None
                 told += f'It cannot be saved for use: {error}. '
         self.status.setText(told + pages + 'Prices can be old, and fills leave out fees and liquidity. Says nothing about live.')
-        self.mark.setText('Demo' if demo else 'Paper')
+        self.mark.setText('Play money')
         equity, start = selected.get('equity'), selected['initial_cash']
         self.start_label.setText(f'${Decimal(start):,.0f}')
         trades = f"{result['fill_count']} trade{'' if result['fill_count'] == 1 else 's'}"
         gain = '' if equity is None else dollars(Decimal(equity) - Decimal(start), signed=True)
-        self._say('Paper' if equity is None else dollars(equity), f'{gain or trades}, {rule_name(name)}' if name else
+        self._say('Not known' if equity is None else dollars(equity), f'{gain or trades}, {rule_name(name)}' if name else
                   f'{gain} after {trades}' if gain else trades,
                   self._picture(selected))
 
