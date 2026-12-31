@@ -167,12 +167,13 @@ def _check_goes_on(phone: _Phone) -> None:
     # An order that went out in the last moment is still told, the one before is not.
     phone.forget()
     phone.kill(now)
-    orders = [{"at": (now + timedelta(seconds=seconds)).isoformat(), "side": "buy", "symbol": "TQQQ", "dollars": 10 + seconds} for seconds in (-9, 1)]
+    orders = [{"at": (now + timedelta(seconds=seconds)).isoformat(), "side": "buy", "symbol": "TQQQ", "dollars": 10 + seconds, "quantity": .1,
+               "state": "filled", "night": False} for seconds in (-9, 1)]
     day = phone.app.app_day()
     with patch.object(phone.app, "app_day", lambda *_night: day | {"orders": orders}):
         phone.go_on()
         phone.until(lambda: phone.shell.alerts, "An order that nobody was told of stayed unknown")
-    require(phone.shell.alerts == ["Order sent"] and "$11.00" in phone.shell.text, f"The owner hears {phone.shell.alerts}: {phone.shell.text}")
+    require(phone.shell.alerts == ["Order filled"] and "$11.00" in phone.shell.text, f"The owner hears {phone.shell.alerts}: {phone.shell.text}")
     # The page shows a start, not an alarm, while the shell says that it is under way.
     phone.kill()
     waits = [phone.ask("app_now", device={"continuing": continuing})["told"] for continuing in (True, False)]
@@ -578,11 +579,11 @@ def _check_alone(directory: Path) -> None:
         phone.until(lambda: phone.shell.notices, "It did not go on")
         phone.market(-.006)
         phone.until(lambda: len(server.placed) == 2, f"The holding was not sold: {phone.shell.alerts} {phone.shell.text}")
-        require(phone.running and set(phone.shell.alerts) <= {"Order sent"}, f"It stopped for an order of no other device: {phone.shell.text}")
+        require(phone.running and set(phone.shell.alerts) <= {"Order filled"}, f"It stopped for an order of no other device: {phone.shell.text}")
 
 
 def _check_told(directory: Path) -> None:
-    """An order whose answer was lost just before the end is told as sent once it is found, like any other."""
+    """An order whose answer was lost just before the end is told once it is found, like any other."""
     clock = _Time("11-04 11:00")
     server = _server(clock)
     with _robinhood(server), _at(clock):
@@ -592,11 +593,11 @@ def _check_told(directory: Path) -> None:
         phone.market(.006)
         phone.until(lambda: server.placed, "The rule did not buy")
         phone.checked("SETTLING")
-        require("Order sent" not in phone.shell.alerts, "An order without an answer was told as sent")
+        require(not phone.shell.alerts, f"An order without an answer was told: {phone.shell.alerts}")
         phone.kill(at_once=lambda: setattr(server, "listed", True))
         require(not phone.go_on(), "It did not go on")
-        phone.until(lambda: "Order sent" in phone.shell.alerts, f"The order that was found was never told: {phone.shell.alerts} {phone.shell.notices}")
-        require(phone.shell.alerts == ["Order sent"] and phone.running and len(server.placed) == 1, f"The owner hears {phone.shell.alerts}")
+        phone.until(lambda: "Order filled" in phone.shell.alerts, f"The order that was found was never told: {phone.shell.alerts} {phone.shell.notices}")
+        require(phone.shell.alerts == ["Order filled"] and phone.running and len(server.placed) == 1, f"The owner hears {phone.shell.alerts}")
     # A new session says nothing about the checks of an earlier one.
     clock = _Time("11-04 11:00")
     server = _server(clock)
@@ -664,7 +665,8 @@ def _check_resting(directory: Path) -> None:
 
 def check_continuation(directory: Path) -> None:
     awake = phone_module._elapsed
-    with (patch("grande_alpha.interfaces.phone.WATCH_SECONDS", .02), patch("grande_alpha.broker.oauth.data_dir", return_value=directory),
+    with (patch("grande_alpha.interfaces.phone.WATCH_SECONDS", .02), patch("grande_alpha.interfaces.phone.WAVE", 0),  # No further order is awaited.
+          patch("grande_alpha.broker.oauth.data_dir", return_value=directory),
           patch("grande_alpha.interfaces.phone._elapsed", lambda: awake() + 1e7)):  # Up for long, as no restart is meant.
         phone = _Phone(directory / "phone")
         with (patch.object(BrokerSessionRuntime, "run", lambda *args, **options: phone.run(*args, **options)),

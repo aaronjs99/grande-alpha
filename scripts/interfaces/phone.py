@@ -251,7 +251,7 @@ class _Watch(threading.Thread):
         with suppress(Exception):  # Damaged records must not keep the watch from starting.
             day = app.app_day()
             # An order that went out just before Android ended the app was not told yet: since its last check, or without one since it
-            # began. One whose answer never came is told once it is found, however old it is.
+            # began. One whose end was not known is told once it is, however old it is.
             until = app.continued is not None and (app.continued or app.began_at) or utc_now().isoformat()
             self.known = {past["at"] for past in (*day["orders"], day["loss"])
                           if past and past["at"] <= until and past.get("state") not in {"unknown", "open"}}

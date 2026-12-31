@@ -200,7 +200,7 @@ BARS = (
      "to": _at("12-28 12:41").isoformat(), "count": 9, "status": "NO_TICKET", "said": ""}])}, "triangle | Live, interrupted | Last check {12-28 12:41}"),
     # The engine tells the second at which it sells. Whole minutes would name another time at every second check.
     *((f"a sale without a signal, checked {second} seconds later", NOON, live("HOLDING_WITHOUT_DATA", f"TQQQ: {5 + second // 30} of 90 minutes", held=HELD, cover={"rule_state": "collecting"}, without=lacks(5, "signal"),
-       outlook={"sells_by": {"TQQQ": _at("12-28 14:14:45").isoformat()}}), {}, "sun | Live, holds TQQQ | Sells by {12-28 14:14:45}") for second in (0, 30)),
+       outlook={"blind_until": {"TQQQ": _at("12-28 14:14:45").isoformat()}}), {}, "sun | Live, holds TQQQ | Sells by {12-28 14:14:45}") for second in (0, 30)),
     ("interrupted two weeks ago", NOON, {**AWAY, **LEFT, "absent": True}, {"last": LAST | {"last_cycle": {"at": _at("12-14 15:58").isoformat()}}},
      "triangle | Live, interrupted | Last check {12-14 15:58}"),
     ("the engine does not answer", NOON, {**AWAY, **LEFT}, {"last": LAST, "seen": _at("12-28 12:41")}, "question | May still trade | No answer since {12-28 12:41}"),
