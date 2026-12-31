@@ -8,6 +8,7 @@ import contextlib
 import json
 import re
 import sqlite3
+import sys
 import threading
 import time
 import webbrowser
@@ -886,6 +887,19 @@ def _check_answer(app: PhoneApp) -> None:
         require((told["words"], told["light"], late["words"], late["lines"][0], late["light"]) == ("Starting", "veiled", "No check yet", "for 3 minutes", "veiled"), f"A session without a check is told as {told}, then {late}")
 
 
+@contextlib.contextmanager
+def _before_eight():
+    """From 8 PM to midnight the limits count for the next day while the screens still show this one. What needs both on one day runs
+    with GRANDE's clock set back to before 8 PM. Gives the time."""
+    local, real = datetime.now(EASTERN), sys.modules["grande_alpha.domain.clock"].utc_now
+    shift = timedelta(hours=local.hour - 19, minutes=local.minute) if local.hour >= 20 else timedelta()
+    with contextlib.ExitStack() as patches:
+        for name, module in list(sys.modules.items()) if shift else ():
+            if name.startswith("grande_alpha") and getattr(module, "utc_now", None) is real:
+                patches.enter_context(patch.object(module, "utc_now", lambda: real() - shift))
+        yield datetime.now(UTC) - shift
+
+
 def ask_day(app: PhoneApp) -> dict:
     return json.loads(app.answer("app_day", "{}"))
 
@@ -1052,23 +1066,24 @@ def check_phone(directory: Path) -> None:
 
             # A session that Android ended: until it goes on, nothing else starts, and going on needs a valid approval.
             refused("app_resume", "No saved session")
-            path, now = directory / "grande_alpha.db", datetime.now(UTC)
-            _trades(path, "TEST-1", now)
-            with contextlib.closing(WorkerControlStore(path)) as control:
-                control.review(account="TEST-1", scope_digest="a" * 64, poll_seconds=7, **{name: ready[name] for name in (
-                    "candidate_path", "authorization_path", "earnings_database")})
-                control.start("a" * 64)
-            day = ask_day(app)
-            (held,) = day["held"]
-            require((held["symbol"], held["quantity"], held["cost"], held["at_night"], held["unsold"]) == ("TQQQ", 1, 80, False, False) and datetime.fromisoformat(held["sells_by"]) > now and day["used"] == {"orders": 1, "traded": 10}
-                    and [(order["state"], order["dollars"], order["price"], order["reasons"]) for order in day["orders"]]
-                    == [("unknown", 10, None, "fixture")] and day["poll_seconds"] == 7 and day["approval"]["expires_at"]
-                    and day["limits"]["max_orders"] == 5 and day["last_order_at"] == now.isoformat() and day["account"] == "TEST-1"
-                    and day["loss"] is None, f"The phone's records are wrong: {day}")
-            older = ask("app_orders", before=now.isoformat())
-            require([(order["side"], order["result"], order["reasons"]) for order in older["orders"]] == [("sell", 10, why(["MOVE_TURNED_AROUND"])), ("buy", None, "")] and older["more"] is False,
-                    f"The orders of yesterday are told as {older}")
-            _check_loss_stop(app, shell, now)
+            with _before_eight() as now:
+                path = directory / "grande_alpha.db"
+                _trades(path, "TEST-1", now)
+                with contextlib.closing(WorkerControlStore(path)) as control:
+                    control.review(account="TEST-1", scope_digest="a" * 64, poll_seconds=7, **{name: ready[name] for name in (
+                        "candidate_path", "authorization_path", "earnings_database")})
+                    control.start("a" * 64)
+                day = ask_day(app)
+                (held,) = day["held"]
+                require((held["symbol"], held["quantity"], held["cost"], held["at_night"], held["unsold"]) == ("TQQQ", 1, 80, False, False) and datetime.fromisoformat(held["sells_by"]) > now and day["used"] == {"orders": 1, "traded": 10}
+                        and [(order["state"], order["dollars"], order["price"], order["reasons"]) for order in day["orders"]]
+                        == [("unknown", 10, None, "fixture")] and day["poll_seconds"] == 7 and day["approval"]["expires_at"]
+                        and day["limits"]["max_orders"] == 5 and day["last_order_at"] == now.isoformat() and day["account"] == "TEST-1"
+                        and day["loss"] is None, f"The phone's records are wrong: {day}")
+                older = ask("app_orders", before=now.isoformat())
+                require([(order["side"], order["result"], order["reasons"]) for order in older["orders"]] == [("sell", 10, why(["MOVE_TURNED_AROUND"])), ("buy", None, "")] and older["more"] is False,
+                        f"The orders of yesterday are told as {older}")
+                _check_loss_stop(app, shell, now)
             refused("research_paper_start", "End it with STOP, or resume it on Home", **PAPER)
             saved = ask("app_now")["told"]
             require([trouble["key"] for trouble in saved["troubles"]] == ["interrupted", "unsettled"] and not saved["live"] and not saved["free"], f"The ended session is told as {saved}")
